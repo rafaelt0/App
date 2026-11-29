@@ -143,9 +143,15 @@ TRUSTED_NEWS_SOURCES = {
 }
 
 
+@functools.lru_cache(maxsize=1)
+def _combining_marks() -> dict[int, None]:
+    """Codepoints Unicode marks as combining, removed after the NFKD decomposition."""
+    return {code: None for code in range(0x110000) if unicodedata.combining(chr(code))}
+
+
 def _fold_text(value):
     text = unicodedata.normalize("NFKD", str(value or "")).casefold()
-    return "".join(char for char in text if not unicodedata.combining(char))
+    return text.translate(_combining_marks())
 
 
 def html_to_text(raw: str) -> str:
@@ -489,6 +495,12 @@ _FINANCIAL_CONTEXT_TERMS = (
     "fundos", "carteira", "carteiras",
 )
 
+# Headline terms that still make a sports/culture story financially relevant.
+_HEADLINE_FINANCIAL_TERMS = (
+    "acao", "acoes", "lucro", "prejuizo", "dividendo", "dividendos",
+    "balanco", "resultado", "cotacao", "preco-alvo", "recomendacao", "cvm",
+)
+
 
 @functools.lru_cache(maxsize=1)
 def _listed_issuer_index():
@@ -510,6 +522,7 @@ def _listed_issuer_index():
     return by_ticker, by_root
 
 
+@functools.lru_cache(maxsize=1024)
 def _ticker_aliases(ticker):
     clean = (ticker or "").strip().upper()
     if not clean:
@@ -537,9 +550,38 @@ def _ticker_aliases(ticker):
     return tuple(sorted(aliases, key=len, reverse=True))
 
 
+@functools.lru_cache(maxsize=None)
+def _term_pattern(term) -> re.Pattern:
+    """Word-delimited pattern for one folded term."""
+    return re.compile(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])")
+
+
+@functools.lru_cache(maxsize=None)
+def _terms_pattern(terms: tuple[str, ...]) -> re.Pattern:
+    """One alternation for a fixed term list; longest first so a prefix cannot shadow a term."""
+    ordered = sorted(terms, key=len, reverse=True)
+    return re.compile(rf"(?<![a-z0-9])(?:{'|'.join(re.escape(term) for term in ordered)})(?![a-z0-9])")
+
+
 def _contains_term(folded_text, term):
-    pattern = rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])"
-    return re.search(pattern, folded_text) is not None
+    return _term_pattern(term).search(folded_text) is not None
+
+
+def _contains_any(folded_text, terms):
+    """Any of a fixed term list occurs as a whole word."""
+    return _terms_pattern(tuple(terms)).search(folded_text) is not None
+
+
+@functools.lru_cache(maxsize=None)
+def _short_ticker_pattern(ticker: str) -> re.Pattern:
+    """One-letter tickers only count next to a currency sign or in parentheses."""
+    return re.compile(rf"\${re.escape(ticker)}\b|\({re.escape(ticker)}\)")
+
+
+@functools.lru_cache(maxsize=None)
+def _comparative_alias_pattern(alias: str) -> re.Pattern:
+    """Comparative mentions such as "valendo 14 Petrobras" or "quer um Bradesco"."""
+    return re.compile(rf"\b(?:\d+|um|uma|novo|nova)\s+{re.escape(alias)}\b")
 
 
 _VALE_VERBAL_RE = re.compile(
@@ -563,18 +605,19 @@ def is_relevant_company_news(ticker, title, summary=""):
         return False
     folded_summary = _fold_text(summary)
     combined = f"{folded_title} {folded_summary}".strip()
+
     def ticker_mentioned(text):
         if len(clean) > 2:
             return _contains_term(text, clean.lower())
-        return bool(re.search(rf"\${re.escape(clean.lower())}\b|\({re.escape(clean.lower())}\)", text))
+        return bool(_short_ticker_pattern(clean.lower()).search(text))
 
+    aliases = _ticker_aliases(clean)
     # Reject comparative mentions such as "valendo 14 Petrobras" or "quer um Bradesco".
-    for alias in _ticker_aliases(clean):
-        if re.search(rf"\b(?:\d+|um|uma|novo|nova)\s+{re.escape(alias)}\b", folded_title):
+    for alias in aliases:
+        if _comparative_alias_pattern(alias).search(folded_title):
             if not ticker_mentioned(folded_title):
                 return False
 
-    aliases = _ticker_aliases(clean)
     mentioned_in_title = ticker_mentioned(folded_title) or any(_contains_alias(folded_title, alias) for alias in aliases)
     ticker_in_summary = ticker_mentioned(folded_summary)
     if not mentioned_in_title and not ticker_in_summary:
@@ -582,13 +625,10 @@ def is_relevant_company_news(ticker, title, summary=""):
 
     has_financial_context = (
         ticker_mentioned(combined)
-        or any(_contains_term(combined, term) for term in _FINANCIAL_CONTEXT_TERMS)
+        or _contains_any(combined, _FINANCIAL_CONTEXT_TERMS)
     )
-    if any(_contains_term(combined, term) for term in _NON_ECONOMIC_HEADLINE_TERMS):
-        if not any(_contains_term(folded_title, term) for term in (
-            "acao", "acoes", "lucro", "prejuizo", "dividendo", "dividendos",
-            "balanco", "resultado", "cotacao", "preco-alvo", "recomendacao", "cvm",
-        )):
+    if _contains_any(combined, _NON_ECONOMIC_HEADLINE_TERMS):
+        if not _contains_any(folded_title, _HEADLINE_FINANCIAL_TERMS):
             return False
 
     return has_financial_context
@@ -803,14 +843,25 @@ _EXPECTATION_NOUNS = (
     "previsto", "previstos", "previsao", "previsoes", "expectativa", "expectativas",
 )
 # Longest phrases first so "abaixo do esperado" is consumed before any single word.
-_PHRASES = sorted(
+_PHRASES = tuple(sorted(
     [(tuple(phrase.split()), "standalone", sign) for phrase, sign in _OUTCOME_PHRASES]
     + [((side, prep, noun), "direction", sign)
        for side, sign in (("abaixo", -1), ("aquem", -1), ("acima", 1))
        for prep in ("do", "da", "de", "dos", "das")
        for noun in _EXPECTATION_NOUNS],
     key=lambda entry: -len(entry[0]),
-)
+))
+
+
+def _index_phrases(phrases):
+    """Group phrases by first token, keeping the longest-first priority order."""
+    index: dict[str, list] = {}
+    for phrase in phrases:
+        index.setdefault(phrase[0][0], []).append(phrase)
+    return {token: tuple(entries) for token, entries in index.items()}
+
+
+_PHRASES_BY_FIRST = _index_phrases(_PHRASES)
 
 
 def _word_entry(word):
@@ -833,13 +884,21 @@ def _negated(words, index):
     return False
 
 
+def _match_phrase(words, index):
+    """Longest phrase starting at ``index``, or None when no phrase starts on that word."""
+    for phrase in _PHRASES_BY_FIRST.get(words[index], ()):
+        tokens = phrase[0]
+        if tuple(words[index:index + len(tokens)]) == tokens:
+            return phrase
+    return None
+
+
 def _clause_units(words, market):
     """Return (position, polarity, label) units for one clause, in text order."""
     elements = []
     index = 0
     while index < len(words):
-        phrase = next((entry for entry in _PHRASES
-                       if tuple(words[index:index + len(entry[0])]) == entry[0]), None)
+        phrase = _match_phrase(words, index)
         if phrase:
             tokens, kind, sign = phrase
             step, label = len(tokens), " ".join(tokens)
@@ -885,10 +944,12 @@ def analise_sentimento_pln(title, summary):
     positive_count, negative_count = len(matched_positive), len(matched_negative)
     evidence_count = positive_count + negative_count
     score = (positive_count - negative_count) / evidence_count if evidence_count else 0.0
-    sentiment = "Otimista" if score >= 0.2 else "Pessimista" if score <= -0.2 else "Neutro"
+    # The label must agree with the published score, so it uses the rounded value.
+    rounded = round(score, 2)
+    sentiment = "Otimista" if rounded >= 0.2 else "Pessimista" if rounded <= -0.2 else "Neutro"
     return {
         "sentiment": sentiment,
-        "score": round(score, 2),
+        "score": rounded,
         "pos_terms": matched_positive,
         "neg_terms": matched_negative,
         "raw_text_length": word_count,

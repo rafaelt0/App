@@ -188,6 +188,13 @@ def main():
     environment.setdefault("B3LAB_API_URL", f"http://127.0.0.1:{api_port}")
     environment.setdefault("B3LAB_ORIGIN", f"http://localhost:{port}")
     environment.setdefault("B3LAB_WARM_CACHES", "1")
+    # The optimizer and the Monte Carlo only multiply small (≤20×20) matrices, where
+    # BLAS thread hand-off costs more than the parallelism returns. One thread keeps
+    # the API process from oversubscribing the container's cores. Callers can still
+    # override these values from the environment.
+    environment.setdefault("OPENBLAS_NUM_THREADS", "1")
+    environment.setdefault("OMP_NUM_THREADS", "1")
+    environment.setdefault("MKL_NUM_THREADS", "1")
     if not (ROOT / "frontend/node_modules/next").exists():
         parser.error("Execute npm ci no diretório frontend antes de iniciar.")
     stopping = threading.Event()

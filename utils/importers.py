@@ -16,7 +16,6 @@ rows are reported instead of being silently dropped.
 from __future__ import annotations
 
 import csv
-import io
 import math
 import re
 import unicodedata

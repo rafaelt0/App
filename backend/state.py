@@ -124,9 +124,15 @@ def publish(ctx: SessionState, domain: str, revision: int, generation: int, valu
             raise HTTPException(409, "Esta análise ficou desatualizada. Execute novamente para a seleção atual.")
         if portfolio_id is not None and (ctx.portfolio is None or ctx.portfolio.id != portfolio_id):
             raise HTTPException(409, "O portfólio mudou durante a análise. Execute novamente.")
-        if domain == "portfolio":
+        if domain == "portfolio" or isinstance(value, PortfolioSnapshot):
             if not isinstance(value, PortfolioSnapshot):
                 raise TypeError("Portfolio publication requires a PortfolioSnapshot")
+            # The snapshot readers assume this contract: same selection, same revision.
+            # An unselected session cannot publish one through any route, so the
+            # selection check only applies once the session holds a selection.
+            if value.revision != revision or (ctx.selection and list(value.tickers) != list(ctx.selection)):
+                raise HTTPException(409, "O portfólio publicado não corresponde à seleção atual. Execute a análise novamente.")
+        if domain == "portfolio":
             if ctx.portfolio is not None:
                 _invalidate_portfolio(ctx)
             ctx.portfolio = value

@@ -12,7 +12,7 @@ from pydantic import Field, StrictFloat, StrictInt, field_validator
 from pypfopt import objective_functions
 from pypfopt.efficient_frontier import EfficientFrontier
 from pypfopt.hierarchical_portfolio import HRPOpt
-import quantstats as qs
+from scipy.stats import linregress, norm
 
 from backend.serialization import StrictModel, clean_json, csv_response, figure
 from backend.state import PortfolioSnapshot, artifact, begin, publish, session
@@ -234,6 +234,77 @@ def signal_for(label):
     return "positive" if label in POSITIVE_LABELS else "negative" if label in NEGATIVE_LABELS else "warning"
 
 
+# Performance statistics: quantstats' five scalar ratios, inlined.
+# Importing quantstats loads matplotlib, seaborn and yfinance into the API
+# process (≈1.3 s of start-up and ≈31 MB of RSS) to produce these five numbers.
+# Formulas, ddof, the implicit "prices instead of returns" guard, the NaN/inf
+# cleanup and the degenerate-series edge cases mirror quantstats exactly.
+TRADING_DAYS = 252
+_SQRT_TRADING_DAYS = np.sqrt(TRADING_DAYS)
+# quantstats passes `1 - confidence` to scipy, not the literal 0.05.
+_VAR_QUANTILE = 1 - 0.95
+
+
+def prepared_returns(values, dropna=False):
+    """quantstats' `_prepare_returns` for an already-return series with rf=0."""
+    data = pd.Series(values).dropna() if dropna else pd.Series(values)
+    if data.min() >= 0 and data.max() > 1:  # price levels slipped in: convert them
+        data = data.pct_change()
+    data = data.replace([np.inf, -np.inf], np.nan)
+    return data.fillna(0).replace([np.inf, -np.inf], np.nan)
+
+
+def sharpe_ratio(returns):
+    """Annualized excess return per unit of total risk (quantstats `sharpe`)."""
+    values = prepared_returns(returns).to_numpy(dtype=float)
+    if values.size < 2:
+        return float("nan")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return float(values.mean() / values.std(ddof=1) * _SQRT_TRADING_DAYS)
+
+
+def sortino_ratio(returns):
+    """Annualized excess return per unit of downside risk (quantstats `sortino`)."""
+    values = prepared_returns(returns).to_numpy(dtype=float)
+    if values.size == 0:
+        return float("nan")
+    negative = values[values < 0]
+    downside = np.sqrt(float((negative * negative).sum()) / values.size)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return float(np.float64(values.mean()) / downside * _SQRT_TRADING_DAYS)
+
+
+def value_at_risk(returns):
+    """Normal variance-covariance daily VaR at 95% (quantstats `var`), as a fraction."""
+    values = prepared_returns(returns).to_numpy(dtype=float)
+    if values.size == 0:
+        return float("nan")
+    mean, scale = float(values.mean()), float(values.std(ddof=1))
+    if not scale > 0:  # scipy's normal ppf is undefined for a non-positive scale
+        return float("nan")
+    return float(norm.ppf(_VAR_QUANTILE, mean, scale))
+
+
+def r_squared(returns, benchmark):
+    """Squared linear fit of the portfolio on the benchmark (quantstats `r_squared`)."""
+    portfolio = prepared_returns(returns).to_numpy(dtype=float)
+    reference = prepared_returns(benchmark, dropna=True).to_numpy(dtype=float)
+    if portfolio.size != reference.size:
+        raise ValueError("Portfolio and benchmark must share the same observations.")
+    return float(linregress(portfolio, reference)[2] ** 2)
+
+
+def information_ratio(returns, benchmark):
+    """Daily tracking-error ratio (quantstats `information_ratio`); not annualized."""
+    difference = prepared_returns(returns) - prepared_returns(benchmark, dropna=True)
+    values = difference.to_numpy(dtype=float)
+    values = values[~np.isnan(values)]
+    if values.size < 2:
+        return float("nan")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return float(values.mean() / values.std(ddof=1))
+
+
 def sample_info(returns):
     return {"count": len(returns), "start": returns.index.min().date().isoformat(), "end": returns.index.max().date().isoformat()}
 
@@ -337,10 +408,10 @@ def calculate_analysis(payload, prices, returns, weights, quotes, quote_failed, 
         "total_return": finite_or_none((value.iloc[-1] / payload.capital - 1) * 100),
         "annual_return": finite_or_none(((value.iloc[-1] / payload.capital) ** (365.25 / elapsed) - 1) * 100) if elapsed > 0 else None,
         "volatility": finite_or_none(daily.std() * np.sqrt(252) * 100),
-        "sharpe": finite_or_none(qs.stats.sharpe(excess)),
-        "sortino": finite_or_none(qs.stats.sortino(excess)),
+        "sharpe": finite_or_none(sharpe_ratio(excess)),
+        "sortino": finite_or_none(sortino_ratio(excess)),
         "max_drawdown": finite_or_none(drawdown.min() * 100),
-        "daily_var": finite_or_none(qs.stats.var(daily) * 100),
+        "daily_var": finite_or_none(value_at_risk(daily) * 100),
         "historical_var_95": finite_or_none(historical_var * 100),
         "cvar_95": finite_or_none(expected_shortfall * 100),
     }
@@ -410,9 +481,9 @@ def calculate_analysis(payload, prices, returns, weights, quotes, quote_failed, 
     r2, ir = None, None
     if relative_valid:
         try:
-            r2 = finite_or_none(qs.stats.r_squared(comparison_daily, benchmark))
-            # qs.information_ratio is daily mean/std; annualize with the same 252-day basis as the other ratios.
-            ir = finite_or_none(qs.stats.information_ratio(comparison_daily, benchmark) * np.sqrt(252))
+            r2 = finite_or_none(r_squared(comparison_daily, benchmark))
+            # information_ratio is daily mean/std; annualize with the same 252-day basis as the other ratios.
+            ir = finite_or_none(information_ratio(comparison_daily, benchmark) * _SQRT_TRADING_DAYS)
         except Exception:
             pass
     else:

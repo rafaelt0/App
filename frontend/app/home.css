@@ -115,14 +115,8 @@ button.hm-head:disabled { border: 0; color: var(--text-3); }
 .health-row h4 small { color: var(--text-3); font: 11px var(--sans); letter-spacing: 0; text-transform: none; }
 .health { display: grid; gap: 10px; }
 .health-row { display: grid; gap: 4px; }
-.ladder { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
-.ladder li { display: grid; grid-template-columns: 58px minmax(0, 1fr) 72px 150px; align-items: center; gap: 12px; padding: 5px 0; border-bottom: 1px solid var(--line); }
-.ladder li > .muted { overflow: hidden; font: 10.5px var(--mono); white-space: nowrap; text-overflow: ellipsis; }
 .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .legend i { display: inline-block; width: 12px; height: 8px; margin-right: 4px; }
-.lg-band { background: var(--amber-dim); border: 1px solid var(--amber-line); }
-.lg-mean { width: 2px !important; background: var(--amber); }
-.lg-price { width: 2px !important; background: var(--text); }
 .tab-sub-bar { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
 .tab-sub-bar .tab-sub { margin-bottom: 0; }
 .link-btn { padding: 0; border: 0; background: none; color: var(--amber); font: 500 11px var(--mono); cursor: pointer; }
@@ -165,6 +159,4 @@ button.hm-head:disabled { border: 0; color: var(--text-3); }
   .pane-news .pane-body { position: static; min-height: 0; }
   .pane-news .load, .pane-news > .pane-body > .note, .pane-news .pane-foot { position: static; }
   .heads { position: relative; inset: auto; max-height: 440px; }
-  .ladder li { grid-template-columns: 52px minmax(0, 1fr) 64px; }
-  .ladder li > .muted { grid-column: 1 / -1; }
 }

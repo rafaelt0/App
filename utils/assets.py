@@ -46,7 +46,6 @@ ASSET_CLASSES: tuple[dict[str, str], ...] = (
     {"key": "outros", "label": "Cripto, Commodities e Global", "badge": "Global", "default_currency": "USD"},
 )
 ASSET_CLASS_LABELS = {item["key"]: item["label"] for item in ASSET_CLASSES}
-ASSET_CLASS_BADGES = {item["key"]: item["badge"] for item in ASSET_CLASSES}
 EQUITY_CLASSES = frozenset({"acao_br", "acao_us"})
 _EQUITY_INDICATORS = frozenset({"pl", "pvp", "ev_ebitda", "roe", "net_margin", "ebit_margin", "dy"})
 ASSET_INDICATORS = {
@@ -424,6 +423,14 @@ def register_dynamic_asset(entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
+_TESOURO_MATURITY = {
+    "IPCA": {"kind": "ipca_plus", "rate": 6.5, "slope": 0.72, "bounds": (1.5, 18.0),
+             "company": "Tesouro IPCA+ {year} (NTN-B Principal)"},
+    "PRE": {"kind": "prefixado", "rate": 13.3, "slope": 0.85, "bounds": (1.0, 10.0),
+            "company": "Tesouro Prefixado {year} (LTN)"},
+}
+
+
 def parse_fixed_income_asset(raw: str) -> dict[str, Any] | None:
     """Parse canonical or user-typed fixed-income tickers into calculation specs.
 
@@ -459,21 +466,17 @@ def parse_fixed_income_asset(raw: str) -> dict[str, Any] | None:
         label = "Tesouro Renda+ (NTN-B1)" if "RENDA" in text else "Tesouro Educa+ (NTN-B1)" if "EDUCA" in text else "Tesouro IPCA+ (NTN-B Principal)"
         return {"ticker": text if text != "NTNB" else "TESOURO-IPCA", "kind": "ipca_plus", "rate": 6.5, "duration": 6.0, "currency": "BRL",
                 "company": label, "sector": "Títulos Públicos · Tesouro Direto"}
-    m = re.match(r"^TESOURO-IPCA-(\d{4})$", text)
+    m = re.match(r"^TESOURO-(IPCA|PRE)-(\d{4})$", text)
     if m:
-        year = int(m.group(1))
-        dur = max(1.5, min(18.0, (year - 2026) * 0.72))
-        return {"ticker": f"TESOURO-IPCA-{year}", "kind": "ipca_plus", "rate": 6.5, "duration": dur, "currency": "BRL",
-                "company": f"Tesouro IPCA+ {year} (NTN-B Principal)", "sector": "Títulos Públicos · Tesouro Direto"}
+        # Duration grows with the maturity year: an NTN-B is long, a prefixado LTN is short.
+        spec, year = _TESOURO_MATURITY[m.group(1)], int(m.group(2))
+        low, high = spec["bounds"]
+        return {"ticker": text, "kind": spec["kind"], "rate": spec["rate"],
+                "duration": max(low, min(high, (year - 2026) * spec["slope"])), "currency": "BRL",
+                "company": spec["company"].format(year=year), "sector": "Títulos Públicos · Tesouro Direto"}
     if text in {"TESOURO-PRE", "LTN"}:
         return {"ticker": "TESOURO-PRE", "kind": "prefixado", "rate": 13.2, "duration": 3.0, "currency": "BRL",
                 "company": "Tesouro Prefixado (LTN)", "sector": "Títulos Públicos · Tesouro Direto"}
-    m = re.match(r"^TESOURO-PRE-(\d{4})$", text)
-    if m:
-        year = int(m.group(1))
-        dur = max(1.0, min(10.0, (year - 2026) * 0.85))
-        return {"ticker": f"TESOURO-PRE-{year}", "kind": "prefixado", "rate": 13.3, "duration": dur, "currency": "BRL",
-                "company": f"Tesouro Prefixado {year} (LTN)", "sector": "Títulos Públicos · Tesouro Direto"}
     m = re.match(r"^(?:(CDB|LCI|LCA|CRI|CRA|DEB|RDB|LC)-?)?(\d{2,3}(?:\.\d+)?)%?CDI$", text)
     if m:
         prefix = m.group(1) or "CDB"
@@ -522,7 +525,10 @@ def parse_fixed_income_asset(raw: str) -> dict[str, Any] | None:
 
 def normalize_ticker(raw: str) -> str:
     """Normalize a user or API ticker string into its canonical B3Lab ticker."""
-    cleaned = str(raw or "").strip().upper().removesuffix(".SA")
+    cleaned = str(raw or "").strip().upper()
+    # Providers sometimes echo the suffix twice, so a single pass is not idempotent.
+    while cleaned.endswith(".SA"):
+        cleaned = cleaned[:-3]
     if cleaned == "BRL=X":
         return "USDBRL=X"
     fi = parse_fixed_income_asset(cleaned)

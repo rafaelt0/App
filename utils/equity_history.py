@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-import math
 from typing import Any
 
 import pandas as pd
 import yfinance as yf
 
 from utils.cache import cache_data
+from utils.formatting import epoch_date, finite_number
 from utils.market_data import get_yahoo_info
 
 logger = logging.getLogger(__name__)
@@ -36,24 +36,6 @@ _BALANCE_LABELS = {
     "total_assets": ("Total Assets",),
     "total_equity": ("Stockholders Equity", "Total Equity Gross Minority Interest", "Common Stock Equity"),
 }
-
-
-def _finite(value: Any) -> float | None:
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) else None
-
-
-def _epoch_date(value: Any) -> str | None:
-    epoch = _finite(value)
-    if epoch is None or epoch <= 0:
-        return None
-    try:
-        return dt.datetime.fromtimestamp(epoch, dt.timezone.utc).date().isoformat()
-    except (OSError, OverflowError, ValueError):
-        return None
 
 
 def _ticker(symbol: str):
@@ -97,7 +79,7 @@ def _cell(frame: pd.DataFrame | None, column: Any, labels: tuple[str, ...]) -> f
         return None
     for label in labels:
         if label in frame.index:
-            value = _finite(frame.at[label, column])
+            value = finite_number(frame.at[label, column])
             if value is not None:
                 return value
     return None
@@ -113,7 +95,7 @@ def _dividends(handle) -> dict[str, Any] | None:
         return None
     payments = []
     for stamp, value in series.items():
-        amount = _finite(value)
+        amount = finite_number(value)
         date = _period(stamp)
         if amount is None or date is None:
             continue
@@ -198,8 +180,8 @@ def get_equity_history(ticker: str, symbol: str | None = None) -> dict[str, Any]
             currency = asset_currency(yahoo_symbol)
         except Exception:
             currency = None
-    growth = _finite(info.get("revenueGrowth"))
-    earnings_growth = _finite(info.get("earningsGrowth"))
+    growth = finite_number(info.get("revenueGrowth"))
+    earnings_growth = finite_number(info.get("earningsGrowth"))
     available = bool(dividends or statements)
     return {
         "ticker": canonical,
@@ -207,7 +189,7 @@ def get_equity_history(ticker: str, symbol: str | None = None) -> dict[str, Any]
         "currency": currency,
         "dividends": dividends,
         "statements": statements,
-        "fiscal_year_end": _epoch_date(info.get("lastFiscalYearEnd")),
+        "fiscal_year_end": epoch_date(info.get("lastFiscalYearEnd")),
         "revenue_growth": growth * 100.0 if growth is not None else None,
         "earnings_growth": earnings_growth * 100.0 if earnings_growth is not None else None,
         "source": "Yahoo Finance",

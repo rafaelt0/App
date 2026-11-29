@@ -1,5 +1,6 @@
 """Owned, portfolio-bound Monte Carlo analysis and its two CSV exports."""
 import datetime as dt
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal
 from uuid import uuid4
@@ -138,11 +139,14 @@ def compute_simulation(portfolio, params: SimulationRequest, today=None):
     if params.simulations < 1000:
         tail_count = max(1, int(np.ceil(params.simulations * 0.05)))
         warnings.append(f"Com {params.simulations} trajetórias, apenas cerca de {tail_count} compõem os 5% inferiores; prefira 1.000 ou mais para comparar a cauda.")
-    # Finish the bootstrap before allocating the full matrix of normal paths.
-    bootstrap = bootstrap_terminal_values(aligned.to_numpy(), weights, days, params.simulations,
-                                         float(params.initial_capital), chunk_size=64)
-    paths = simulate_portfolio(tuple(mu), tuple(map(tuple, covariance)), tuple(weights), days,
-                               params.simulations, float(params.initial_capital), today.isoformat(), chunk_size=64)
+    # The bootstrap (seed 43) and the normal paths (seed 42) draw from separate
+    # generators and numpy releases the GIL, so both run side by side.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        bootstrap_job = pool.submit(bootstrap_terminal_values, aligned.to_numpy(), weights, days,
+                                    params.simulations, float(params.initial_capital), 64)
+        paths = simulate_portfolio(tuple(mu), tuple(map(tuple, covariance)), tuple(weights), days,
+                                   params.simulations, float(params.initial_capital), today.isoformat(), chunk_size=64)
+        bootstrap = bootstrap_job.result()
     if not np.isfinite(paths.to_numpy()).all() or not np.isfinite(bootstrap).all():
         _invalid("Os parâmetros e o histórico produziram valores não finitos; não é possível apresentar estes cenários.")
     final = paths.iloc[-1]
@@ -180,10 +184,12 @@ def compute_simulation(portfolio, params: SimulationRequest, today=None):
     individual_chart = figure(individual)
     # The paths were checked for finite values above. Attach native JSON arrays after
     # serializing the layout so Plotly never copies/encodes the same long paths again.
+    # One block conversion for every displayed path beats a per-column tolist() loop.
+    shown_paths = paths.iloc[:, :min(50, params.simulations)].to_numpy().T.tolist()
     individual_chart["data"] = [
-        {"type": "scatter", "x": chart_dates, "y": paths.iloc[:, i].tolist(), "mode": "lines",
-         "name": f"Simulação {i + 1}", "line": {"width": 1, "color": CHART_PRIMARY_TRACE}}
-        for i in range(min(50, params.simulations))
+        {"type": "scatter", "x": chart_dates, "y": values, "mode": "lines",
+         "name": f"Simulação {index + 1}", "line": {"width": 1, "color": CHART_PRIMARY_TRACE}}
+        for index, values in enumerate(shown_paths)
     ]
     fan_figure = go.Figure()
     for name, fill, fillcolor, label in (

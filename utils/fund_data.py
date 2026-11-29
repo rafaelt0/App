@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
@@ -26,6 +25,7 @@ import pandas as pd
 import requests
 
 from utils.cache import cache_data
+from utils.formatting import epoch_date, finite_number
 
 logger = logging.getLogger(__name__)
 
@@ -42,20 +42,12 @@ MODEL_CDI_FALLBACK = 13.75
 MODEL_IPCA_FALLBACK = 4.62
 
 
-def _finite(value: Any) -> float | None:
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) else None
-
-
 def _number(value: Any) -> float | None:
     """Parse a Fundamentus cell: '10,5%' -> 10.5, '2.031.742' -> 2031742.0, '-' -> None."""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return _finite(value)
+        return finite_number(value)
     text = re.sub(r"<[^>]+>", "", str(value or "")).strip()
     text = text.replace("%", "").replace("\xa0", "").replace(" ", "")
     if text in {"", "-", "—", "N/A", "nan", "None"}:
@@ -64,7 +56,7 @@ def _number(value: Any) -> float | None:
         text = text.replace(".", "").replace(",", ".")
     elif re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
         text = text.replace(".", "")
-    return _finite(text)
+    return finite_number(text)
 
 
 def _text(value: Any) -> str | None:
@@ -84,16 +76,6 @@ def _date(value: Any) -> str | None:
         except ValueError:
             continue
     return None
-
-
-def _epoch_date(value: Any) -> str | None:
-    epoch = _finite(value)
-    if epoch is None or epoch <= 0:
-        return None
-    try:
-        return dt.datetime.fromtimestamp(epoch, dt.timezone.utc).date().isoformat()
-    except (OSError, OverflowError, ValueError):
-        return None
 
 
 # ── FII / Fiagro / FI-Infra detail ─────────────────────────────────────────────
@@ -190,7 +172,7 @@ def _bcb_points(series: int, window_days: int) -> list[tuple[dt.date, float]]:
     for row in rows:
         try:
             observed = dt.datetime.strptime(str(row["data"]), "%d/%m/%Y").date()
-            value = _finite(str(row["valor"]).replace(",", "."))
+            value = finite_number(str(row["valor"]).replace(",", "."))
         except (KeyError, TypeError, ValueError):
             continue
         if value is not None and observed <= today:
@@ -304,17 +286,17 @@ def yahoo_fund_block(
         return None
     quote_type = str(info.get("quoteType") or "").upper()
     fund_like = asset_class in {"etf", "reit", "fii"} or quote_type in {"ETF", "MUTUALFUND"}
-    expense_ratio = _finite(info.get("netExpenseRatio"))
+    expense_ratio = finite_number(info.get("netExpenseRatio"))
     if expense_ratio is None:
-        expense_ratio = _finite(info.get("annualReportExpenseRatio"))
-    total_assets = _finite(info.get("totalAssets")) or _finite(info.get("netAssets"))
-    beta = _finite(info.get("beta3Year")) or _finite(info.get("beta"))
+        expense_ratio = finite_number(info.get("annualReportExpenseRatio"))
+    total_assets = finite_number(info.get("totalAssets")) or finite_number(info.get("netAssets"))
+    beta = finite_number(info.get("beta3Year")) or finite_number(info.get("beta"))
     leverage = None
     if asset_class == "reit":
-        debt = _finite(info.get("totalDebt"))
-        cash = _finite(info.get("totalCash"))
-        ebitda = _finite(info.get("ebitda"))
-        market_cap = _finite(info.get("marketCap"))
+        debt = finite_number(info.get("totalDebt"))
+        cash = finite_number(info.get("totalCash"))
+        ebitda = finite_number(info.get("ebitda"))
+        market_cap = finite_number(info.get("marketCap"))
         net_debt_to_ebitda = None
         if debt is not None and ebitda is not None and ebitda > 0:
             net_debt_to_ebitda = (debt - (cash or 0.0)) / ebitda
@@ -329,12 +311,12 @@ def yahoo_fund_block(
         "total_assets": total_assets,
         "distribution_yield": distribution_yield,
         "beta": beta,
-        "inception": _epoch_date(info.get("fundInceptionDate")),
-        "nav_price": _finite(info.get("navPrice")),
+        "inception": epoch_date(info.get("fundInceptionDate")),
+        "nav_price": finite_number(info.get("navPrice")),
         "leverage": leverage,
         # Yahoo does not publish BDR underlying or ratio; stay null instead of deriving them from price.
         "underlying": _text(info.get("underlyingSymbol") or info.get("underlyingExchangeSymbol")),
-        "underlying_ratio": _finite(info.get("underlyingRatio")),
+        "underlying_ratio": finite_number(info.get("underlyingRatio")),
         "source": "Yahoo Finance",
     }
     if not fund_like and not any(

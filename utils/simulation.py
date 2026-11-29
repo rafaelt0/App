@@ -5,6 +5,9 @@ import pandas as pd
 
 
 _DAYS_PER_BLOCK = 256
+# Upper bound on the (days × paths × assets) index gather kept in memory at
+# once; above it the day-block loop holds the peak allocation small.
+_MAX_GATHER_CELLS = 1_000_000
 
 
 def _normalized_weights(weights):
@@ -49,6 +52,8 @@ def simulate_portfolio(
     weights = _normalized_weights(weights)
     if chunk_size < 1:
         raise ValueError("chunk_size must be positive.")
+    if days < 1 or simulations < 1 or not np.isfinite(initial_value) or initial_value <= 0:
+        raise ValueError("Days, simulations and initial value must be positive.")
     rng = np.random.default_rng(42)
     # Include the initial row in the allocation instead of copying the full matrix with vstack.
     portfolio_values = np.empty((days + 1, simulations), dtype=float)
@@ -86,14 +91,20 @@ def bootstrap_terminal_values(returns, weights, days, simulations, initial_value
 
     rng = np.random.default_rng(43)
     final_values = np.empty(simulations, dtype=float)
+    assets = returns.shape[1]
     for first in range(0, simulations, chunk_size):
         count = min(chunk_size, simulations - first)
         # ponytail: iid daily blocks omit volatility clustering; use multi-day blocks if validated.
         indices = rng.integers(len(returns), size=(days, count))
-        daily_returns = np.empty((days, count), dtype=float)
-        for start in range(0, days, _DAYS_PER_BLOCK):
-            block = slice(start, start + _DAYS_PER_BLOCK)
-            daily_returns[block] = returns[indices[block]] @ weights
+        if days * count * assets <= _MAX_GATHER_CELLS:
+            # One gather and one matmul for the chunk: identical rows, identical
+            # per-row dot product, less per-block Python and BLAS call overhead.
+            daily_returns = returns[indices] @ weights
+        else:
+            daily_returns = np.empty((days, count), dtype=float)
+            for start in range(0, days, _DAYS_PER_BLOCK):
+                block = slice(start, start + _DAYS_PER_BLOCK)
+                daily_returns[block] = returns[indices[block]] @ weights
         final_values[first:first + count] = initial_value * np.prod(1 + daily_returns, axis=0)
 
     return final_values

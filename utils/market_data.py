@@ -39,6 +39,9 @@ DAY_SECONDS = 86400
 # once, labelled with its fetch time, while a background refresh replaces it.
 QUOTE_STALE_SECONDS = 4 * DAY_SECONDS
 YAHOO_CHART_URL = "https://query2.finance.yahoo.com/v8/finance/chart/{symbol}"
+YAHOO_SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
+# Yahoo's spark endpoint answers at most this many symbols per request.
+SPARK_BATCH_SIZE = 20
 # Fundamentus' Liq.2meses is a two-month mean; 61 days covers the sessions.
 LIQUIDITY_WINDOW_DAYS = 61
 # Chart history is fetched one symbol at a time and only on the fallback path.
@@ -105,6 +108,15 @@ def _positive_number(value):
     return value if math.isfinite(value) and value > 0 else None
 
 
+def _delayed_price(value):
+    """A delayed print as a float; a zero quote is the documented -100% case, anything unusable is None."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
 def session_change(closes, price):
     """One-session fractional move, or None when no adjacent prior close exists.
 
@@ -114,6 +126,10 @@ def session_change(closes, price):
     """
     if not isinstance(closes, list):
         return None
+    if price is not None:
+        price = _delayed_price(price)
+        if price is None:
+            return None
     valid = []
     for index, value in enumerate(closes):
         number = _positive_number(value)
@@ -222,48 +238,54 @@ def _fetch_public_chart_stats(symbol):
         return symbol, empty
 
 
-@cache_data(ttl=120, cache_if=bool)
-def get_yahoo_quotes(symbols: tuple[str, ...]) -> dict[str, dict]:
-    """Load delayed, unadjusted market quotes without requesting corporate fundamentals."""
-    quotes = {}
-    for offset in range(0, len(symbols), 20):
-        batch = set(symbols[offset:offset + 20])
+def _spark_batches(symbols, label):
+    """Yield ``(symbol, first spark entry)`` per batched request, skipping a failed batch."""
+    for offset in range(0, len(symbols), SPARK_BATCH_SIZE):
+        batch = set(symbols[offset:offset + SPARK_BATCH_SIZE])
         try:
             response = _fetch_public_market_data(
-                "https://query1.finance.yahoo.com/v7/finance/spark",
+                YAHOO_SPARK_URL,
                 params={"symbols": ",".join(sorted(batch)), "range": "5d", "interval": "1d"},
             )
             rows = response.json()["spark"]["result"]
             if not isinstance(rows, list):
                 raise ValueError("Yahoo Finance não retornou uma lista de cotações.")
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                symbol = row.get("symbol")
-                items = row.get("response")
-                if not isinstance(symbol, str) or symbol not in batch or not isinstance(items, list) or not items:
-                    continue
-                meta = items[0].get("meta") if isinstance(items[0], dict) else None
-                if not isinstance(meta, dict):
-                    continue
-                price = _positive_number(meta.get("regularMarketPrice"))
-                currency = meta.get("currency")
-                stamp = _positive_number(meta.get("regularMarketTime"))
-                if meta.get("symbol") != symbol or price is None or stamp is None:
-                    continue
-                if not isinstance(currency, str) or len(currency) != 3 or not currency.isascii() or not currency.isalpha():
-                    continue
-                quote_date = _quote_date(stamp, meta.get("exchangeTimezoneName"))
-                if quote_date is None:
-                    continue
-                quotes[symbol] = {
-                    "price": price, "currency": currency, "last_quote_date": quote_date,
-                    "low_52w": _positive_number(meta.get("fiftyTwoWeekLow")),
-                    "high_52w": _positive_number(meta.get("fiftyTwoWeekHigh")),
-                    "source": "Yahoo Finance",
-                }
         except (requests.RequestException, AttributeError, KeyError, TypeError, ValueError):
-            logger.warning("Yahoo Finance quotes unavailable for %s", ", ".join(sorted(batch)), exc_info=True)
+            logger.warning("Yahoo Finance %s unavailable for %s", label, ", ".join(sorted(batch)), exc_info=True)
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            symbol, items = row.get("symbol"), row.get("response")
+            if not isinstance(symbol, str) or symbol not in batch or not isinstance(items, list) or not items:
+                continue
+            yield symbol, items[0]
+
+
+@cache_data(ttl=120, cache_if=bool)
+def get_yahoo_quotes(symbols: tuple[str, ...]) -> dict[str, dict]:
+    """Load delayed, unadjusted market quotes without requesting corporate fundamentals."""
+    quotes = {}
+    for symbol, item in _spark_batches(symbols, "quotes"):
+        meta = item.get("meta") if isinstance(item, dict) else None
+        if not isinstance(meta, dict):
+            continue
+        price = _positive_number(meta.get("regularMarketPrice"))
+        currency = meta.get("currency")
+        stamp = _positive_number(meta.get("regularMarketTime"))
+        if meta.get("symbol") != symbol or price is None or stamp is None:
+            continue
+        if not isinstance(currency, str) or len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+            continue
+        quote_date = _quote_date(stamp, meta.get("exchangeTimezoneName"))
+        if quote_date is None:
+            continue
+        quotes[symbol] = {
+            "price": price, "currency": currency, "last_quote_date": quote_date,
+            "low_52w": _positive_number(meta.get("fiftyTwoWeekLow")),
+            "high_52w": _positive_number(meta.get("fiftyTwoWeekHigh")),
+            "source": "Yahoo Finance",
+        }
     return quotes
 
 
@@ -303,32 +325,13 @@ def get_yahoo_moves(symbols: tuple[str, ...]) -> dict[str, dict]:
     here too; nothing is filled in from a reference price.
     """
     moves = {}
-    for offset in range(0, len(symbols), 20):
-        batch = set(symbols[offset:offset + 20])
-        try:
-            response = _fetch_public_market_data(
-                "https://query1.finance.yahoo.com/v7/finance/spark",
-                params={"symbols": ",".join(sorted(batch)), "range": "5d", "interval": "1d"},
-            )
-            rows = response.json()["spark"]["result"]
-            if not isinstance(rows, list):
-                raise ValueError("Yahoo Finance não retornou uma lista de cotações.")
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                symbol = row.get("symbol")
-                items = row.get("response")
-                if not isinstance(symbol, str) or symbol not in batch or not isinstance(items, list) or not items:
-                    continue
-                item = items[0] if isinstance(items[0], dict) else {}
-                indicators = item.get("indicators") if isinstance(item, dict) else None
-                blocks = indicators.get("quote") if isinstance(indicators, dict) else None
-                closes = blocks[0].get("close") if isinstance(blocks, list) and blocks and isinstance(blocks[0], dict) else None
-                move = _spark_move(symbol, item.get("meta"), closes)
-                if move is not None:
-                    moves[symbol] = move
-        except (requests.RequestException, AttributeError, KeyError, TypeError, ValueError):
-            logger.warning("Yahoo Finance moves unavailable for %s", ", ".join(sorted(batch)), exc_info=True)
+    for symbol, item in _spark_batches(symbols, "moves"):
+        indicators = item.get("indicators") if isinstance(item, dict) else None
+        blocks = indicators.get("quote") if isinstance(indicators, dict) else None
+        closes = blocks[0].get("close") if isinstance(blocks, list) and blocks and isinstance(blocks[0], dict) else None
+        move = _spark_move(symbol, item.get("meta") if isinstance(item, dict) else None, closes)
+        if move is not None:
+            moves[symbol] = move
     return moves
 
 

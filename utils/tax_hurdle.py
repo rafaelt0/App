@@ -63,7 +63,6 @@ DEFAULT_FX_DRAG = 0.0038
 
 BCB_SERIES_URL = "https://api.bcb.gov.br/dados/serie/bcdata.sgs.{code}/dados"
 IPCA_SERIES = 433
-IPCA15_SERIES = 13522
 FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 SOFR_SERIES = "SOFR"
 US_CPI_SERIES = "CPIAUCSL"
@@ -289,19 +288,26 @@ def portfolio_tax_analysis(
         raise ValueError("A carteira precisa de ao menos um peso positivo.")
 
     warnings: list[str] = []
+    # Only weights with a usable return form the tax base; the warning below says
+    # the asset "não entra no cálculo", so the rest is renormalized to one. Keeping
+    # the skipped weight would silently dilute gross_return below the real gain.
+    covered: dict[str, float] = {}
+    for ticker, weight in normalized_weights.items():
+        if ticker not in normalized_returns:
+            warnings.append(f"Sem retorno acumulado para {ticker}; o ativo não entra no cálculo tributário.")
+        elif not math.isfinite(normalized_returns[ticker]):
+            warnings.append(f"Retorno inválido para {ticker}; o ativo não entra no cálculo tributário.")
+        else:
+            covered[ticker] = weight
+    covered_weight = sum(covered.values())
+
     breakdown: list[dict[str, object]] = []
     gross_return = 0.0
     tax_amount = 0.0
     fx_total = 0.0
-    for ticker, weight in normalized_weights.items():
-        if ticker not in normalized_returns:
-            warnings.append(f"Sem retorno acumulado para {ticker}; o ativo não entra no cálculo tributário.")
-            continue
+    for ticker, weight in covered.items():
         asset_return = normalized_returns[ticker]
-        if not math.isfinite(asset_return):
-            warnings.append(f"Retorno inválido para {ticker}; o ativo não entra no cálculo tributário.")
-            continue
-        normalized_weight = weight / total_weight
+        normalized_weight = weight / covered_weight
         asset = classify_asset(ticker)
         rule = tax_rule(asset, tax_profile, holding_days, small_sale_exempt=small_sale_exempt)
         contribution = normalized_weight * asset_return
@@ -365,9 +371,14 @@ def deflate_return(nominal_return: float | None, inflation_return: float | None)
 
 
 def deflate_series(nominal: pd.Series, inflation: pd.Series) -> pd.Series:
-    """Deflate daily nominal returns with the exact Fisher relation."""
+    """Deflate daily nominal returns with the exact Fisher relation.
+
+    A cumulative deflator of zero or less has no real-return interpretation, so
+    those days stay ``NaN`` instead of producing ``inf``.
+    """
     common = nominal.index.intersection(inflation.index)
-    return (1 + nominal.loc[common]) / (1 + inflation.loc[common]) - 1
+    denominator = (1 + inflation.loc[common]).where(lambda values: values > 0)
+    return (1 + nominal.loc[common]) / denominator - 1
 
 
 def cumulative_return(series: pd.Series) -> float:
@@ -407,6 +418,35 @@ def monthly_to_daily(monthly: pd.Series | None) -> pd.Series | None:
     """Spread each monthly fraction evenly across the calendar days of its month."""
     if monthly is None or monthly.empty:
         return None
+    try:
+        rates = np.asarray(monthly.to_numpy(), dtype=float)
+    except (TypeError, ValueError):
+        return _monthly_to_daily_row_by_row(monthly)
+    if not np.isfinite(rates).all() or (rates < -1).any():
+        # A rate below -100% needs Python's scalar power (a complex result) and
+        # a missing rate must stay missing: keep the per-row path for those.
+        return _monthly_to_daily_row_by_row(monthly)
+    stamps = monthly.index
+    if isinstance(stamps, pd.PeriodIndex):
+        stamps = stamps.to_timestamp()
+    elif not isinstance(stamps, pd.DatetimeIndex):
+        stamps = pd.DatetimeIndex(pd.to_datetime(stamps))
+    months = stamps.to_period("M")
+    daily = np.power(1 + rates, 1 / np.asarray(months.days_in_month, dtype=float)) - 1
+    starts = months.to_timestamp()  # first day of the month, at midnight
+    lengths = np.asarray((stamps.normalize() - starts).days, dtype=np.int64) + 1
+    total = int(lengths.sum())
+    # One contiguous daily grid: each month starts at its own first day, so the
+    # offset inside the block is the running day count minus the block start.
+    index = pd.DatetimeIndex(np.repeat(starts.to_numpy(), lengths)) + pd.to_timedelta(
+        np.arange(total) - np.repeat(np.cumsum(lengths) - lengths, lengths), unit="D"
+    )
+    frame = pd.Series(np.repeat(daily, lengths), index=index).sort_index(kind="stable")
+    return frame[~frame.index.duplicated(keep="last")]
+
+
+def _monthly_to_daily_row_by_row(monthly: pd.Series) -> pd.Series:
+    """Scalar reference implementation; only reached for non-finite or <-100% months."""
     result: list[pd.Series] = []
     for stamp, rate in monthly.items():
         days = int(pd.Period(stamp, freq="M").days_in_month)
@@ -752,6 +792,7 @@ def analyze_hurdle(
     daily_effective = ((1 + daily_gross) * tax_factor - 1) if tax_drag_applied else daily_gross
 
     inflation_series: pd.Series | None = None
+    total_inflation: float | None = None
     total_return = net_total_nominal
     daily_final: pd.Series | None = daily_effective
     inflation_source: str | None = None
@@ -782,16 +823,23 @@ def analyze_hurdle(
     else:
         built, hurdle_source = hurdle_series, str(hurdle_metadata(hurdle)["source"])
     hurdle_total_gross = cumulative_return(built) if built is not None else None
-    hurdle_taxable = hurdle in {"CDI", "IPCA_PLUS_6"}
-    hurdle_total = (
-        _net_hurdle(hurdle_total_gross, tax_profile, holding_days)
-        if hurdle_total_gross is not None and net_of_tax and hurdle_taxable
-        else hurdle_total_gross
-    )
+    hurdle_taxable = net_of_tax and hurdle in {"CDI", "IPCA_PLUS_6"}
+    hurdle_total = hurdle_total_gross
     hurdle_daily: pd.Series | None = built
-    if built is not None and net_of_tax and hurdle_taxable and hurdle_total_gross is not None and hurdle_total is not None:
-        hurdle_factor = (1 + hurdle_total) / (1 + hurdle_total_gross) if (1 + hurdle_total_gross) > 0 else 1.0
-        hurdle_daily = (1 + built) * hurdle_factor - 1
+    if hurdle_total_gross is not None and hurdle_taxable:
+        if real_return and inflation_series is not None and built is not None and total_inflation is not None:
+            # Brazilian IR is charged on the nominal gain. Taxing the already
+            # deflated hurdle understates the tax and makes a portfolio that is
+            # exactly the CDI lose to the CDI; tax first, then deflate the wealth.
+            nominal_daily = (1 + built) * (1 + inflation_series) - 1
+            nominal_gross = cumulative_return(nominal_daily)
+            nominal_net = _net_hurdle(nominal_gross, tax_profile, holding_days)
+            hurdle_total = deflate_return(nominal_net, total_inflation)
+            hurdle_daily = deflate_series((1 + nominal_daily) * ((1 + nominal_net) / (1 + nominal_gross)) - 1, inflation_series)
+        else:
+            hurdle_total = _net_hurdle(hurdle_total_gross, tax_profile, holding_days)
+            hurdle_factor = (1 + hurdle_total) / (1 + hurdle_total_gross) if (1 + hurdle_total_gross) > 0 else 1.0
+            hurdle_daily = (1 + built) * hurdle_factor - 1
 
     cagr = _annualized(total_return, observations, annualization)
     hurdle_cagr = _annualized(hurdle_total, observations, annualization)

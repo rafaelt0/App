@@ -180,8 +180,10 @@ _RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 # "corta/reduz/eleva/sobe/aumenta preço-alvo em R$ 8" -> delta, NOT a target level!
+# A bounded gap keeps "corta preço-alvo da PETR4 em R$ 8" a revision amount too.
 _DELTA_RE = re.compile(
-    rf"\b(?:corta|cortou|reduz|reduziu|eleva|elevou|sobe|subiu|aumenta|aumentou|baixa|baixou)\s+(?:o\s+)?(?:{_TARGET_KW})\s+em\s+{_CURR}\s*{_NUM}",
+    rf"\b(?:corta|cortou|reduz|reduziu|eleva|elevou|sobe|subiu|aumenta|aumentou|baixa|baixou)"
+    rf"\s+(?:o\s+|os\s+)?(?:{_TARGET_KW})[^.;!?]{{0,60}}?\bem\s+{_CURR}\s*{_NUM}",
     re.IGNORECASE,
 )
 # "preço-alvo para R$ 65" / "preço-alvo de R$ 55,00" / "preço-alvo em R$ 48" / "preço-alvo: R$ 42"
@@ -199,72 +201,26 @@ _BODY_NUM = r"(?P<num{side}>" + _BODY_NUM_TEXT + r")"
 _KW_BODY = r"\b(?:pre[cç][a-z]{0,2}[\s-]*alvos?|alvos?)\b"
 _BODY_STOP = r"[^.;!?]{0,90}?"
 _BODY_VERBS = r"(?:cai|caiu|sobe|subiu|recua|recuou|avanca|avancou|vai|foi|fica|passa|passou|saiu)"
+_CUR1, _CUR2 = _BODY_CUR.format(side="1"), _BODY_CUR.format(side="2")
+_NUM1, _NUM2 = _BODY_NUM.replace("{side}", "1"), _BODY_NUM.replace("{side}", "2")
 
-_BODY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # "para R$ 48 ante R$ 56" / "de R$ 47, ante R$ 51 anteriormente" / "para R$ 48 (antes R$ 56)"
-    (
-        re.compile(
-            rf"{_KW_BODY}{_BODY_STOP}\b(?:para|a|de|em)\s+"
-            + _BODY_CUR.format(side="1")
-            + r"\s*"
-            + _BODY_NUM.replace("{side}", "1")
-            + r"\s*,?\s*(?:\(\s*)?(?:ante|antes|contra|vs\.?|frente\s+a)\s+(?:os?\s+)?"
-            + _BODY_CUR.format(side="2")
-            + r"\s*"
-            + _BODY_NUM.replace("{side}", "2"),
-            re.IGNORECASE,
-        ),
-        "P2",
-    ),
-    # "de R$ 75 para R$ 90" / "saiu de R$ 26,50, para R$ 16"
-    (
-        re.compile(
-            rf"{_KW_BODY}{_BODY_STOP}\bde\s+"
-            + _BODY_CUR.format(side="1")
-            + r"\s*"
-            + _BODY_NUM.replace("{side}", "1")
-            + r"\s*,?\s+(?:para|a)\s+"
-            + _BODY_CUR.format(side="2")
-            + r"\s*"
-            + _BODY_NUM.replace("{side}", "2"),
-            re.IGNORECASE,
-        ),
-        "P1",
-    ),
-    # "alvo cai a R$ 73"
-    (
-        re.compile(
-            rf"{_KW_BODY}[^.;!?]{{0,45}}?\b{_BODY_VERBS}\s+(?:a|para)\s+"
-            + _BODY_CUR.format(side="1")
-            + r"\s*"
-            + _BODY_NUM.replace("{side}", "1"),
-            re.IGNORECASE,
-        ),
-        "P3",
-    ),
-    # "coloca R$ 15 no preço-alvo"
-    (
-        re.compile(
-            r"\b(?:coloca|colocou|fixa|fixou|situa|situou|estabelece|estabeleceu)\s+"
-            + _BODY_CUR.format(side="1")
-            + r"\s*"
-            + _BODY_NUM.replace("{side}", "1")
-            + rf"\s+(?:no|para\s+o|como)\s+{_KW_BODY}",
-            re.IGNORECASE,
-        ),
-        "P5",
-    ),
-    # "fixado em R$ 48" / "novo preço-alvo é de R$ 60" / "preço-alvo da WEG é R$ 90"
-    (
-        re.compile(
-            rf"{_KW_BODY}{_BODY_STOP}(?:\b(?:para|de|em|a|e)\b|[:])\s*"
-            + _BODY_CUR.format(side="1")
-            + r"\s*"
-            + _BODY_NUM.replace("{side}", "1"),
-            re.IGNORECASE,
-        ),
-        "P4",
-    ),
+# (template, kind) pairs, tried in order: ranges first, then a delta verb, then a single level.
+_BODY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(template, re.IGNORECASE), kind)
+    for template, kind in (
+        # "para R$ 48 ante R$ 56" / "de R$ 47, ante R$ 51 anteriormente" / "para R$ 48 (antes R$ 56)"
+        (rf"{_KW_BODY}{_BODY_STOP}\b(?:para|a|de|em)\s+{_CUR1}\s*{_NUM1}\s*,?\s*(?:\(\s*)?"
+         rf"(?:ante|antes|contra|vs\.?|frente\s+a)\s+(?:os?\s+)?{_CUR2}\s*{_NUM2}", "P2"),
+        # "de R$ 75 para R$ 90" / "saiu de R$ 26,50, para R$ 16"
+        (rf"{_KW_BODY}{_BODY_STOP}\bde\s+{_CUR1}\s*{_NUM1}\s*,?\s+(?:para|a)\s+{_CUR2}\s*{_NUM2}", "P1"),
+        # "alvo cai a R$ 73"
+        (rf"{_KW_BODY}[^.;!?]{{0,45}}?\b{_BODY_VERBS}\s+(?:a|para)\s+{_CUR1}\s*{_NUM1}", "P3"),
+        # "coloca R$ 15 no preço-alvo"
+        (rf"\b(?:coloca|colocou|fixa|fixou|situa|situou|estabelece|estabeleceu)\s+{_CUR1}\s*{_NUM1}"
+         rf"\s+(?:no|para\s+o|como)\s+{_KW_BODY}", "P5"),
+        # "fixado em R$ 48" / "novo preço-alvo é de R$ 60" / "preço-alvo da WEG é R$ 90"
+        (rf"{_KW_BODY}{_BODY_STOP}(?:\b(?:para|de|em|a|e)\b|[:])\s*{_CUR1}\s*{_NUM1}", "P4"),
+    )
 )
 
 _DELTA_BEFORE_BODY = re.compile(
@@ -295,6 +251,9 @@ _BODY_PREFIX_TRAP_RE = re.compile(
     re.IGNORECASE,
 )
 _BODY_INDEX_RE = re.compile(r"\b(?:ibovespa|ibov|msci|s&p|nasdaq|indice)\b", re.IGNORECASE)
+_DISTRIBUTION_RE = re.compile(
+    r"\b(?:dividendos?|jcp|juros\s+sobre\s+capital|proventos?|payout|cupom)\b", re.IGNORECASE
+)
 _BODY_CONCEPT_RE = re.compile(r"\bpreco[\s-]*teto\b|\bpreco\s+justo\b", re.IGNORECASE)
 _CURR_NUM_RE = re.compile(
     r"(?P<cur>r\$|us\$|\$)\s*(?P<num>" + _BODY_NUM_TEXT + r")",
@@ -643,10 +602,25 @@ def _clause_target_for_ticker(
     return None
 
 
+def _no_leading_amount(masked: str, num_start: int) -> bool:
+    """True when no other currency amount precedes the level starting at ``num_start``."""
+    return all(amount.start("num") >= num_start for amount in _CURR_NUM_RE.finditer(masked))
+
+
+def _trailing_amounts_labelled(masked: str, num_end: int) -> bool:
+    """True when every amount after the level is introduced as a distribution (dividend, JCP)."""
+    extras = [amount for amount in _CURR_NUM_RE.finditer(masked) if amount.start("num") >= num_end]
+    return bool(extras) and all(
+        _DISTRIBUTION_RE.search(masked[num_end:amount.start("cur")]) for amount in extras
+    )
+
+
 def _body_sentence_target(
     sentence: str,
     ticker: str,
     company_name: str | None = None,
+    *,
+    single_issuer: bool = False,
 ) -> dict | None:
     """Extract one target level from a single sentence, rejecting known traps."""
     folded = _fold_text(sentence)
@@ -678,7 +652,12 @@ def _body_sentence_target(
                 clause_hit = _clause_target_for_ticker(folded, masked, sentence, ticker, company_name)
                 if clause_hit is not None:
                     return clause_hit
-                return None
+                # In a single-issuer sentence whose extra amounts all follow the level and are
+                # labelled as a distribution, that level is still this ticker's target.
+                if not (single_issuer
+                        and _no_leading_amount(masked, num_start)
+                        and _trailing_amounts_labelled(masked, match.end("num1"))):
+                    return None
         spans = [match.span("num1")]
         if groups.get("num2"):
             spans.append(match.span("num2"))
@@ -733,7 +712,7 @@ def _select_text_candidate(
         named = _headline_matches_ticker(sentence, ticker, company_name)
         other_issuer = _mentions_other_issuer(sentence, ticker)
         carried = previous_named and previous_clean and not other_issuer
-        parsed = _body_sentence_target(sentence, ticker, company_name)
+        parsed = _body_sentence_target(sentence, ticker, company_name, single_issuer=single_issuer)
         if parsed is not None:
             if named:
                 buckets["named"].append(parsed)

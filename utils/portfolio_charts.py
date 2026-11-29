@@ -9,8 +9,6 @@ from pypfopt.efficient_frontier import EfficientFrontier
 
 from utils.charts import (
     CHART_ACCENT,
-    CHART_BORDER,
-    CHART_MUTED,
     CHART_PRIMARY,
     CHART_SECONDARY,
     CHART_SEQUENTIAL,
@@ -22,29 +20,9 @@ from utils.charts import (
 logger = logging.getLogger(__name__)
 
 
-def apply_matplotlib_theme(fig):
-    fig.set_facecolor(CHART_SURFACE)
-    for ax in fig.axes:
-        ax.set_facecolor(CHART_SURFACE)
-        ax.tick_params(colors=CHART_MUTED, which="both")
-        ax.yaxis.label.set_color(CHART_TEXT)
-        ax.xaxis.label.set_color(CHART_TEXT)
-        if ax.title:
-            ax.title.set_color(CHART_TEXT)
-        for spine in ax.spines.values():
-            spine.set_color(CHART_BORDER)
-        legend = ax.get_legend()
-        if legend:
-            legend.get_frame().set_facecolor(CHART_SURFACE)
-            legend.get_frame().set_edgecolor(CHART_BORDER)
-            for text in legend.get_texts():
-                text.set_color(CHART_TEXT)
-    return fig
-
-
 @cache_data(ttl=3600)
-def _compute_frontier_data(mu_tuple, S_tuple, weights_tuple, rf, num_portfolios=5000):
-    """Cache the 5,000 random portfolios and 25 frontier solves by their inputs."""
+def _random_portfolios(mu_tuple, S_tuple, rf, num_portfolios=5000):
+    """Cache the 5,000 random portfolios; their Sharpe ratio is the only rf-dependent part."""
     mu = np.array(mu_tuple)
     S = np.array(S_tuple)
 
@@ -62,12 +40,18 @@ def _compute_frontier_data(mu_tuple, S_tuple, weights_tuple, rf, num_portfolios=
         out=np.zeros_like(port_returns),
         where=port_stddevs > 0,
     )
-    results = np.vstack([port_stddevs, port_returns, port_sharpe])
+    return np.vstack([port_stddevs, port_returns, port_sharpe])
 
-    opt_weights = np.array(weights_tuple)
-    opt_return = np.sum(opt_weights * mu)
-    opt_stddev = np.sqrt(np.dot(opt_weights.T, np.dot(S, opt_weights)))
-    opt_sharpe = (opt_return - rf) / opt_stddev if opt_stddev > 0 else 0
+
+@cache_data(ttl=3600)
+def _efficient_frontier_curve(mu_tuple, S_tuple):
+    """Cache the 1 min-variance solve and the 25 target-return solves by ``(mu, S)``.
+
+    The curve is a property of the opportunity set alone: the selected weights,
+    the strategy and gamma only move the markers drawn on top of it.
+    """
+    mu = np.array(mu_tuple)
+    S = np.array(S_tuple)
 
     try:
         ef_min = EfficientFrontier(mu, S)
@@ -96,16 +80,44 @@ def _compute_frontier_data(mu_tuple, S_tuple, weights_tuple, rf, num_portfolios=
         except Exception:
             logger.debug("efficient frontier target-return point failed", exc_info=True)
 
+    return np.array(efficient_vols), np.array(efficient_returns), min_return, min_stddev
+
+
+def _frontier_markers(mu_tuple, S_tuple, weights_tuple, rf):
+    """Position of the selected portfolio; arithmetic only, no optimizer call."""
+    mu = np.array(mu_tuple)
+    S = np.array(S_tuple)
+    opt_weights = np.array(weights_tuple)
+    opt_return = np.sum(opt_weights * mu)
+    opt_stddev = np.sqrt(np.dot(opt_weights.T, np.dot(S, opt_weights)))
+    opt_sharpe = (opt_return - rf) / opt_stddev if opt_stddev > 0 else 0
+    return opt_return, opt_stddev, opt_sharpe
+
+
+def _compute_frontier_data(mu_tuple, S_tuple, weights_tuple, rf, num_portfolios=5000):
+    """Assemble the cached curve and cloud with the current allocation's markers."""
+    results = _random_portfolios(mu_tuple, S_tuple, rf, num_portfolios)
+    efficient_vols, efficient_returns, min_return, min_stddev = _efficient_frontier_curve(mu_tuple, S_tuple)
+    opt_return, opt_stddev, opt_sharpe = _frontier_markers(mu_tuple, S_tuple, weights_tuple, rf)
     return (
         results,
-        np.array(efficient_vols),
-        np.array(efficient_returns),
+        efficient_vols,
+        efficient_returns,
         opt_return,
         opt_stddev,
         opt_sharpe,
         min_return,
         min_stddev,
     )
+
+
+def _clear_frontier_data(*args, **kwargs):
+    """Drop every cached frontier layer; a test that swaps the optimizer needs all of them gone."""
+    _random_portfolios.clear(*args, **kwargs)
+    _efficient_frontier_curve.clear()
+
+
+_compute_frontier_data.clear = _clear_frontier_data
 
 
 def plot_efficient_frontier_and_random_portfolios(mu, S, cleaned_weights, rf, allocation_label):

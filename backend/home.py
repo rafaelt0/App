@@ -17,8 +17,8 @@ from utils.assets import (
     search_yahoo_assets, supports_share_allocation, uses_market_quote,
 )
 from utils.formatting import extract_debt_metric, get_ev_ebitda_context
-from utils.home_data import (build_analyst_synthesis, clear_fundamentus_cache,
-                             compute_sector_ranking, get_fundamentus_data, get_sector_peers)
+from utils.home_data import (EMPTY_SECTOR_CONTEXT, build_analyst_synthesis, clear_fundamentus_cache,
+                             compute_sector_ranking, get_fundamentus_data, get_sector_peers, sector_context)
 from utils.market_data import (clean_numeric_column, compute_target_upside, get_fii_market_data, get_liquidity_by_ticker,
                                get_listed_stocks, get_universe_changes, get_market_target_data, get_sorted_tickers_by_liquidity,
                                get_yahoo_info, get_yahoo_quotes)
@@ -242,6 +242,8 @@ def build_analysis(raw, peers, tickers, universe):
     indicator_frame = indicator_frame[~indicator_frame.index.duplicated(keep="last")]
     companies = []
     sector_lookup = universe.drop_duplicates("Ticker").set_index("Ticker")["Setor"].to_dict()
+    # Clean the whole peer table once: the ranking for each ticker only reads from it.
+    peer_context = sector_context(peers, universe) if not peers.empty else EMPTY_SECTOR_CONTEXT
     for ticker in tickers:
         present = ticker in latest.index
         row = latest.loc[ticker] if present else pd.Series(dtype=object)
@@ -272,8 +274,8 @@ def build_analysis(raw, peers, tickers, universe):
             indicator_available[key] = metric["value"] is not None
         local_sector = sector_lookup.get(ticker, "") if asset_class == "acao_br" else ""
         local_sector = local_sector.strip() if isinstance(local_sector, str) else ""
-        synthesis = build_analyst_synthesis(peers, ticker, local_sector, universe)
-        ranking = compute_sector_ranking(peers, ticker, local_sector, universe) if not peers.empty and local_sector else pd.DataFrame()
+        ranking = compute_sector_ranking(peers, ticker, local_sector, universe, context=peer_context) if not peers.empty and local_sector else pd.DataFrame()
+        synthesis = build_analyst_synthesis(peers, ticker, local_sector, universe, ranking=ranking, context=peer_context)
         details = []
         if not ranking.empty:
             for detail in ranking.to_dict("records"):
@@ -578,29 +580,28 @@ def analyze(body: HomeRequest, request: Request):
         frames = []
         covered_b3 = set()
         non_b3_raw = pd.DataFrame()
-        if b3_tickers and non_b3_tickers:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                non_b3_future = pool.submit(_extra_fundamentals_frame, non_b3_tickers, {})
-                try:
-                    raw_b3 = get_fundamentus_data(b3_tickers)
-                    if raw_b3 is not None and not raw_b3.empty:
-                        frames.append(raw_b3)
-                        covered_b3.update(normalize_detail(raw_b3).index)
-                except OSError:
-                    raise
-                except Exception:
-                    logger.warning("Fundamentus detail unavailable for %s", ", ".join(b3_tickers), exc_info=True)
-                non_b3_raw = non_b3_future.result()
-        elif b3_tickers:
+
+        def _load_b3_detail(batch):
+            """Fetch B3 detail rows and record which tickers the response covers."""
             try:
-                raw_b3 = get_fundamentus_data(b3_tickers)
-                if raw_b3 is not None and not raw_b3.empty:
-                    frames.append(raw_b3)
-                    covered_b3.update(normalize_detail(raw_b3).index)
+                detail = get_fundamentus_data(batch)
             except OSError:
                 raise
             except Exception:
-                logger.warning("Fundamentus detail unavailable for %s", ", ".join(b3_tickers), exc_info=True)
+                logger.warning("Fundamentus detail unavailable for %s", ", ".join(batch), exc_info=True)
+                return None
+            if detail is not None and not detail.empty:
+                frames.append(detail)
+                covered_b3.update(normalize_detail(detail).index)
+            return detail
+
+        if b3_tickers and non_b3_tickers:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                non_b3_future = pool.submit(_extra_fundamentals_frame, non_b3_tickers, {})
+                _load_b3_detail(b3_tickers)
+                non_b3_raw = non_b3_future.result()
+        elif b3_tickers:
+            _load_b3_detail(b3_tickers)
         elif non_b3_tickers:
             non_b3_raw = _extra_fundamentals_frame(non_b3_tickers, {})
         if not non_b3_raw.empty:
