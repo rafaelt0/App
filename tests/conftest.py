@@ -21,7 +21,12 @@ def _unavailable(ticker, symbol=None):
     }
 
 
+def _empty_institutional_targets(ticker, current_price=None, currency=None, company_name=None, asset_class=None):
+    return {"ticker": ticker, "items": [], "sources": []}
+
+
 @pytest.fixture(autouse=True)
 def stub_equity_history(monkeypatch):
     monkeypatch.setattr(home, "get_equity_history", _unavailable)
     monkeypatch.setattr(assets, "get_equity_history", _unavailable)
+    monkeypatch.setattr(home, "get_institutional_targets", _empty_institutional_targets)
