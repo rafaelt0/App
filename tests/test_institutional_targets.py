@@ -284,3 +284,422 @@ def test_home_analyze_and_refresh_include_institutional_targets(monkeypatch):
     assert refresh.status_code == 200
     assert cleared == [True]
     assert refresh.json()["institutions"][0]["institution"] == "BTG Pactual"
+
+
+def test_ticker_regex_accepts_digits_and_thousands_only_numbers():
+    assert it._B3_TICKER_RE.findall("B3SA3 XPBR31 B5P211 PETR4") == [
+        "B3SA3", "XPBR31", "B5P211", "PETR4"
+    ]
+    assert it._parse_pt_number("1.920") == pytest.approx(1920.0)
+    assert it._parse_pt_number("1.920,50") == pytest.approx(1920.5)
+    assert it._parse_pt_number("1,920.50") == pytest.approx(1920.5)
+
+
+@pytest.mark.parametrize(("body", "target", "prior"), [
+    ("A XP elevou o preço-alvo da WEG (WEGE3) de R$ 75 para R$ 90.", 90.0, 75.0),
+    ("O BTG Pactual mudou o preço-alvo de WEG para R$ 48 ante R$ 56.", 48.0, 56.0),
+    ("O preço-alvo da WEG de R$ 47, ante R$ 51 anteriormente.", 47.0, 51.0),
+    ("A XP disse que o alvo cai a R$ 73.", 73.0, None),
+    ("Para a XP, o preço-alvo saiu de R$ 26,50 para R$ 16.", 16.0, 26.5),
+    ("O preço-alvo da WEG foi fixado em R$ 48.", 48.0, None),
+    ("O preço-alvo está estabelecido em R$ 45.", 45.0, None),
+    ("O novo preço-alvo é de R$ 60.", 60.0, None),
+    ("A XP coloca R$ 15 no preço-alvo da WEG.", 15.0, None),
+])
+def test_parse_target_text_extracts_body_levels(body, target, prior):
+    parsed = it.parse_target_text(
+        "XP analisa WEG (WEGE3)", body, "WEGE3", current_price=40.0
+    )
+    assert parsed is not None
+    assert parsed["target_price"] == pytest.approx(target)
+    if prior is None:
+        assert parsed["prior_target"] is None
+    else:
+        assert parsed["prior_target"] == pytest.approx(prior)
+
+
+@pytest.mark.parametrize(("title", "ticker", "body"), [
+    ("Vale (VALE3): UBS corta preço-alvo", "VALE3",
+     "A UBS cortou o preço-alvo da Vale; foi reduzido em R$ 4."),
+    ("UBS corta preço-alvo da Vale (VALE3)", "VALE3",
+     "Houve um corte de R$ 8 no preço-alvo da Vale."),
+    ("XP analisa WEG (WEGE3)", "WEGE3", "O preço-alvo da WEG subiu em 14%."),
+    ("XP analisa WEG (WEGE3)", "WEGE3", "As ações da WEG subiram para R$ 50."),
+    ("XP analisa WEG (WEGE3)", "WEGE3",
+     "A XP destacou dividendo de R$ 3 e preço-alvo de R$ 50."),
+    ("XP analisa WEG (WEGE3)", "WEGE3",
+     "A XP projetou JCP de R$ 2 e preço-alvo de R$ 50."),
+    ("XP analisa WEG (WEGE3)", "WEGE3",
+     "A XP vê receita de R$ 50 bilhões e preço-alvo de R$ 60."),
+    ("XP analisa WEG (WEGE3)", "WEGE3",
+     "A XP calculou preço-alvo com base no lucro de R$ 50."),
+    ("XP analisa WEG (WEGE3)", "WEGE3",
+     "O Ibovespa caiu para 1.920 pontos e a XP mantém preço-alvo de R$ 50."),
+    ("XP analisa WEG (WEGE3)", "WEGE3",
+     "A XP calculou um preço justo de R$ 50 para a WEG."),
+    ("XP analisa WEG (WEGE3)", "WEGE3",
+     "A XP definiu um preço-teto de R$ 50 para a WEG."),
+])
+def test_parse_target_text_rejects_false_positive_traps(title, ticker, body):
+    parsed = it.parse_target_text(title, body, ticker, current_price=40.0)
+    assert (parsed or {}).get("target_price") is None
+
+
+def test_parse_target_text_scopes_multi_stock_documents_and_carries_topics():
+    body = (
+        "A XP elevou o preço-alvo da WEG (WEGE3) para R$ 90. "
+        "A empresa também foi destaque. "
+        "O preço-alvo da Vale (VALE3) foi para R$ 80."
+    )
+    parsed = it.parse_target_text("XP revisa carteira", body, "WEGE3", current_price=50.0)
+    assert parsed["target_price"] == pytest.approx(90.0)
+    assert parsed["prior_target"] is None
+
+    carried = (
+        "A XP analisou a WEG (WEGE3) e manteve a recomendação de compra. "
+        "O preço-alvo do papel é de R$ 95."
+    )
+    parsed = it.parse_target_text("XP analisa WEG", carried, "WEGE3", current_price=50.0)
+    assert parsed["target_price"] == pytest.approx(95.0)
+
+    single_issuer = it.parse_target_text(
+        "XP revisa WEG", "O preço-alvo foi elevado para R$ 90.", "WEGE3", current_price=50.0
+    )
+    assert single_issuer["target_price"] == pytest.approx(90.0)
+
+    other_issuer = it.parse_target_text(
+        "XP revisa WEG",
+        "A XP elevou o preço-alvo da WEG (WEGE3) e da Vale (VALE3) para R$ 90.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert (other_issuer or {}).get("target_price") is None
+
+
+def test_parse_target_text_handles_currencies_and_mixed_ranges():
+    adr = it.parse_target_text(
+        "BTG inicia Petrobras (PETR4) com preço-alvo de US$ 22",
+        "O BTG iniciou cobertura com preço-alvo de US$ 22 para os ADRs.",
+        "PETR4",
+        current_price=40.0,
+    )
+    assert adr["target_price"] == pytest.approx(22.0)
+    assert adr["currency"] == "USD"
+    assert adr["upside"] is None
+
+    mixed = it.parse_target_text(
+        "BTG revisa Petrobras (PETR4)",
+        "O BTG passou o preço-alvo de R$ 50 para US$ 10.",
+        "PETR4",
+        current_price=40.0,
+    )
+    assert (mixed or {}).get("target_price") is None
+
+
+def test_parse_target_text_merges_headline_body_and_description_precedence():
+    conflicting = it.parse_target_text(
+        "XP eleva WEG (WEGE3) preço-alvo para R$ 60",
+        "No relatório, a XP disse que o preço-alvo é de R$ 75.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert conflicting["target_price"] == pytest.approx(60.0)
+    assert conflicting["prior_target"] is None
+
+    same_level = it.parse_target_text(
+        "XP eleva WEG (WEGE3) preço-alvo para R$ 60",
+        "No relatório, a XP disse que o preço-alvo subiu de R$ 48 para R$ 60.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert same_level["target_price"] == pytest.approx(60.0)
+    assert same_level["prior_target"] == pytest.approx(48.0)
+
+    body_wins = it.parse_target_text(
+        "Cobertura nova da WEG (WEGE3)",
+        "O BTG Pactual iniciou cobertura com preço-alvo de R$ 70.",
+        "WEGE3",
+        description="Analistas veem preço-alvo de R$ 40.",
+        current_price=50.0,
+    )
+    assert body_wins["target_price"] == pytest.approx(70.0)
+    assert body_wins["institution"] == "BTG Pactual"
+
+    description_only = it.parse_target_text(
+        "XP eleva WEG (WEGE3)",
+        "A XP publicou o relatório completo.",
+        "WEGE3",
+        description="A XP elevou o preço-alvo da WEG para R$ 60.",
+        current_price=50.0,
+    )
+    assert description_only["target_price"] == pytest.approx(60.0)
+
+
+def test_parse_target_text_requires_renowned_institution_and_ticker_match():
+    assert it.parse_target_text(
+        "Blog eleva WEG (WEGE3) preço-alvo para R$ 60",
+        "O blog disse que o preço-alvo é de R$ 60.",
+        "WEGE3",
+        current_price=50.0,
+    ) is None
+    assert it.parse_target_text(
+        "XP eleva PETR4 preço-alvo para R$ 60",
+        "A XP disse que o preço-alvo é de R$ 60.",
+        "VALE3",
+        current_price=50.0,
+    ) is None
+
+
+def test_parse_target_text_strips_html_tables_teasers_and_truncated_sentences():
+    html = (
+        "<table><tr><td>preço-alvo de R$ 10</td></tr></table>"
+        "<p>A XP elevou o preço-alvo da WEG (WEGE3) para R$ 90. "
+        "Leia também: outra matéria com preço-alvo de R$ 10.</p>"
+    )
+    parsed = it.parse_target_text("XP analisa WEG", html, "WEGE3", current_price=50.0)
+    assert parsed["target_price"] == pytest.approx(90.0)
+
+    truncated = it.parse_target_text(
+        "XP analisa WEG",
+        "A XP elevou o preço-alvo da WEG (WEGE3) para R$ 90. O analista acrescentou [...]",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert truncated["target_price"] == pytest.approx(90.0)
+
+
+def test_parse_rss_fetches_bodies_only_when_the_headline_lacks_a_price(monkeypatch):
+    now = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.timezone.utc)
+    xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>WEGE3: XP eleva preco-alvo - InfoMoney</title>
+        <link>https://www.infomoney.com.br/weg-body</link>
+        <pubDate>Tue, 10 Nov 2026 10:00:00 GMT</pubDate>
+        <source url="https://www.infomoney.com.br">InfoMoney</source>
+      </item>
+      <item>
+        <title>WEGE3: Itau BBA eleva preco-alvo para R$ 62 - InfoMoney</title>
+        <link>https://www.infomoney.com.br/weg-headline</link>
+        <pubDate>Mon, 02 Nov 2026 10:00:00 GMT</pubDate>
+        <source url="https://www.infomoney.com.br">InfoMoney</source>
+      </item>
+    </channel></rss>"""
+    calls = []
+
+    def fake_body(link):
+        calls.append(link)
+        return "A XP elevou o preço-alvo da WEG (WEGE3) de R$ 50 para R$ 60."
+
+    monkeypatch.setattr(it, "_article_body_cached", fake_body)
+    items = it._parse_rss_institutional_targets(
+        xml, "WEGE3", 50.0, "BRL", now=now, fetch_bodies=True
+    )
+    assert calls == ["https://www.infomoney.com.br/weg-body"]
+    by_institution = {item["institution"]: item for item in items}
+    assert by_institution["XP Investimentos"]["target_price"] == pytest.approx(60.0)
+    assert by_institution["XP Investimentos"]["prior_target"] == pytest.approx(50.0)
+    assert by_institution["Itaú BBA"]["target_price"] == pytest.approx(62.0)
+
+
+def test_parse_rss_body_failure_degrades_to_headline_results(monkeypatch):
+    now = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.timezone.utc)
+    xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>WEGE3: XP eleva preco-alvo - InfoMoney</title>
+        <link>https://www.infomoney.com.br/weg-body</link>
+        <pubDate>Tue, 10 Nov 2026 10:00:00 GMT</pubDate>
+        <source url="https://www.infomoney.com.br">InfoMoney</source>
+      </item>
+    </channel></rss>"""
+
+    def failing_body(link):
+        raise RuntimeError("publisher unavailable")
+
+    monkeypatch.setattr(it, "_article_body_cached", failing_body)
+    items = it._parse_rss_institutional_targets(
+        xml, "WEGE3", 50.0, "BRL", now=now, fetch_bodies=True
+    )
+    assert len(items) == 1
+    assert items[0]["institution"] == "XP Investimentos"
+    assert items[0]["target_price"] is None
+    assert items[0]["action"] == "Elevou"
+
+
+def test_institutional_target_clear_clears_body_and_resolver_caches(monkeypatch):
+    calls = []
+    monkeypatch.setattr(it._fetch_institutional_targets_cached, "clear", lambda: calls.append("fetch"))
+    monkeypatch.setattr(it._article_body_cached, "clear", lambda: calls.append("body"))
+    monkeypatch.setattr(it.resolve_google_news_url, "clear", lambda: calls.append("resolve"))
+    it.get_institutional_targets.clear()
+    assert calls == ["fetch", "body", "resolve"]
+
+
+def test_article_body_cached_resolves_google_news_and_uses_fetch_budget(monkeypatch):
+    link = "https://news.google.com/rss/articles/CBMiY2h0dHBzOi8vaW5mb21vbmV5LmNvbS5ici9hLzE?oc=5"
+    captured = []
+    monkeypatch.setattr(it, "google_news_article_id", lambda value: "CBMiY2h0dHBzOi8vaW5mb21vbmV5LmNvbS5ici9hLzE")
+    monkeypatch.setattr(it, "resolve_google_news_url", lambda value: "https://www.infomoney.com.br/story")
+
+    def fake_extract(url, *, deadline=None, min_chars=None):
+        captured.append((url, deadline, min_chars))
+        return "corpo do artigo"
+
+    monkeypatch.setattr(it, "extract_article_text", fake_extract)
+    it._article_body_cached.clear()
+    try:
+        assert it._article_body_cached(link) == "corpo do artigo"
+    finally:
+        it._article_body_cached.clear()
+    assert captured == [
+        ("https://www.infomoney.com.br/story", it.ARTICLE_FETCH_DEADLINE, it.BODY_MIN_CHARS)
+    ]
+
+
+def test_fetch_institutional_targets_respects_body_fetch_environment(monkeypatch):
+    monkeypatch.setenv("B3LAB_TARGET_BODY_FETCH", "0")
+    monkeypatch.setattr(it, "_fetch_google_news_rss", lambda query: b"<rss><channel/></rss>")
+    captured = {}
+
+    def fake_parse(xml_data, *args, **kwargs):
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(it, "_parse_rss_institutional_targets", fake_parse)
+    it._fetch_institutional_targets_cached.clear()
+    try:
+        result = it._fetch_institutional_targets_cached("WEGE3", "BRL", "WEG", "acao_br")
+    finally:
+        it._fetch_institutional_targets_cached.clear()
+    assert result == []
+    assert captured["fetch_bodies"] is False
+
+
+def test_parse_target_text_parses_thousands_separators_in_targets():
+    parsed = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "A XP fixou o preço-alvo em R$ 1.920.",
+        "WEGE3",
+        current_price=1000.0,
+    )
+    assert parsed["target_price"] == pytest.approx(1920.0)
+    assert parsed["upside"] == pytest.approx(92.0)
+
+
+def test_parse_rss_accepts_an_injected_body_fetcher():
+    now = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.timezone.utc)
+    xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>WEGE3: XP eleva preco-alvo - InfoMoney</title>
+        <link>https://www.infomoney.com.br/weg-body</link>
+        <pubDate>Tue, 10 Nov 2026 10:00:00 GMT</pubDate>
+        <source url="https://www.infomoney.com.br">InfoMoney</source>
+      </item>
+    </channel></rss>"""
+    calls = []
+
+    def fetcher(link):
+        calls.append(link)
+        return "A XP elevou o preço-alvo da WEG (WEGE3) de R$ 50 para R$ 60."
+
+    items = it._parse_rss_institutional_targets(
+        xml, "WEGE3", 50.0, "BRL", now=now, body_fetcher=fetcher
+    )
+    assert calls == ["https://www.infomoney.com.br/weg-body"]
+    assert items[0]["target_price"] == pytest.approx(60.0)
+
+
+def test_review_regressions_delta_comma_cross_issuer_and_context():
+    # Pre-keyword delta followed by real target level must pick 85, not 20.
+    parsed = it.parse_target_text(
+        "XP revisa WEG (WEGE3)",
+        "A XP cortou o preço-alvo da WEG em R$ 20, para R$ 85.",
+        "WEGE3",
+        current_price=60.0,
+    )
+    assert parsed["target_price"] == pytest.approx(85.0)
+
+    # Pre-keyword delta without a level must yield None, not 4.
+    delta_only = it.parse_target_text(
+        "UBS revisa Vale (VALE3)",
+        "O UBS reduziu o preço-alvo da Vale em R$ 4.",
+        "VALE3",
+        current_price=60.0,
+    )
+    assert delta_only["target_price"] is None
+
+    # Delta noun followed by explicit new target must still extract 85.
+    noun_then_level = it.parse_target_text(
+        "XP revisa WEG (WEGE3)",
+        "Houve um corte de R$ 8 no preço-alvo da WEG, que agora é de R$ 85.",
+        "WEGE3",
+        current_price=60.0,
+    )
+    assert noun_then_level["target_price"] == pytest.approx(85.0)
+
+    # Range with comma before "para" must extract new target 16 and prior 26.5.
+    comma_range = it.parse_target_text(
+        "XP revisa WEG (WEGE3)",
+        "Para a XP, o preço-alvo da WEG saiu de R$ 26,50, para R$ 16.",
+        "WEGE3",
+        current_price=20.0,
+    )
+    assert comma_range["target_price"] == pytest.approx(16.0)
+    assert comma_range["prior_target"] == pytest.approx(26.5)
+
+    # Cross-issuer sentence by company name must pick VALE's 80, not WEG's 90.
+    cross = it.parse_target_text(
+        "XP atualiza recomendações",
+        "A XP fixou o preço-alvo da WEG em R$ 90 e o da Vale em R$ 80.",
+        "VALE3",
+        current_price=65.0,
+    )
+    assert cross["target_price"] == pytest.approx(80.0)
+
+    # Legitimate phrasings ("por ação", "após receita recorde", "Ibovespa em queda") must not be dropped.
+    for sentence in (
+        "A XP elevou o preço-alvo da WEG para R$ 90 por ação.",
+        "A XP elevou o preço-alvo da WEG para R$ 90 após receita recorde.",
+        "A XP elevou o preço-alvo da WEG para R$ 90, com o Ibovespa em queda.",
+        "O preço-alvo da WEG é R$ 90 segundo a XP.",
+    ):
+        ok = it.parse_target_text("XP analisa WEG (WEGE3)", sentence, "WEGE3", current_price=60.0)
+        assert ok["target_price"] == pytest.approx(90.0), sentence
+
+    # Word boundary on "alvo" prevents "salvo em R$ 50" from matching.
+    salvo = it.parse_target_text(
+        "XP comenta WEG (WEGE3)",
+        "O valor foi salvo em R$ 50 na planilha.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert salvo is None
+
+    # Whole-sentence concept guard rejects "preço-teto, ou preço-alvo".
+    concept = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "A XP definiu preço-teto, ou preço-alvo, de R$ 50 para a WEG.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert concept is None
+
+    # Unrelated article with no price-target keyword must not emit a target entry.
+    unrelated = it.parse_target_text(
+        "XP mantém compra para WEG (WEGE3) após balanço",
+        "A XP manteve recomendação de compra após resultado trimestral forte.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert unrelated is None
+
+    # Five-digit target without thousands separator must not truncate.
+    five_digit = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "A XP fixou o preço-alvo da WEG em R$ 12000.",
+        "WEGE3",
+        current_price=10000.0,
+    )
+    assert five_digit["target_price"] == pytest.approx(12000.0)

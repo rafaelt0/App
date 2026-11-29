@@ -1,8 +1,10 @@
 import csv
 import datetime
 import functools
+import html
 import http.client
 import ipaddress
+import json
 from pathlib import Path
 import socket
 import time
@@ -12,9 +14,12 @@ import email.utils
 import re
 import unicodedata
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 
 from utils.assets import asset_metadata
+from utils.cache import cache_data
 from utils.treasury_data import TREASURY_TITLES
 
 
@@ -141,6 +146,216 @@ TRUSTED_NEWS_SOURCES = {
 def _fold_text(value):
     text = unicodedata.normalize("NFKD", str(value or "")).casefold()
     return "".join(char for char in text if not unicodedata.combining(char))
+
+
+def html_to_text(raw: str) -> str:
+    """Return collapsed plain text from an HTML fragment."""
+    text = str(raw or "")
+    if not text.strip():
+        return ""
+    try:
+        text = BeautifulSoup(text, "html.parser").get_text(" ", strip=True)
+    except Exception:
+        text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+
+
+def rss_snippet(title: str, description_html: str, provider: str = "") -> str:
+    """Return a usable RSS lede without the duplicated Google News title/provider."""
+    text = re.sub(r"\s+", " ", html_to_text(description_html)).strip()
+    if not text:
+        return ""
+    heading = re.sub(r"\s+", " ", html_to_text(title)).strip()
+    if heading:
+        folded_text, folded_heading = _fold_text(text), _fold_text(heading)
+        if folded_text.startswith(folded_heading):
+            text = text[len(heading):].lstrip(" -–—:")
+    publisher = re.sub(r"\s+", " ", html_to_text(provider)).strip()
+    if publisher:
+        folded_text, folded_publisher = _fold_text(text).rstrip(), _fold_text(publisher)
+        if folded_text.endswith(folded_publisher):
+            text = text[: len(text) - len(publisher)].rstrip(" -–—:")
+    return text.strip()[:1200]
+
+
+_GOOGLE_NEWS_HOST = "news.google.com"
+_GOOGLE_NEWS_ARTICLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{12,600}$")
+_GOOGLE_NEWS_ARTICLE_PATH_RE = re.compile(r"^/(?:rss/)?articles/([^/?#]+)/?$")
+_GOOGLE_NEWS_TS_RE = re.compile(r'data-n-a-ts="(\d+)"')
+_GOOGLE_NEWS_SG_RE = re.compile(r'data-n-a-sg="([A-Za-z0-9_-]+)"')
+_GOOGLE_NEWS_ARTICLE_URL = (
+    "https://news.google.com/rss/articles/{article_id}?oc=5&hl=pt-BR&gl=BR&ceid=BR:pt-419"
+)
+_GOOGLE_NEWS_BATCH_URL = "https://news.google.com/_/DotsSplashUi/data/batchexecute"
+_GOOGLE_NEWS_MAX_BYTES = 1024 * 1024
+
+
+def google_news_article_id(link: str) -> str | None:
+    """Return the opaque Google News article id for a supported link, else ``None``."""
+    try:
+        parsed = urllib.parse.urlsplit(str(link or "").strip())
+    except ValueError:
+        return None
+    if parsed.scheme not in {"http", "https"} or (parsed.hostname or "").lower() != _GOOGLE_NEWS_HOST:
+        return None
+    match = _GOOGLE_NEWS_ARTICLE_PATH_RE.match(parsed.path or "")
+    if not match:
+        return None
+    article_id = match.group(1)
+    return article_id if _GOOGLE_NEWS_ARTICLE_ID_RE.match(article_id) else None
+
+
+def _response_header(response, name):
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        try:
+            value = headers.get(name)
+        except Exception:
+            value = None
+        if value is not None:
+            return value
+    getheader = getattr(response, "getheader", None)
+    if getheader is not None:
+        try:
+            return getheader(name, "") or ""
+        except Exception:
+            return ""
+    return ""
+
+
+def _gunzip_bounded(raw: bytes, max_bytes: int) -> bytes | None:
+    """Decompress gzip payload with a strict uncompressed size cap."""
+    try:
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out = decompressor.decompress(raw, max_bytes + 1)
+        if len(out) > max_bytes or decompressor.unconsumed_tail:
+            return None
+        tail = decompressor.flush(max_bytes + 1 - len(out))
+        if len(out) + len(tail) > max_bytes or not decompressor.eof:
+            return None
+        return out + tail
+    except (OSError, EOFError, zlib.error):
+        return None
+
+
+def _google_news_request(url, *, data=None, headers=None, deadline=None):
+    """Fetch a fixed Google News URL within the remaining deadline."""
+    remaining = 3.0 if deadline is None else max(0.5, min(3.0, deadline - time.monotonic()))
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; B3Lab/1.0)",
+            "Accept-Encoding": "gzip",
+            **(headers or {}),
+        },
+    )
+    with urllib.request.urlopen(request, timeout=remaining) as response:
+        encoding = _response_header(response, "Content-Encoding").lower()
+        raw = response.read(_GOOGLE_NEWS_MAX_BYTES + 1)
+    if deadline is not None and time.monotonic() > deadline:
+        return ""
+    if len(raw) > _GOOGLE_NEWS_MAX_BYTES:
+        return ""
+    if "gzip" in encoding:
+        raw = _gunzip_bounded(raw, _GOOGLE_NEWS_MAX_BYTES * 2)
+        if raw is None:
+            return ""
+    return raw.decode("utf-8", "replace")
+
+
+def _find_garturl_url(node, depth=0):
+    if depth > 8:
+        return ""
+    if isinstance(node, str):
+        stripped = node.lstrip()
+        if stripped.startswith("["):
+            try:
+                return _find_garturl_url(json.loads(stripped), depth + 1)
+            except (json.JSONDecodeError, ValueError):
+                return ""
+        return ""
+    if isinstance(node, dict):
+        values = node.values()
+    elif isinstance(node, (list, tuple)):
+        if len(node) >= 2 and node[0] == "garturlres" and isinstance(node[1], str):
+            return node[1]
+        values = node
+    else:
+        return ""
+    for value in values:
+        found = _find_garturl_url(value, depth + 1)
+        if found:
+            return found
+    return ""
+
+
+def _parse_garturl_response(raw):
+    payload = str(raw or "")
+    chunks = payload.split("\n\n", 1)
+    if len(chunks) == 2:
+        try:
+            found = _find_garturl_url(json.loads(chunks[1]))
+        except (json.JSONDecodeError, ValueError):
+            found = ""
+        if found:
+            return found
+    match = re.search(r'garturlres\\?"?\s*,\s*\\?"(https?://[^"\\]+)', payload)
+    return match.group(1) if match else ""
+
+
+@cache_data(ttl=86400, max_entries=256)
+def resolve_google_news_url(link: str) -> str:
+    """Resolve a Google News article link to its publisher URL, or ``""`` on any failure."""
+    try:
+        article_id = google_news_article_id(link)
+        if not article_id:
+            return ""
+        deadline = time.monotonic() + 6.0
+        page = _google_news_request(
+            _GOOGLE_NEWS_ARTICLE_URL.format(article_id=article_id), deadline=deadline
+        )
+        if not page:
+            return ""
+        timestamp_match = _GOOGLE_NEWS_TS_RE.search(page)
+        signature_match = _GOOGLE_NEWS_SG_RE.search(page)
+        if not timestamp_match or not signature_match:
+            return ""
+        timestamp = int(timestamp_match.group(1))
+        signature = signature_match.group(1)
+        request_entry = [
+            "Fbv4je",
+            "[\"garturlreq\",[[\"X\",\"X\",[\"X\",\"X\"],null,null,1,1,\"US:en\",null,1,"
+            "null,null,null,null,null,0,1],\"X\",\"X\",1,[1,1,1],1,1,null,0,0,null,0],"
+            f"\"{article_id}\",{timestamp},\"{signature}\"]",
+        ]
+        form = "f.req=" + urllib.parse.quote(json.dumps([request_entry]))
+        raw = _google_news_request(
+            _GOOGLE_NEWS_BATCH_URL,
+            data=form.encode("utf-8"),
+            headers={"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"},
+            deadline=deadline,
+        )
+        if not raw:
+            return ""
+        resolved = _parse_garturl_response(raw)
+        if not resolved:
+            return ""
+        parsed = urllib.parse.urlsplit(resolved)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in {"http", "https"} or not host or "@" in parsed.netloc:
+            return ""
+        if host in {"localhost"} or host == _GOOGLE_NEWS_HOST or host.endswith(f".{_GOOGLE_NEWS_HOST}"):
+            return ""
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            literal = None
+        if literal is not None and not literal.is_global:
+            return ""
+        return resolved
+    except Exception:
+        return ""
 
 
 _TRUSTED_PROVIDER_NAMES = {
@@ -814,11 +1029,12 @@ def _open_article(parsed, ip, port):
     return conn, conn.getresponse()
 
 
-def extract_article_text(url):
+def extract_article_text(url, *, deadline=None, min_chars=200):
     """Best-effort publisher paragraphs; never fetch private destinations or unbounded HTML."""
-    deadline = time.monotonic() + 12
+    budget = 12.0 if deadline is None else float(deadline)
+    deadline_at = time.monotonic() + budget
     for _ in range(4):
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline_at:
             return ""
         parsed, ip, port = _public_address(url)
         conn = None
@@ -834,7 +1050,7 @@ def extract_article_text(url):
                 return ""
             chunks, size = [], 0
             while True:
-                remaining = deadline - time.monotonic()
+                remaining = deadline_at - time.monotonic()
                 if remaining <= 0:
                     return ""
                 # A peer trickling data cannot extend the total fetch budget.
@@ -847,6 +1063,10 @@ def extract_article_text(url):
                 if size > 1024 * 1024:
                     return ""
             body = b"".join(chunks)
+            if "gzip" in response.getheader("Content-Encoding", "").lower():
+                body = _gunzip_bounded(body, 2 * 1024 * 1024)
+                if body is None:
+                    return ""
             soup = BeautifulSoup(body, "html.parser")
             root = soup.find("article") or soup.find("main")
             if not root:
@@ -855,7 +1075,7 @@ def extract_article_text(url):
                 node.decompose()
             paragraphs = [p.get_text(" ", strip=True) for p in root.find_all("p")]
             text = " ".join(p for p in paragraphs if len(p) >= 40)[:6000]
-            return text if len(text) >= 200 else ""
+            return text if len(text) >= min_chars else ""
         finally:
             if conn is not None:
                 conn.close()
