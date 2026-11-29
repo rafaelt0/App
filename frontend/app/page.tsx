@@ -9,10 +9,10 @@ import HomeResults from "../components/HomeResults";
 import StockPicker from "../components/StockPicker";
 import { Headlines, Macro, Monitor, SectorMap } from "./HomeBoard";
 import { Idle, Loading, Notice, Pane } from "../components/ui";
-import { analyzeHome, currentAnalysis, refreshConsensus, refreshFundamentus, suggestions } from "../lib/home";
+import { analyzeHome, currentAnalysis, refreshFundamentus, suggestions } from "../lib/home";
 import type { HomeResult } from "../lib/home";
 
-type AnalysisAction = "analyze" | "consensus" | "source";
+type AnalysisAction = "analyze" | "source";
 type QuickAnalysis = "stay" | "scroll";
 
 export default function HomePage() {
@@ -143,10 +143,7 @@ export default function HomePage() {
         refreshingSource = false;
         if (result?.revision !== rev) return;
       }
-      if (action === "consensus") {
-        const consensus = await refreshConsensus(tickers, rev);
-        if (isCurrent()) setResult(current => current ? { ...current, consensus } : current);
-      } else if (tickers.length) {
+      if (tickers.length) {
         const value = await analyzeHome(tickers, rev);
         if (isCurrent()) setResult(value);
       }
@@ -195,7 +192,7 @@ export default function HomePage() {
       {analysisError && <Notice tone="negative">{analysisError}<button disabled={disabled} onClick={() => void run(retryAction)}>Tentar novamente</button></Notice>}
       {ready ? <>
         {ready.missing_tickers.length > 0 && <Notice tone="warning">Fundamentus indisponível para {ready.missing_tickers.join(", ")}.</Notice>}
-        <HomeResults ready={ready} selection={selection} busy={busy} onRefreshConsensus={() => void run("consensus")} />
+        <HomeResults ready={ready} selection={selection} />
         <div className="flow-links">
           <Link className="button-link" href="/portfolio">{selection.length === 1 ? "Montar carteira com esta ação" : "Montar carteira com estas ações"} <span aria-hidden="true">→</span></Link>
           <Link className="button-link" href="/screener">Encontrar mais ações <span aria-hidden="true">→</span></Link>
