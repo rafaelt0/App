@@ -24,6 +24,7 @@ from utils.market_data import (clean_numeric_column, compute_target_upside, get_
                                get_yahoo_info, get_yahoo_quotes)
 from utils.treasury_data import TREASURY_TITLES
 from utils.equity_history import get_equity_history
+from utils.institutional_targets import get_institutional_targets
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/home", tags=["home"])
@@ -94,20 +95,42 @@ def recommendation(key, score):
     return "Compra forte" if value <= 1.5 else "Compra" if value <= 2.5 else "Manter" if value <= 3.5 else "Abaixo da média" if value <= 4.5 else "Venda"
 
 
-def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None):
+def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None, reference_prices=None, company_names=None):
     eligible = [
         ticker for ticker in tickers
         if (asset_classes[ticker] if asset_classes is not None else asset_metadata(ticker)["asset_class"]) in EQUITY_CLASSES | {"reit"}
     ]
     skip_yahoo = set(skip_yahoo or ())
+    reference_prices = reference_prices or {}
+    company_names = company_names or {}
+
+    if refresh and hasattr(get_institutional_targets, "clear"):
+        get_institutional_targets.clear()
 
     def _fetch_one(ticker):
         if refresh:
             get_market_target_data.clear(ticker)
             get_yahoo_info.clear(provider_symbol(ticker))
         if not refresh and ticker in skip_yahoo:
-            return ticker, {"_error": "Yahoo Finance indisponível"}
-        return ticker, get_market_target_data(ticker) or {}
+            market = {"_error": "Yahoo Finance indisponível"}
+        else:
+            market = get_market_target_data(ticker) or {}
+        asset_class = asset_classes[ticker] if asset_classes is not None else asset_metadata(ticker)["asset_class"]
+        currency = str(market.get("currency") or asset_metadata(ticker)["currency"]).upper()
+        ref_price = positive(market.get("price")) or positive(market.get("regular_price")) or positive(reference_prices.get(ticker))
+        company = market.get("company_name") or company_names.get(ticker)
+        try:
+            inst = get_institutional_targets(
+                ticker,
+                current_price=ref_price,
+                currency=currency,
+                company_name=company,
+                asset_class=asset_class,
+            ) or {"items": [], "sources": []}
+        except Exception:
+            logger.warning("Institutional targets unavailable for %s", ticker, exc_info=True)
+            inst = {"items": [], "sources": []}
+        return ticker, market, inst
 
     if len(eligible) > 1:
         with ThreadPoolExecutor(max_workers=min(8, len(eligible))) as pool:
@@ -116,7 +139,8 @@ def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None):
         fetched = [_fetch_one(ticker) for ticker in eligible]
 
     rows, failed, has_targets = [], [], False
-    for ticker, market in fetched:
+    institutions, institutional_sources = [], []
+    for ticker, market, inst in fetched:
         if "_error" in market:
             failed.append(ticker)
             market = {}
@@ -124,12 +148,26 @@ def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None):
         targets = {key: positive(market.get(key)) for key in ("target_low", "target_mean", "target_median", "target_high")}
         has_targets |= any(value is not None for value in targets.values())
         count = positive(market.get("analyst_count"))
+        inst_items = inst.get("items") or []
+        institutions.extend(inst_items)
+        for src in inst.get("sources") or []:
+            if src not in institutional_sources:
+                institutional_sources.append(src)
         rows.append({"ticker": ticker, "company": market.get("company_name") or ticker,
                      "currency": str(market.get("currency") or asset_metadata(ticker)["currency"]).upper(), "price": price, **targets,
                      "upside": compute_target_upside(price, targets["target_mean"]),
                      "analyst_count": int(count) if count else None,
                      "recommendation": recommendation(market.get("recommendation"), market.get("recommendation_mean"))})
-    return {"rows": rows, "failed_tickers": failed, "has_targets": has_targets, "source": "Yahoo Finance"}
+    has_institutional_targets = any(item.get("target_price") is not None for item in institutions)
+    return {
+        "rows": rows,
+        "failed_tickers": failed,
+        "has_targets": has_targets,
+        "source": "Yahoo Finance",
+        "institutions": institutions,
+        "has_institutional_targets": has_institutional_targets,
+        "institutional_sources": institutional_sources,
+    }
 
 
 def health(row):
@@ -599,6 +637,8 @@ def analyze(body: HomeRequest, request: Request):
             tickers,
             asset_classes={item["ticker"]: item["asset_class"] for item in result["companies"]},
             skip_yahoo=skip_yahoo,
+            reference_prices={item["ticker"]: item["market"]["price"] for item in result["companies"]},
+            company_names={item["ticker"]: item["identity"]["company"] for item in result["companies"]},
         )
         result["id"] = uuid.uuid4().hex
         result["revision"] = body.revision
@@ -642,8 +682,16 @@ def refresh_consensus(body: HomeRequest, request: Request):
         if not current or current["result"]["requested_tickers"] != tickers or current["result"]["revision"] != body.revision:
             raise HTTPException(409, "Clique em Analisar antes de atualizar os consensos.")
         asset_classes = {item["ticker"]: item["asset_class"] for item in current["result"]["companies"]}
+        reference_prices = {item["ticker"]: item["market"]["price"] for item in current["result"]["companies"]}
+        company_names = {item["ticker"]: item["identity"]["company"] for item in current["result"]["companies"]}
     generation = begin(ctx, "home-consensus", body.revision)
-    result = consensus(tickers, refresh=True, asset_classes=asset_classes)
+    result = consensus(
+        tickers,
+        refresh=True,
+        asset_classes=asset_classes,
+        reference_prices=reference_prices,
+        company_names=company_names,
+    )
     publish(ctx, "home-consensus", body.revision, generation, {"id": uuid.uuid4().hex, "result": result})
     return clean_json(result)
 

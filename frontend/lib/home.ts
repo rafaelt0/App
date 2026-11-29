@@ -2,7 +2,29 @@ import { api } from "./api";
 import type { Metric, Column } from "../components/ui";
 import type { AssetClass, Stock } from "../components/AppProvider";
 
-export type Consensus = {rows: Record<string, unknown>[]; failed_tickers: string[]; has_targets: boolean; source: string};
+export type InstitutionalTarget = {
+  ticker: string;
+  institution: string;
+  target_price: number | null;
+  prior_target: number | null;
+  currency: string;
+  upside: number | null;
+  recommendation: string | null;
+  action: string | null;
+  published_at: string;
+  source: string;
+  source_url: string | null;
+  headline: string | null;
+};
+export type Consensus = {
+  rows: Record<string, unknown>[];
+  failed_tickers: string[];
+  has_targets: boolean;
+  source: string;
+  institutions?: InstitutionalTarget[];
+  has_institutional_targets?: boolean;
+  institutional_sources?: string[];
+};
 export type SynthesisDetail = {label:string;value:number;unit:"percent"|"multiple";median:number;mean:number;observations:number;percentile:number;verdict:string;category:string};
 export type PriceUnit = "money" | "points";
 export type ContractInfo = {symbol:string|null;expiry:string|null;unit:string|null;open_interest:number|null};

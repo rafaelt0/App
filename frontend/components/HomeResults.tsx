@@ -1,15 +1,15 @@
 "use client";
 import { useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
-import { Diagnostics, ExportButton, formatValue, Metrics, Notice, Pane, ScrollX, Table } from "./ui";
+import { Diagnostics, ExportButton, formatValue, Metrics, Notice, Pane, ScrollX, Table, ValueText } from "./ui";
 import { TargetRange } from "./RangeBar";
 import { tickerColor } from "./Shell";
-import type { Column } from "./ui";
+import type { Column, Metric } from "./ui";
 import { consensusColumns, fundColumns, globalColumns, marketColumns, treasuryColumns } from "../lib/home";
-import type { Company, HomeResult } from "../lib/home";
+import type { Company, HomeResult, InstitutionalTarget } from "../lib/home";
 
 type Props = { ready: HomeResult; selection: string[]; busy: boolean; onRefreshConsensus: () => void };
-type TabContext = { ready: HomeResult; companies: Company[]; single: boolean; busy: boolean; comparison: string; setComparison: (key: string) => void; onRefreshConsensus: () => void; color: (ticker: string) => string | undefined };
+type TabContext = { ready: HomeResult; companies: Company[]; single: boolean; busy: boolean; comparison: string; setComparison: (key: string) => void; setSelectedTab: (id: string) => void; onRefreshConsensus: () => void; color: (ticker: string) => string | undefined };
 type ResultTab = { id: string; label: string; available: (ready: HomeResult, single: boolean) => boolean; render: (context: TabContext) => ReactNode };
 
 const always = () => true;
@@ -20,6 +20,113 @@ type Row = Record<string, unknown>;
 const visibleColumns = (columns: Column[], rows: Row[]) => columns.filter(column => column.key === "ticker" || rows.some(row => row[column.key] != null));
 const unitLabel = (company: Company) => company.market.price_unit === "points" ? "pontos" : company.market.currency;
 const swatch = (color: (ticker: string) => string | undefined) => (row: Row) => color(String(row.ticker));
+const brDate = (value: string | null | undefined) => value ? value.split("-").reverse().join("/") : "—";
+
+function UpsideCell({ value }: { value: number | null }) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return <span className="muted">—</span>;
+  const tone = value >= 0 ? "positive" : "negative";
+  return <span className={`chg is-${tone}`}><span aria-hidden="true">{value >= 0 ? "▲" : "▼"}</span>{value > 0 ? "+" : ""}{formatValue(value, "percent", 1)}</span>;
+}
+
+function InstitutionalTargetsTable({ items, single, color }: { items: InstitutionalTarget[]; single: boolean; color: (ticker: string) => string | undefined }) {
+  if (!items.length) return null;
+  const hasPrior = items.some(item => item.prior_target !== null);
+  const hasUpside = items.some(item => item.upside !== null);
+  const hasRec = items.some(item => Boolean(item.recommendation));
+  const hasAction = items.some(item => Boolean(item.action));
+  return <ScrollX label="Preços-alvo por instituição"><table className="grid inst-targets">
+    <caption className="visually-hidden">Preços-alvo por instituição</caption>
+    <thead><tr>
+      {!single && <th scope="col">Ativo</th>}
+      <th scope="col">Instituição</th>
+      <th scope="col" className="num">Preço-alvo</th>
+      {hasPrior && <th scope="col" className="num">Alvo anterior</th>}
+      {hasUpside && <th scope="col" className="num">Potencial</th>}
+      {hasRec && <th scope="col">Recomendação</th>}
+      {hasAction && <th scope="col">Revisão</th>}
+      <th scope="col" className="num">Data</th>
+      <th scope="col">Fonte</th>
+    </tr></thead>
+    <tbody>{items.map((item, idx) => <tr key={`${item.ticker}-${item.institution}-${item.published_at}-${idx}`}>
+      {!single && <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(item.ticker) ?? "#9aa2b4" }} aria-hidden="true" />{item.ticker}</span></th>}
+      <th scope={single ? "row" : undefined} title={item.headline ?? undefined}>{item.institution}</th>
+      <td className="num">{item.target_price !== null ? <ValueText value={item.target_price} unit="money" currency={item.currency} /> : <span className="muted">—</span>}</td>
+      {hasPrior && <td className="num">{item.prior_target !== null ? <ValueText value={item.prior_target} unit="money" currency={item.currency} /> : <span className="muted">—</span>}</td>}
+      {hasUpside && <td className="num"><UpsideCell value={item.upside} /></td>}
+      {hasRec && <td>{item.recommendation ?? <span className="muted">—</span>}</td>}
+      {hasAction && <td>{item.action ?? <span className="muted">—</span>}</td>}
+      <td className="num">{brDate(item.published_at)}</td>
+      <td className="ell">{item.source_url ? <a href={item.source_url} target="_blank" rel="noopener noreferrer" title={item.headline ?? item.source}>{item.source}</a> : item.source}</td>
+    </tr>)}</tbody>
+  </table></ScrollX>;
+}
+
+function OverviewTargets({ ready, single, color, onOpenTab }: { ready: HomeResult; single: boolean; color: (ticker: string) => string | undefined; onOpenTab: () => void }) {
+  const rows = ready.consensus.rows;
+  const institutions = ready.consensus.institutions ?? [];
+  if (!rows.length || (!ready.consensus.has_targets && !institutions.length)) return null;
+  if (single) {
+    const row = rows[0];
+    const currency = typeof row.currency === "string" ? row.currency : "BRL";
+    const low = typeof row.target_low === "number" ? row.target_low : null;
+    const high = typeof row.target_high === "number" ? row.target_high : null;
+    const mean = typeof row.target_mean === "number" ? row.target_mean : null;
+    const upside = typeof row.upside === "number" ? row.upside : null;
+    const count = typeof row.analyst_count === "number" ? row.analyst_count : null;
+    const rec = typeof row.recommendation === "string" && row.recommendation !== "—" ? row.recommendation : null;
+    const metrics: Metric[] = [
+      { label: "Alvo médio (consenso)", value: mean, unit: "money", currency },
+      { label: "Potencial (alvo médio)", value: upside, unit: "percent", digits: 1, signed: true },
+      { label: "Faixa (mín. – máx.)", value: low !== null && high !== null ? `${formatValue(low, "money", 2, currency)} – ${formatValue(high, "money", 2, currency)}` : null },
+      { label: "Consenso", value: rec ? (count ? `${rec} (${count})` : rec) : count ? `${count} opiniões` : null },
+    ];
+    return <>
+      <div className="tab-sub-bar">
+        <h4 className="tab-sub">Preço-alvo · Consenso e instituições</h4>
+        <button type="button" className="link-btn" onClick={onOpenTab}>Ver detalhes na aba Preço-alvo →</button>
+      </div>
+      {ready.consensus.has_targets && <Metrics items={metrics} />}
+      {institutions.length > 0 && <InstitutionalTargetsTable items={institutions.slice(0, 6)} single color={color} />}
+    </>;
+  }
+  const byTicker = new Map<string, InstitutionalTarget[]>();
+  for (const item of institutions) {
+    const list = byTicker.get(item.ticker) ?? [];
+    list.push(item);
+    byTicker.set(item.ticker, list);
+  }
+  return <>
+    <div className="tab-sub-bar">
+      <h4 className="tab-sub">Preço-alvo · Consenso e instituições</h4>
+      <button type="button" className="link-btn" onClick={onOpenTab}>Ver detalhes na aba Preço-alvo →</button>
+    </div>
+    <ScrollX label="Resumo de preço-alvo por ativo"><table className="grid inst-targets">
+      <caption className="visually-hidden">Resumo de preço-alvo por ativo</caption>
+      <thead><tr>
+        <th scope="col">Ativo</th>
+        <th scope="col" className="num">Cotação</th>
+        <th scope="col" className="num">Alvo médio</th>
+        <th scope="col" className="num">Potencial</th>
+        <th scope="col">Instituições em destaque</th>
+      </tr></thead>
+      <tbody>{rows.map(row => {
+        const ticker = String(row.ticker);
+        const currency = typeof row.currency === "string" ? row.currency : "BRL";
+        const price = typeof row.price === "number" ? row.price : null;
+        const mean = typeof row.target_mean === "number" ? row.target_mean : null;
+        const upside = typeof row.upside === "number" ? row.upside : null;
+        const top = (byTicker.get(ticker) ?? []).slice(0, 3);
+        return <tr key={ticker}>
+          <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(ticker) ?? "#9aa2b4" }} aria-hidden="true" />{ticker}</span></th>
+          <td className="num">{price !== null ? <ValueText value={price} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
+          <td className="num">{mean !== null ? <ValueText value={mean} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
+          <td className="num"><UpsideCell value={upside} /></td>
+          <td className="ell">{top.length ? top.map(item => item.target_price !== null ? `${item.institution} ${formatValue(item.target_price, "money", 2, item.currency)}` : `${item.institution}${item.recommendation ? ` (${item.recommendation})` : item.action ? ` (${item.action})` : ""}`).join(" · ") : <span className="muted">—</span>}</td>
+        </tr>;
+      })}</tbody>
+    </table></ScrollX>
+  </>;
+}
 
 function FundTable({ companies, color }: { companies: Company[]; color: (ticker: string) => string | undefined }) {
   const rows: Row[] = companies.filter(company => company.fund).map(company => {
@@ -175,10 +282,11 @@ function ComparisonBars({ companies, indicator, color }: { companies: Company[];
 }
 
 const resultTabs: ResultTab[] = [
-  { id: "visao-geral", label: "Visão geral", available: always, render: ({ ready, companies, single, color }) => <>
+  { id: "visao-geral", label: "Visão geral", available: always, render: ({ ready, companies, single, setSelectedTab, color }) => <>
     {single ? companies.filter(company => Object.keys(company.indicators).length).map(company => company.indicators_available ? <div key={company.ticker} className="groups">{Object.entries(company.metric_groups).map(([group, metrics]) => <section className="group" key={group}><h4>{group}</h4><Metrics items={metrics} /></section>)}</div> : <Notice key={company.ticker}>Indicadores indisponíveis para {company.ticker}.</Notice>)
       : ready.comparison_indicators.length > 0 && <><h4 className="tab-sub">Indicadores aplicáveis</h4>
         <Table caption="Indicadores financeiros" extremes swatch={row => color((row as { ticker: string }).ticker)} columns={[{ key: "ticker", label: "Ticker" }, ...ready.comparison_indicators.map(item => ({ key: item.key, label: item.label, unit: item.unit, digits: 2 } as Column))]} rows={companies.filter(company => Object.keys(company.indicators).length).map(company => ({ ticker: company.ticker, ...company.indicators }))} /></>}
+    <OverviewTargets ready={ready} single={single} color={color} onOpenTab={() => setSelectedTab("preco-alvo")} />
     <FundTable companies={companies} color={color} />
     <FixedIncomeTable companies={companies} />
     <TreasuryTable companies={companies} color={color} />
@@ -202,23 +310,30 @@ const resultTabs: ResultTab[] = [
       <ComparisonBars companies={companies} indicator={choice} color={color} />
     </>;
   } },
-  { id: "preco-alvo", label: "Preço-alvo", available: ready => ready.consensus.rows.length > 0, render: ({ ready, busy, onRefreshConsensus }) => <>
-    <div className="tab-tools"><button type="button" disabled={busy} onClick={onRefreshConsensus}>Atualizar consensos</button><span className="muted">Yahoo Finance · potencial sobre o alvo médio</span></div>
-    {ready.consensus.has_targets && <ul className="ladder" aria-label="Faixas de preço-alvo por ativo">{ready.consensus.rows.map(row => {
-      const upside = typeof row.upside === "number" && Number.isFinite(row.upside) ? row.upside : null;
-      const tone = upside === null ? "neutral" : upside >= 0 ? "positive" : "negative";
-      return <li key={String(row.ticker)}>
-        <b>{String(row.ticker)}</b>
-        <TargetRange row={row} />
-        <span className={`chg is-${tone}`}>{upside === null ? "—" : <><span aria-hidden="true">{upside >= 0 ? "▲" : "▼"}</span>{upside > 0 ? "+" : ""}{formatValue(upside, "percent", 1)}</>}</span>
-        <span className="muted">{typeof row.analyst_count === "number" ? `${row.analyst_count} ${row.analyst_count === 1 ? "opinião" : "opiniões"}` : "Opiniões —"}{typeof row.recommendation === "string" && row.recommendation ? ` · ${row.recommendation}` : ""}</span>
-      </li>;
-    })}</ul>}
-    {ready.consensus.has_targets && <p className="legend"><i className="lg-band" aria-hidden="true" />Faixa alvo mínimo a máximo <i className="lg-mean" aria-hidden="true" />Alvo médio <i className="lg-price" aria-hidden="true" />Cotação de referência</p>}
-    <Table caption="Consenso de preço-alvo" columns={consensusColumns} rows={ready.consensus.rows} />
-    {ready.consensus.failed_tickers.length ? <Notice tone="warning">Consenso indisponível para: {ready.consensus.failed_tickers.join(", ")}.</Notice> : !ready.consensus.has_targets && <Notice>O Yahoo Finance não informa preços-alvo para as ações selecionadas.</Notice>}
-    <p className="tab-foot">Opiniões e recomendações são agregadas pela fonte e não constituem recomendação de investimento.</p>
-  </> },
+  { id: "preco-alvo", label: "Preço-alvo", available: ready => ready.consensus.rows.length > 0, render: ({ ready, single, busy, onRefreshConsensus, color }) => {
+    const institutions = ready.consensus.institutions ?? [];
+    return <>
+      <div className="tab-tools"><button type="button" disabled={busy} onClick={onRefreshConsensus}>Atualizar consensos</button><span className="muted">Yahoo Finance · potencial sobre o alvo médio</span></div>
+      {ready.consensus.has_targets && <ul className="ladder" aria-label="Faixas de preço-alvo por ativo">{ready.consensus.rows.map(row => {
+        const upside = typeof row.upside === "number" && Number.isFinite(row.upside) ? row.upside : null;
+        const tone = upside === null ? "neutral" : upside >= 0 ? "positive" : "negative";
+        return <li key={String(row.ticker)}>
+          <b>{String(row.ticker)}</b>
+          <TargetRange row={row} />
+          <span className={`chg is-${tone}`}>{upside === null ? "—" : <><span aria-hidden="true">{upside >= 0 ? "▲" : "▼"}</span>{upside > 0 ? "+" : ""}{formatValue(upside, "percent", 1)}</>}</span>
+          <span className="muted">{typeof row.analyst_count === "number" ? `${row.analyst_count} ${row.analyst_count === 1 ? "opinião" : "opiniões"}` : "Opiniões —"}{typeof row.recommendation === "string" && row.recommendation ? ` · ${row.recommendation}` : ""}</span>
+        </li>;
+      })}</ul>}
+      {ready.consensus.has_targets && <p className="legend"><i className="lg-band" aria-hidden="true" />Faixa alvo mínimo a máximo <i className="lg-mean" aria-hidden="true" />Alvo médio <i className="lg-price" aria-hidden="true" />Cotação de referência</p>}
+      <Table caption="Consenso de preço-alvo" columns={consensusColumns} rows={ready.consensus.rows} />
+      {ready.consensus.failed_tickers.length ? <Notice tone="warning">Consenso indisponível para: {ready.consensus.failed_tickers.join(", ")}.</Notice> : !ready.consensus.has_targets && <Notice>O Yahoo Finance não informa preços-alvo para as ações selecionadas.</Notice>}
+      <h4 className="tab-sub">Preços-alvo por instituição</h4>
+      {institutions.length > 0
+        ? <InstitutionalTargetsTable items={institutions} single={single} color={color} />
+        : <Notice>Nenhuma instituição com preço-alvo recente encontrado nas fontes públicas para os ativos selecionados.</Notice>}
+      <p className="tab-foot">Consenso agregado pelo Yahoo Finance. Alvos individuais: Yahoo Finance (upgrades/downgrades) para ações globais e REITs; relatórios de instituições repercutidos em veículos financeiros brasileiros para ações da B3. Valores em outra moeda (ex.: ADR em US$) não calculam potencial sobre a cotação em R$. Não constitui recomendação de investimento.</p>
+    </>;
+  } },
   { id: "sintese", label: "Síntese", available: ready => ready.companies.some(company => company.asset_class === "acao_br"), render: ({ companies }) => {
     companies = companies.filter(company => company.asset_class === "acao_br");
     const categories = Array.from(new Set(companies.flatMap(company => Object.keys(company.synthesis.categorias))));
@@ -271,7 +386,7 @@ export default function HomeResults({ ready, selection, busy, onRefreshConsensus
       return <button type="button" role="tab" key={tab.id} id={`home-tab-${tab.id}`} aria-controls={`home-panel-${tab.id}`} aria-selected={selected} tabIndex={selected ? 0 : -1} onClick={() => setSelectedTab(tab.id)} onKeyDown={event => moveFocus(event, index)}>{tab.label}</button>;
     })}</div>
     {tabs.map(tab => <div className="tab-panel" role="tabpanel" key={tab.id} id={`home-panel-${tab.id}`} aria-labelledby={`home-tab-${tab.id}`} tabIndex={0} hidden={tab.id !== activeTab.id}>
-      {tab.id === activeTab.id && tab.render({ ready, companies, single, busy, comparison, setComparison, onRefreshConsensus, color })}
+      {tab.id === activeTab.id && tab.render({ ready, companies, single, busy, comparison, setComparison, setSelectedTab, onRefreshConsensus, color })}
     </div>)}
   </Pane>;
 }
