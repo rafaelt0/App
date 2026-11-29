@@ -63,9 +63,13 @@ _FILTER_COLUMNS = {
 
 
 def prepare_export(frame: pd.DataFrame, column_map: dict) -> pd.DataFrame:
-    """Return every result with headers and percentage-point values ready for CSV."""
+    """Return every result with headers and percentage-point values ready for CSV.
+
+    Infinite values are replaced by NaN so the CSV leaves the cell blank, matching
+    the ``null`` the JSON payload reports for the same value.
+    """
     columns = [column for column in column_map if column in frame.columns]
-    exported = frame[columns].copy()
+    exported = frame[columns].copy().replace([float("inf"), float("-inf")], float("nan"))
     for column in ("dy", "roe", "roic", "mrgebit", "mrgliq", "c5y"):
         if column in exported.columns:
             exported[column] *= 100

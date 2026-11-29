@@ -131,96 +131,54 @@ def get_asset_dividend_history(ticker: str, start_date) -> dict[str, Any]:
     meta = asset_metadata(canonical)
     currency = str(meta.get("currency") or "BRL").upper()
     if canonical in TREASURY_TITLES:
-        return _empty_history(
-            canonical,
-            status="no_intermediate_coupons",
-            income_mode="no_intermediate_coupons",
-            note=TREASURY_NO_COUPON_NOTE,
-            source="Tesouro Direto",
-        )
+        return _empty_history(canonical, status="no_intermediate_coupons",
+                              income_mode="no_intermediate_coupons", note=TREASURY_NO_COUPON_NOTE,
+                              source="Tesouro Direto")
     if is_synthetic_fixed_income(canonical):
-        return _empty_history(
-            canonical,
-            status="not_applicable",
-            income_mode="not_applicable",
-            note="Exposição de renda fixa modelada: sem provento de dividendos observável.",
-            source="Modelo B3Lab",
-        )
+        return _empty_history(canonical, status="not_applicable",
+                              note="Exposição de renda fixa modelada: sem provento de dividendos observável.",
+                              source="Modelo B3Lab")
     symbol = meta.get("yahoo_symbol") or provider_symbol(canonical)
     if not symbol:
-        return _empty_history(
-            canonical,
-            status="missing",
-            note=f"Símbolo de mercado indisponível para {canonical}.",
-            currency=currency,
-        )
+        return _empty_history(canonical, status="missing", note=f"Símbolo de mercado indisponível para {canonical}.",
+                              currency=currency)
     currency = asset_currency(symbol)
     if currency not in {"BRL", "USD"}:
-        return _empty_history(
-            canonical,
-            status="missing",
-            note=f"Moeda {currency} sem conversão para BRL; proventos não incluídos.",
-            currency=currency,
-            symbol=symbol,
-        )
+        return _empty_history(canonical, status="missing", currency=currency, symbol=symbol,
+                              note=f"Moeda {currency} sem conversão para BRL; proventos não incluídos.")
     try:
         raw = yf.Ticker(symbol).dividends
     except Exception:
         logger.warning("Dividend history unavailable for %s", canonical, exc_info=True)
-        return _empty_history(
-            canonical,
-            status="missing",
-            note=f"Fonte de proventos indisponível para {canonical}.",
-            currency=currency,
-            symbol=symbol,
-        )
+        return _empty_history(canonical, status="missing", currency=currency, symbol=symbol,
+                              note=f"Fonte de proventos indisponível para {canonical}.")
     if raw is None:
         raw = pd.Series(dtype=float)
     raw_series = pd.Series(raw)
     if raw_series.empty:
-        return _empty_history(
-            canonical,
-            status="no_distributions",
-            income_mode="dividends",
-            note="Sem distribuições nos 12 meses completos anteriores.",
-            currency=currency,
-            symbol=symbol,
-        )
+        return _empty_history(canonical, status="no_distributions", income_mode="dividends",
+                              currency=currency, symbol=symbol,
+                              note="Sem distribuições nos 12 meses completos anteriores.")
     index = pd.to_datetime(raw_series.index, errors="coerce")
     values = pd.to_numeric(raw_series.to_numpy(), errors="coerce").astype(float)
     valid = ~pd.isna(index) & np.isfinite(values) & (values > 0)
     series = pd.Series(values[valid], index=index[valid]).sort_index()
     if series.empty:
-        return _empty_history(
-            canonical,
-            status="no_distributions",
-            income_mode="dividends",
-            note="Sem distribuições válidas no período.",
-            currency=currency,
-            symbol=symbol,
-        )
+        return _empty_history(canonical, status="no_distributions", income_mode="dividends",
+                              currency=currency, symbol=symbol,
+                              note="Sem distribuições válidas no período.")
     series = series.loc[series.index >= pd.Timestamp(start_date)]
     if series.empty:
-        return _empty_history(
-            canonical,
-            status="no_distributions",
-            income_mode="dividends",
-            note="Sem distribuições nos 12 meses completos anteriores.",
-            currency=currency,
-            symbol=symbol,
-        )
+        return _empty_history(canonical, status="no_distributions", income_mode="dividends",
+                              currency=currency, symbol=symbol,
+                              note="Sem distribuições nos 12 meses completos anteriores.")
     if currency == "USD":
         try:
             series = _convert_usd_series(series, canonical)
         except Exception:
             logger.warning("USD/BRL conversion unavailable for %s dividends", canonical, exc_info=True)
-            return _empty_history(
-                canonical,
-                status="missing",
-                note=f"Câmbio USD/BRL indisponível para os proventos de {canonical}.",
-                currency=currency,
-                symbol=symbol,
-            )
+            return _empty_history(canonical, status="missing", currency=currency, symbol=symbol,
+                                  note=f"Câmbio USD/BRL indisponível para os proventos de {canonical}.")
     return {
         "ticker": canonical,
         "symbol": symbol,

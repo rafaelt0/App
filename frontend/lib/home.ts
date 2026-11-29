@@ -25,12 +25,12 @@ export type Consensus = {
   has_institutional_targets?: boolean;
   institutional_sources?: string[];
 };
-export type SynthesisDetail = {label:string;value:number;unit:"percent"|"multiple";median:number;mean:number;observations:number;percentile:number;verdict:string;category:string};
-export type PriceUnit = "money" | "points";
-export type ContractInfo = {symbol:string|null;expiry:string|null;unit:string|null;open_interest:number|null};
-export type FundLeverage = {net_debt_to_ebitda:number|null;debt_to_market_cap:number|null};
+type SynthesisDetail = {label:string;value:number;unit:"percent"|"multiple";median:number;mean:number;observations:number;percentile:number;verdict:string;category:string};
+type PriceUnit = "money" | "points";
+type ContractInfo = {symbol:string|null;expiry:string|null;unit:string|null;open_interest:number|null};
+type FundLeverage = {net_debt_to_ebitda:number|null;debt_to_market_cap:number|null};
 /** Fields published by Yahoo Finance or by Fundamentus' FII detail page; the unused ones stay null. */
-export type FundInfo = {
+type FundInfo = {
   fund_family:string|null; category:string|null; legal_type:string|null;
   expense_ratio:number|null; total_assets:number|null; distribution_yield:number|null;
   beta:number|null; inception:string|null; nav_price:number|null;
@@ -41,13 +41,13 @@ export type FundInfo = {
   leverage:FundLeverage|null; underlying:string|null; underlying_ratio:number|null; source:string|null;
 };
 /** Official Tesouro Direto morning buy/sell prices and rates, in % a.a. */
-export type TreasuryInfo = {buy_price:number|null;sell_price:number|null;buy_rate:number|null;sell_rate:number|null;rate_unit:string|null;maturity:string|null;quote_date:string|null;source:string};
-export type FixedIncomeInfo = {label:string;rate:number|null;unit:string|null;indexer:string|null;index_rate:number|null;index_rate_unit:string|null;index_rate_date:string|null;index_rate_source:string|null;index_rate_fallback:boolean};
-export type DividendYear = {year:number;total:number};
-export type DividendHistory = {total_12m:number|null;last_payment:string|null;payments_12m:number|null;annual:DividendYear[]};
+type TreasuryInfo = {buy_price:number|null;sell_price:number|null;buy_rate:number|null;sell_rate:number|null;rate_unit:string|null;maturity:string|null;quote_date:string|null;source:string};
+type FixedIncomeInfo = {label:string;rate:number|null;unit:string|null;indexer:string|null;index_rate:number|null;index_rate_unit:string|null;index_rate_date:string|null;index_rate_source:string|null;index_rate_fallback:boolean};
+type DividendYear = {year:number;total:number};
+type DividendHistory = {total_12m:number|null;last_payment:string|null;payments_12m:number|null;annual:DividendYear[]};
 /** One annual period; monetary values are in the company's quote currency. */
-export type StatementPeriod = {period_end:string;revenue:number|null;net_income:number|null;operating_income:number|null;operating_cash_flow:number|null;free_cash_flow:number|null;total_assets:number|null;total_equity:number|null};
-export type EquityHistory = {available:boolean;currency:string|null;dividends:DividendHistory|null;statements:StatementPeriod[];fiscal_year_end:string|null;revenue_growth:number|null;earnings_growth:number|null;source:string;note:string|null};
+type StatementPeriod = {period_end:string;revenue:number|null;net_income:number|null;operating_income:number|null;operating_cash_flow:number|null;free_cash_flow:number|null;total_assets:number|null;total_equity:number|null};
+type EquityHistory = {available:boolean;currency:string|null;dividends:DividendHistory|null;statements:StatementPeriod[];fiscal_year_end:string|null;revenue_growth:number|null;earnings_growth:number|null;source:string;note:string|null};
 export type Company = {
   ticker:string; available:boolean; indicators_available:boolean;
   asset_class:AssetClass; source:string|null;
@@ -65,10 +65,9 @@ export type Company = {
   synthesis:{sector:string|null;categorias:Record<string,{percentil:number;veredicto:string;indicadores_validos:number}>;categorias_validas:number;indicadores_validos:number;favorable_categories:number;details:SynthesisDetail[]};
 };
 export type HomeResult = {id:string;revision:number;requested_tickers:string[];missing_tickers:string[];companies:Company[];health_summary:string;consensus:Consensus;comparison_indicators:{key:string;label:string;unit:"multiple"|"percent"}[]};
-export type Suggestions = {tickers:string[];count:number;autopick:string[];source:string};
+type Suggestions = {tickers:string[];count:number;autopick:string[];source:string};
 export const analyzeHome = (tickers:string[], revision:number) => api<HomeResult>("/api/home/analyze",{tickers,revision});
 export const currentAnalysis = () => api<HomeResult|null>("/api/home/current");
-export const refreshConsensus =(tickers:string[], revision:number) => api<Consensus>("/api/home/consensus/refresh",{tickers,revision});
 export const suggestions = (sectors:string[]) => api<Suggestions>("/api/universe/suggestions",{sectors});
 export const refreshFundamentus = () => api<{removed:number;scope:string}>("/api/fundamentus/refresh",{});
 export const searchUniverse = (q: string, assetClass = "") => api<{ items: Omit<Stock, "liquidity">[]; query: string }>(`/api/universe/search?q=${encodeURIComponent(q)}${assetClass ? `&asset_class=${encodeURIComponent(assetClass)}` : ""}`);
@@ -78,7 +77,6 @@ export const globalColumns:Column[] = [{key:"ticker",label:"Ativo"},{key:"price"
 /** Fund, FII and REIT detail. Percent fields arrive as percentage points; an unavailable field renders as a dash. */
 export const fundColumns:Column[] = [{key:"ticker",label:"Ativo"},{key:"fund_family",label:"Gestora"},{key:"category",label:"Categoria / índice"},{key:"expense_ratio",label:"Taxa de administração",unit:"percent",digits:4},{key:"total_assets",label:"Patrimônio líquido",unit:"money",digits:0,compact:true},{key:"market_value",label:"Valor de mercado",unit:"money",digits:0,compact:true},{key:"nav_per_share",label:"VP/cota",unit:"money"},{key:"ffo_per_share",label:"FFO/cota",unit:"money"},{key:"distribution_yield",label:"Rendimento 12m",unit:"percent"},{key:"vacancy",label:"Vacância média",unit:"percent"},{key:"cap_rate",label:"Cap rate",unit:"percent"},{key:"ffo_yield",label:"FFO yield",unit:"percent"},{key:"properties",label:"Imóveis",unit:"integer"},{key:"segment",label:"Segmento"},{key:"mandate",label:"Mandato"},{key:"management",label:"Gestão"},{key:"manager",label:"Gestor"},{key:"beta",label:"Beta",unit:"number",digits:2},{key:"inception",label:"Início"},{key:"net_debt_to_ebitda",label:"Dív. líq./EBITDA",unit:"multiple",digits:2},{key:"debt_to_market_cap",label:"Dívida/valor de mercado",unit:"multiple",digits:2},{key:"underlying",label:"Ativo subjacente"},{key:"source",label:"Fonte"}];
 export const treasuryColumns:Column[] = [{key:"ticker",label:"Título"},{key:"buy_price",label:"PU compra",unit:"money"},{key:"sell_price",label:"PU venda",unit:"money"},{key:"buy_rate",label:"Taxa compra",unit:"percent"},{key:"sell_rate",label:"Taxa venda",unit:"percent"},{key:"maturity",label:"Vencimento"},{key:"quote_date",label:"Data-base"},{key:"source",label:"Fonte"}];
-export const consensusColumns:Column[] = [{key:"ticker",label:"Ticker"},{key:"company",label:"Empresa"},{key:"currency",label:"Moeda"},{key:"price",label:"Cotação atual",unit:"money"},{key:"target_low",label:"Alvo mínimo",unit:"money"},{key:"target_median",label:"Alvo mediano",unit:"money"},{key:"target_mean",label:"Alvo médio",unit:"money"},{key:"target_high",label:"Alvo máximo",unit:"money"},{key:"upside",label:"Potencial",unit:"percent",digits:1},{key:"analyst_count",label:"Opiniões",unit:"integer"},{key:"recommendation",label:"Recomendação"}];
 /** Curated shortcut tickers only; sector labels come from the official B3 list in `stocks`. */
 export const quickTickers = ["WEGE3","PETR4","VALE3","ITUB4","RENT3","ABEV3","EGIE3","RADL3"];
 export const quickTickersByClass: Record<AssetClass, string[]> = {
@@ -92,7 +90,6 @@ export const quickTickersByClass: Record<AssetClass, string[]> = {
 };
 /** Series colors from the brand chart palette; mirrors the CHART_* constants in utils/charts.py. */
 export const comparisonColors = ["#8b93ff","#4cc9f0","#f5b544","#e879c6","#3ecf8e","#f2757a","#9aa2b4"];
-export const quickSectors = [["Bancos","Intermediários Financeiros"],["Petróleo e Gás","Petróleo, Gás e Biocombustíveis"],["Mineração","Mineração"],["Energia Elétrica","Energia Elétrica"],["Tecnologia","Programas e Serviços"],["Bebidas","Bebidas"],["Saúde","Serv.Méd.Hospit. Análises e Diagnósticos"],["Varejo","Comércio"]];
 /** Yahoo adjusted-close changes for the whole list, as fractions; null where a stock missed one of the sessions. */
 export type UniverseChanges = {source:string;unit:"fraction";session:string;fetched_at:string;changes:Record<string,{day:number|null;week:number|null}>};
 export const universeChanges = () => api<UniverseChanges>("/api/universe/changes");

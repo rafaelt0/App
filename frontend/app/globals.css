@@ -255,7 +255,6 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .board.is-preview { align-content: stretch; }
 .desk-split > .board.is-preview:has(> .board-notes:first-child) { grid-template-rows: max-content 1fr; }
 .board.is-preview .example { display: flex; flex: 1; flex-direction: column; }
-@media (pointer: coarse) { .fine-only { display: none; } }
 .example p, .example figcaption { color: var(--text-3); font: 11.5px/1.45 var(--sans); }
 .preview-list { display: grid; margin: 0; border-top: 1px solid var(--line); }
 .preview-list > div { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); }
@@ -285,7 +284,6 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .tk { display: inline-flex; align-items: center; gap: 6px; }
 .row-tools { width: 48px; text-align: right; }
 .row-tools button { vertical-align: middle; }
-tr.is-clickable { cursor: pointer; }
 
 /* Key-value metric cells */
 .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin: 0; border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
@@ -387,17 +385,6 @@ tr.is-clickable { cursor: pointer; }
 .pane .chart figcaption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .chart figcaption { padding: 0 0 2px; color: var(--text-2); font: 500 10.5px var(--mono); letter-spacing: .04em; text-transform: uppercase; }
 .plotly-chart { width: 100%; min-height: 160px; font-family: var(--mono); }
-
-/* Range bars used by the target ladder */
-.range { display: grid; gap: 3px; min-width: 0; }
-.range-head, .range-scale { display: flex; justify-content: space-between; gap: 8px; color: var(--text-3); font: 10px var(--mono); }
-.range-track { position: relative; height: 8px; border: 1px solid var(--line-3); background: var(--input); }
-.range-fill { position: absolute; inset: 0 auto 0 0; background: var(--line-2); }
-.range-band { position: absolute; top: 0; bottom: 0; background: var(--amber-dim); border-left: 1px solid var(--amber-line); border-right: 1px solid var(--amber-line); }
-.range-mean { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--amber); }
-.range-price { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--text); }
-.range-scale-mean { color: var(--amber); }
-.range-missing { color: var(--text-3); font-size: 11px; }
 
 @keyframes tape { from { transform: translateX(0); } to { transform: translateX(-50%); } }
 @keyframes blink { 50% { opacity: 0; } }

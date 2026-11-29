@@ -54,7 +54,11 @@ function lastValueTags(data: Trace[], layout: Partial<Plotly.Layout>): Partial<P
   const yaxis = (layout.yaxis ?? {}) as Partial<Plotly.LayoutAxis>;
   return lines.flatMap(trace => {
     const values = (trace.y ?? []) as unknown[];
-    const last = [...values].reverse().find(value => typeof value === "number" && Number.isFinite(value)) as number | undefined;
+    let last: number | undefined;
+    for (let index = values.length - 1; index >= 0; index -= 1) {
+      const value = values[index];
+      if (typeof value === "number" && Number.isFinite(value)) { last = value; break; }
+    }
     if (last === undefined) return [];
     const percent = String(yaxis.tickformat ?? "").includes("%") || /:[^}]*%}/.test(trace.hovertemplate ?? "");
     const color = trace.line?.color ?? (typeof trace.marker?.color === "string" ? trace.marker.color : "#ffb224");

@@ -4,17 +4,26 @@ export type Unit = "money" | "fraction" | "percent" | "ratio" | "multiple" | "nu
 export const missingValue = "—";
 const minus = "−";
 
-function localize(value: number, options: Intl.NumberFormatOptions): string {
-  return new Intl.NumberFormat("pt-BR", options).format(value).replace(/-/g, minus);
+/** Formatters are immutable and costly to build; dense tables format thousands of cells per render. */
+const formatters = new Map<string, Intl.NumberFormat>();
+
+function localize(value: number, key: string, options: Intl.NumberFormatOptions): string {
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("pt-BR", options);
+    formatters.set(key, formatter);
+  }
+  return formatter.format(value).replace(/-/g, minus);
 }
 
 export function formatValue(value: unknown, unit: Unit = "number", digits = 2, currency = "BRL", signed = false): string {
   if (value === null || value === undefined || (typeof value === "number" && !Number.isFinite(value))) return missingValue;
   if (typeof value !== "number" || unit === "text") return String(value);
-  const options: Intl.NumberFormatOptions = { signDisplay: signed ? "exceptZero" : "negative", minimumFractionDigits: unit === "integer" ? 0 : digits, maximumFractionDigits: unit === "integer" ? 0 : digits };
+  const integer = unit === "integer";
+  const options: Intl.NumberFormatOptions = { signDisplay: signed ? "exceptZero" : "negative", minimumFractionDigits: integer ? 0 : digits, maximumFractionDigits: integer ? 0 : digits };
   if (unit === "money") { options.style = "currency"; options.currency = currency; }
   if (unit === "fraction") options.style = "percent";
-  return localize(value, options) + (unit === "percent" ? "%" : unit === "multiple" ? "×" : "");
+  return localize(value, `${unit}|${integer ? 0 : digits}|${currency}|${signed}`, options) + (unit === "percent" ? "%" : unit === "multiple" ? "×" : "");
 }
 
 /** Shortens large counts and money for dense UI values. Callers keep the exact value in their data. */

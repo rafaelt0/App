@@ -27,10 +27,18 @@ def clean_json(value):
         return clean_json(value.to_dict(orient="records"))
     if isinstance(value, (dt.datetime, dt.date, pd.Timestamp)):
         return value.isoformat()
+    # Durations are not JSON numbers: expose the exact seconds as a float.
+    if isinstance(value, (dt.timedelta, pd.Timedelta)):
+        return value.total_seconds()
     if isinstance(value, np.generic):
         return clean_json(value.item())
-    if isinstance(value, (float, Decimal)):
-        return float(value) if math.isfinite(value) else None
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Decimal):
+        # float() raises on signaling NaN, and is_infinite() covers both signs.
+        if not value.is_finite():
+            return None
+        return float(value)
     return value
 
 

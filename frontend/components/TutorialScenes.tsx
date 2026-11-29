@@ -94,6 +94,16 @@ const DEMO_STOCKS: DemoStock[] = [
 
 const demoColor = (index: number) => comparisonColors[index % comparisonColors.length];
 
+/** A beat jump is a full scene snapshot; each scene lists one reset per beat and the last one covers later beats. */
+function useBeatJump(beatJump: SceneProps["beatJump"], onLayoutTick: () => void, beats: (() => void)[], reset?: () => void) {
+  useEffect(() => {
+    if (!beatJump) return;
+    reset?.();
+    (beats[beatJump.beat] ?? beats[beats.length - 1])();
+    onLayoutTick();
+  }, [beatJump]);
+}
+
 /** Helper for building abortable choreographed timelines cleanly inside useEffect. */
 function createRunner(
   onCursorChange: (cursor: CursorState) => void,
@@ -199,35 +209,12 @@ export function SearchScene({
     onCursorChange(next);
   };
 
-  useEffect(() => {
-    if (!beatJump) return;
-    if (beatJump.beat === 0) {
-      setQuery("");
-      setDropdownOpen(true);
-      setSelection([]);
-      setFavorites([]);
-      setFlash("Busca aberta: digite um ticker ou empresa.");
-    } else if (beatJump.beat === 1) {
-      setQuery("PETR");
-      setDropdownOpen(true);
-      setSelection([]);
-      setFavorites([]);
-      setFlash("Resultados filtrados por \"PETR\".");
-    } else if (beatJump.beat === 2) {
-      setQuery("");
-      setDropdownOpen(true);
-      setSelection(["PETR4", "VALE3"]);
-      setFavorites([]);
-      setFlash("PETR4 e VALE3 adicionadas à seleção (2/20).");
-    } else {
-      setQuery("");
-      setDropdownOpen(true);
-      setSelection(["PETR4", "VALE3"]);
-      setFavorites(["PETR4"]);
-      setFlash("PETR4 marcada como favorita.");
-    }
-    onLayoutTick();
-  }, [beatJump]);
+  useBeatJump(beatJump, onLayoutTick, [
+    () => { setQuery(""); setDropdownOpen(true); setSelection([]); setFavorites([]); setFlash("Busca aberta: digite um ticker ou empresa."); },
+    () => { setQuery("PETR"); setDropdownOpen(true); setSelection([]); setFavorites([]); setFlash("Resultados filtrados por \"PETR\"."); },
+    () => { setQuery(""); setDropdownOpen(true); setSelection(["PETR4", "VALE3"]); setFavorites([]); setFlash("PETR4 e VALE3 adicionadas à seleção (2/20)."); },
+    () => { setQuery(""); setDropdownOpen(true); setSelection(["PETR4", "VALE3"]); setFavorites(["PETR4"]); setFlash("PETR4 marcada como favorita."); },
+  ]);
 
   useEffect(() => {
     if (mode !== "demo") {
@@ -464,25 +451,12 @@ export function AnalyzeScene({
     onCursorChange(next);
   };
 
-  useEffect(() => {
-    if (!beatJump) return;
-    setScanning(false);
-    if (beatJump.beat === 0) {
-      setAnalyzed(false);
-      setTab("visao");
-    } else if (beatJump.beat === 1) {
-      setAnalyzed(true);
-      setTab("visao");
-    } else if (beatJump.beat === 2) {
-      setAnalyzed(true);
-      setTab("comparacao");
-      setMetric("dy");
-    } else {
-      setAnalyzed(true);
-      setTab("alvo");
-    }
-    onLayoutTick();
-  }, [beatJump]);
+  useBeatJump(beatJump, onLayoutTick, [
+    () => { setAnalyzed(false); setTab("visao"); },
+    () => { setAnalyzed(true); setTab("visao"); },
+    () => { setAnalyzed(true); setTab("comparacao"); setMetric("dy"); },
+    () => { setAnalyzed(true); setTab("alvo"); },
+  ], () => setScanning(false));
 
   useEffect(() => {
     if (mode !== "demo") {
@@ -739,39 +713,12 @@ export function ScreenerScene({
     onCursorChange(next);
   };
 
-  useEffect(() => {
-    if (!beatJump) return;
-    if (beatJump.beat === 0) {
-      setPreset("dividendos");
-      setFilterDy(true);
-      setFilterRoe(false);
-      setFilterPl(false);
-      setSelectedRow(null);
-      setAdded(["PETR4", "VALE3"]);
-    } else if (beatJump.beat === 1) {
-      setPreset("dividendos");
-      setFilterDy(true);
-      setFilterRoe(true);
-      setFilterPl(false);
-      setSelectedRow(null);
-      setAdded(["PETR4", "VALE3"]);
-    } else if (beatJump.beat === 2) {
-      setPreset("dividendos");
-      setFilterDy(true);
-      setFilterRoe(true);
-      setFilterPl(false);
-      setSelectedRow("BBAS3");
-      setAdded(["PETR4", "VALE3"]);
-    } else {
-      setPreset("dividendos");
-      setFilterDy(true);
-      setFilterRoe(true);
-      setFilterPl(false);
-      setSelectedRow("BBAS3");
-      setAdded(["PETR4", "VALE3", "BBAS3"]);
-    }
-    onLayoutTick();
-  }, [beatJump]);
+  useBeatJump(beatJump, onLayoutTick, [
+    () => { setPreset("dividendos"); setFilterDy(true); setFilterRoe(false); setFilterPl(false); setSelectedRow(null); setAdded(["PETR4", "VALE3"]); },
+    () => { setPreset("dividendos"); setFilterDy(true); setFilterRoe(true); setFilterPl(false); setSelectedRow(null); setAdded(["PETR4", "VALE3"]); },
+    () => { setPreset("dividendos"); setFilterDy(true); setFilterRoe(true); setFilterPl(false); setSelectedRow("BBAS3"); setAdded(["PETR4", "VALE3"]); },
+    () => { setPreset("dividendos"); setFilterDy(true); setFilterRoe(true); setFilterPl(false); setSelectedRow("BBAS3"); setAdded(["PETR4", "VALE3", "BBAS3"]); },
+  ]);
 
   useEffect(() => {
     if (mode !== "demo") {
@@ -1010,29 +957,12 @@ export function PortfolioScene({
     onCursorChange(next);
   };
 
-  useEffect(() => {
-    if (!beatJump) return;
-    if (beatJump.beat === 0) {
-      setView("carteira");
-      setStrategy("markowitz");
-      setReady(false);
-    } else if (beatJump.beat === 1) {
-      setView("carteira");
-      setStrategy("markowitz");
-      setReady(true);
-    } else if (beatJump.beat === 2) {
-      setView("simulacao");
-      setStrategy("markowitz");
-      setReady(true);
-      setHorizon("2a");
-    } else {
-      setView("simulacao");
-      setStrategy("markowitz");
-      setReady(true);
-      setHorizon("5a");
-    }
-    onLayoutTick();
-  }, [beatJump]);
+  useBeatJump(beatJump, onLayoutTick, [
+    () => { setView("carteira"); setStrategy("markowitz"); setReady(false); },
+    () => { setView("carteira"); setStrategy("markowitz"); setReady(true); },
+    () => { setView("simulacao"); setStrategy("markowitz"); setReady(true); setHorizon("2a"); },
+    () => { setView("simulacao"); setStrategy("markowitz"); setReady(true); setHorizon("5a"); },
+  ]);
 
   useEffect(() => {
     if (mode !== "demo") {

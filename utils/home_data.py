@@ -1,5 +1,7 @@
 """Fundamentus sources and sector-relative fundamental calculations."""
 
+from __future__ import annotations
+
 import logging
 import re
 import time
@@ -77,8 +79,17 @@ def build_analyst_synthesis(
     ticker: str,
     setor: str,
     b3_data: pd.DataFrame,
+    *,
+    ranking: pd.DataFrame | None = None,
+    context: SectorContext | None = None,
 ) -> dict:
-    """Summarize a ticker's sector-relative fundamentals by category."""
+    """Summarize a ticker's sector-relative fundamentals by category.
+
+    Pass the already computed ``ranking`` (and the shared ``context``) when the
+    caller ranks the whole batch: the ranking is a pure function of
+    ``(peers, ticker, sector)`` and recomputing it here would repeat the whole
+    peer-table cleanup for every ticker.
+    """
     empty_result = {
         "pontos_positivos": [],
         "pontos_negativos": [],
@@ -100,7 +111,8 @@ def build_analyst_synthesis(
     ):
         return empty_result
 
-    ranking = compute_sector_ranking(peers_raw, ticker, setor.strip(), b3_data)
+    if ranking is None:
+        ranking = compute_sector_ranking(peers_raw, ticker, setor.strip(), b3_data, context=context)
     if ranking.empty:
         return empty_result
 
@@ -267,43 +279,83 @@ def _issuer_of(ticker) -> str:
     return root[:4]
 
 
-def _one_class_per_issuer(frame: pd.DataFrame) -> pd.DataFrame:
-    """Keep the most liquid share class of each issuer; ties keep the earlier row."""
-    if frame.empty:
-        return frame
+def _issuer_roots(index) -> np.ndarray:
+    return np.array([_issuer_of(ticker) for ticker in index], dtype=object)
+
+
+def _share_class_arrays(frame: pd.DataFrame, multiple: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One share class per issuer among the rows reporting ``multiple``.
+
+    Returns ``(issuers, labels, values)`` already sorted by liquidity, so a
+    caller only has to mask the issuer it is ranking. Keeping the earlier row on
+    ties reproduces ``_one_class_per_issuer`` without re-sorting per ticker.
+    """
+    positions = np.flatnonzero(frame[multiple].notna().to_numpy())
+    if positions.size == 0:
+        empty = np.array([], dtype=object)
+        return empty, empty, np.array([], dtype=float)
     if LIQUIDITY_COL in frame.columns:
-        liquidity = frame[LIQUIDITY_COL].to_numpy(dtype=float)
+        liquidity = frame[LIQUIDITY_COL].to_numpy(dtype=float)[positions]
         # Missing liquidity sorts after every observed class.
         keys = np.where(np.isnan(liquidity), np.inf, -liquidity)
     else:
-        keys = np.zeros(len(frame))
-    ordered = frame.iloc[np.lexsort((np.arange(len(frame)), keys))]
-    duplicated = (
-        pd.Series([_issuer_of(t) for t in ordered.index]).duplicated(keep="first").to_numpy()
-    )
-    return ordered.iloc[~duplicated]
+        keys = np.zeros(positions.size)
+    ordered = positions[np.lexsort((np.arange(positions.size), keys))]
+    issuers = _issuer_roots(frame.index)
+    duplicated = pd.Series(issuers[ordered]).duplicated(keep="first").to_numpy()
+    chosen = ordered[~duplicated]
+    return issuers[chosen], frame.index.to_numpy()[chosen], frame[multiple].to_numpy(dtype=float)[chosen]
 
 
-def compute_sector_ranking(peers_raw: pd.DataFrame, ticker: str, setor: str, b3_data: pd.DataFrame) -> pd.DataFrame:
-    """Rank one ticker's multiples against its Fundamentus sector peers.
+def _sector_membership(b3_data) -> dict:
+    """Sector -> tickers of the listed-stocks frame, so a ranking does not refilter it."""
+    if not isinstance(b3_data, pd.DataFrame) or not {"Ticker", "Setor"}.issubset(b3_data.columns):
+        return {}
+    grouped = b3_data.groupby("Setor", sort=False)["Ticker"].agg(list)
+    return {sector: tickers for sector, tickers in grouped.items()}
 
-    `peers_raw` is the (uncleaned) output of `get_sector_peers` — raw string
-    columns for the whole B3. `b3_data` is the acoes-listadas-b3.csv frame
-    (columns Ticker/Setor), used to restrict peers to the same sector.
 
-    Returns one row per available multiple in MULTIPLES_CFG: Múltiplo, Valor,
-    Mediana Setor, Média Setor, Peers (n), Percentil, Veredicto.
+class SectorContext:
+    """Reusable per-``(peers, b3_data)`` state for a batch of sector rankings.
 
-    - Percentil is the share of sector peers this ticker outperforms on that
-      multiple, with ties counted as half (midrank). The ticker's own issuer is
-      excluded from the peers, so the best peer-relative value is 100.
-    - Peers (n) counts the ticker plus its comparable peers (one share class per
-      issuer, the most liquid one).
-    - Mediana Setor and Média Setor (10% trimmed mean) describe the same sector
-      observations, including the ticker.
-
-    Empty DataFrame if the ticker has no usable data.
+    ``compute_sector_ranking`` runs once per ticker. Everything that only
+    depends on the peer table — numeric cleaning, the negative-equity and
+    outlier masks, issuer roots, the most liquid share class per issuer for
+    each multiple, and the sector membership map — is computed here once and
+    shared, which is what makes a 20-ticker analysis cheap.
     """
+
+    __slots__ = ("peers", "columns", "one_class", "sectors", "_sector_masks")
+
+    def __init__(self, peers, columns, one_class, sectors):
+        self.peers = peers
+        self.columns = columns
+        self.one_class = one_class
+        self.sectors = sectors
+        self._sector_masks: dict[tuple[str, str], np.ndarray] = {}
+
+    @property
+    def empty(self) -> bool:
+        return self.peers is None or self.peers.empty
+
+    def sector_mask(self, multiple: str, setor: str) -> np.ndarray:
+        """Boolean mask of the share-class rows that belong to ``setor``."""
+        key = (multiple, setor)
+        mask = self._sector_masks.get(key)
+        if mask is None:
+            members = self.sectors.get(setor) if setor in self.sectors else None
+            mask = pd.Index(self.one_class[multiple][1]).isin(members if members is not None else [])
+            self._sector_masks[key] = mask
+        return mask
+
+
+EMPTY_SECTOR_CONTEXT = SectorContext(None, (), {}, {})
+
+
+def sector_context(peers_raw, b3_data) -> SectorContext:
+    """Clean the whole-market peer table once for every ticker in an analysis."""
+    if not isinstance(peers_raw, pd.DataFrame) or peers_raw.empty:
+        return EMPTY_SECTOR_CONTEXT
     cols_available = [c for c in COLS_NEEDED if c in peers_raw.columns]
     aux_available = [c for c in AUX_COLS if c in peers_raw.columns]
     peers_df = peers_raw[cols_available + aux_available].copy()
@@ -338,44 +390,72 @@ def compute_sector_ranking(peers_raw: pd.DataFrame, ticker: str, setor: str, b3_
 
     has_value = peers_df[cols_available].notna().any(axis=1).to_numpy()
     peers_df = peers_df[has_value]
+    one_class = {mult: _share_class_arrays(peers_df, mult) for mult in cols_available}
+    return SectorContext(peers_df, tuple(cols_available), one_class, _sector_membership(b3_data))
+
+
+def compute_sector_ranking(
+    peers_raw: pd.DataFrame,
+    ticker: str,
+    setor: str,
+    b3_data: pd.DataFrame,
+    *,
+    context: SectorContext | None = None,
+) -> pd.DataFrame:
+    """Rank one ticker's multiples against its Fundamentus sector peers.
+
+    `peers_raw` is the (uncleaned) output of `get_sector_peers` — raw string
+    columns for the whole B3. `b3_data` is the acoes-listadas-b3.csv frame
+    (columns Ticker/Setor), used to restrict peers to the same sector. Pass the
+    shared `context` to rank many tickers of the same batch without re-cleaning
+    the peer table for each one.
+
+    Returns one row per available multiple in MULTIPLES_CFG: Múltiplo, Valor,
+    Mediana Setor, Média Setor, Peers (n), Percentil, Veredicto.
+
+    - Percentil is the share of sector peers this ticker outperforms on that
+      multiple, with ties counted as half (midrank). The ticker's own issuer is
+      excluded from the peers, so the best peer-relative value is 100.
+    - Peers (n) counts the ticker plus its comparable peers (one share class per
+      issuer, the most liquid one).
+    - Mediana Setor and Média Setor (10% trimmed mean) describe the same sector
+      observations, including the ticker.
+
+    Empty DataFrame if the ticker has no usable data.
+    """
+    context = context if context is not None else sector_context(peers_raw, b3_data)
+    if context.empty:
+        return pd.DataFrame()
+    peers_df = context.peers
     if ticker not in peers_df.index:
         return pd.DataFrame()
 
-    tickers_do_setor = b3_data[b3_data["Setor"] == setor]["Ticker"].tolist()
-    if ticker not in tickers_do_setor:
-        tickers_do_setor.append(ticker)
-
     ticker_issuer = _issuer_of(ticker)
-    other_issuer = np.array(
-        [_issuer_of(t) != ticker_issuer for t in peers_df.index], dtype=bool
-    )
-    other_peers = peers_df[other_issuer]
-
     rows = []
     for mult, name, lower_better, categoria in MULTIPLES_CFG:
-        if mult not in peers_df.columns or pd.isna(peers_df.loc[ticker, mult]):
+        if mult not in context.columns or pd.isna(peers_df.loc[ticker, mult]):
             continue
         val = float(peers_df.loc[ticker, mult])
-        # One share class per issuer, chosen among the classes reporting this multiple.
-        with_multiple = other_peers[other_peers[mult].notna().to_numpy()]
-        peer_values = _one_class_per_issuer(with_multiple)[mult]
+        # One share class per issuer, chosen among the classes reporting this multiple;
+        # the ticker's own issuer never competes with itself.
+        issuers, _labels, values = context.one_class[mult]
+        peer_mask = issuers != ticker_issuer
+        sector_mask = peer_mask & context.sector_mask(mult, setor)
+        # A sector with no comparable peer falls back to the whole market.
+        peer_values = values[sector_mask if sector_mask.any() else peer_mask]
 
-        sector_values = peer_values[peer_values.index.isin(tickers_do_setor)]
-        if sector_values.empty:
-            sector_values = peer_values
-
-        n_peers = len(sector_values)
+        n_peers = peer_values.size
         if n_peers == 0:
             # Sem peers comparáveis não há percentil; a linha não é emitida.
             continue
         if lower_better:
-            beaten = (sector_values > val).sum()
+            beaten = (peer_values > val).sum()
         else:
-            beaten = (sector_values < val).sum()
-        ties = (sector_values == val).sum()
+            beaten = (peer_values < val).sum()
+        ties = (peer_values == val).sum()
         pct = (beaten + 0.5 * ties) / n_peers * 100
 
-        observed = np.append(sector_values.to_numpy(dtype=float), val)
+        observed = np.append(peer_values, val)
 
         if pct >= 70:
             veredicto = "Favorável"

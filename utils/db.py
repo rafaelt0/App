@@ -49,6 +49,13 @@ def _migrate_legacy_watchlist(conn):
 def _conn():
     conn = sqlite3.connect(_DB, check_same_thread=False, timeout=10)
     try:
+        if _DB != ":memory:":
+            try:
+                # Readers no longer block the writer, which matters because every
+                # cache read opens its own connection.
+                conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.Error:
+                pass
         conn.execute("""
             CREATE TABLE IF NOT EXISTS cache (
                 key TEXT PRIMARY KEY,
@@ -138,15 +145,6 @@ def cache_set(key: str, data):
             )
     except Exception:
         logger.warning("cache_set failed for key=%s", key, exc_info=True)
-
-
-def cache_clear_expired(max_age: int = 86400):
-    """Delete entries older than max_age seconds (default 24h)."""
-    try:
-        with _conn() as c:
-            c.execute("DELETE FROM cache WHERE ts < ?", (time.time() - max_age,))
-    except Exception:
-        logger.warning("cache_clear_expired failed", exc_info=True)
 
 
 # ── Watchlist ──────────────────────────────────────────────────────────────────

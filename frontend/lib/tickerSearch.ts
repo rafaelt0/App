@@ -35,27 +35,39 @@ export function assetBadge(stock: { asset_class?: AssetClass; currency?: string 
 export const normalizeSearch = (value: string) => value.normalize("NFD").replace(combiningMarks, "").toLocaleLowerCase("pt-BR");
 
 type Sortable = { ticker: string; company: string; sector: string; liquidity: number | null; asset_class?: AssetClass; currency?: string };
-export type StockSort = "liquidity" | "ticker" | "company" | "sector";
-export const stockSorts: { id: StockSort; label: string }[] = [
-  { id: "liquidity", label: "Liquidez" },
-  { id: "ticker", label: "Ticker (A–Z)" },
-  { id: "company", label: "Empresa (A–Z)" },
-  { id: "sector", label: "Setor" },
-];
+type StockSort = "liquidity" | "ticker" | "company" | "sector";
 
-const byTicker = (a: Sortable, b: Sortable) => a.ticker.localeCompare(b.ticker, "pt-BR");
+/** One collator per comparison mode; rebuilding it inside `localeCompare` dominated list sorting. */
+const ptBr = new Intl.Collator("pt-BR");
+const ptBrBase = new Intl.Collator("pt-BR", { sensitivity: "base" });
+
+const byTicker = (a: Sortable, b: Sortable) => ptBr.compare(a.ticker, b.ticker);
 const byLiquidity = (a: Sortable, b: Sortable) => (a.liquidity === null ? 1 : 0) - (b.liquidity === null ? 1 : 0) || (b.liquidity ?? 0) - (a.liquidity ?? 0) || byTicker(a, b);
 const emptyLast = (a: string, b: string) => (a ? 0 : 1) - (b ? 0 : 1);
 const stockComparators: Record<StockSort, (a: Sortable, b: Sortable) => number> = {
   liquidity: byLiquidity,
   ticker: byTicker,
-  company: (a, b) => emptyLast(a.company, b.company) || a.company.localeCompare(b.company, "pt-BR", { sensitivity: "base" }) || byTicker(a, b),
-  sector: (a, b) => emptyLast(a.sector, b.sector) || a.sector.localeCompare(b.sector, "pt-BR") || byLiquidity(a, b),
+  company: (a, b) => emptyLast(a.company, b.company) || ptBrBase.compare(a.company, b.company) || byTicker(a, b),
+  sector: (a, b) => emptyLast(a.sector, b.sector) || ptBr.compare(a.sector, b.sector) || byLiquidity(a, b),
 };
 
 /** Returns a new array ordered by the chosen mode; ties always fall back to ticker order. */
 export function sortStocks<T extends Sortable>(stocks: T[], sort: StockSort): T[] {
   return [...stocks].sort(stockComparators[sort]);
+}
+
+/** Normalized form of a stock, kept per object so every keystroke reuses the previous pass. */
+type SearchEntry = { ticker: string; company: string; words: string[]; sector: string; badge: string };
+const searchEntries = new WeakMap<Searchable, SearchEntry>();
+
+function searchEntry(stock: Searchable): SearchEntry {
+  let entry = searchEntries.get(stock);
+  if (!entry) {
+    const company = normalizeSearch(stock.company ?? "");
+    entry = { ticker: normalizeSearch(stock.ticker), company, words: company.split(wordSeparator), sector: normalizeSearch(stock.sector ?? ""), badge: normalizeSearch(stock.asset_class ? ASSET_CLASS_BADGES[stock.asset_class] ?? "" : "") };
+    searchEntries.set(stock, entry);
+  }
+  return entry;
 }
 
 /**
@@ -69,12 +81,10 @@ export function rankStocks<T extends Searchable>(stocks: T[], query: string, lim
     : needle === "fiis" ? "fii" : needle === "etfs" ? "etf" : needle === "reits" ? "reit" : undefined;
   const ranked: { stock: T; rank: number }[] = [];
   for (const stock of stocks) {
-    const ticker = normalizeSearch(stock.ticker);
-    const company = normalizeSearch(stock.company ?? "");
-    const badge = normalizeSearch(stock.asset_class ? ASSET_CLASS_BADGES[stock.asset_class] ?? "" : "");
-    const rank = ticker === needle ? 0 : ticker.startsWith(needle) ? 1 : company.startsWith(needle) ? 2
-      : company.split(wordSeparator).some(word => word.startsWith(needle)) ? 3 : company.includes(needle) ? 4
-      : (category !== undefined && stock.asset_class === category) || normalizeSearch(stock.sector ?? "").includes(needle) || badge.includes(needle) ? 5 : -1;
+    const entry = searchEntry(stock);
+    const rank = entry.ticker === needle ? 0 : entry.ticker.startsWith(needle) ? 1 : entry.company.startsWith(needle) ? 2
+      : entry.words.some(word => word.startsWith(needle)) ? 3 : entry.company.includes(needle) ? 4
+      : (category !== undefined && stock.asset_class === category) || entry.sector.includes(needle) || entry.badge.includes(needle) ? 5 : -1;
     if (rank >= 0) ranked.push({ stock, rank });
   }
   ranked.sort((a, b) => a.rank - b.rank);

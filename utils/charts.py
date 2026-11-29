@@ -14,10 +14,7 @@ CHART_MUTED: Final = "#9aa2b4"
 CHART_GRID: Final = "#646e88"
 CHART_BORDER: Final = "#2b313d"
 CHART_SURFACE: Final = "#161a22"
-CHART_SECONDARY_FILL: Final = "rgba(76, 201, 240, 0.14)"
-CHART_SECONDARY_FILL_STRONG: Final = "rgba(76, 201, 240, 0.24)"
 CHART_DANGER_FILL: Final = "rgba(242, 117, 122, 0.16)"
-CHART_INFO_FILL: Final = "rgba(232, 121, 198, 0.12)"
 CHART_PRIMARY_LIGHT: Final = "#a8afff"
 CHART_PRIMARY_FILL: Final = "rgba(139, 147, 255, 0.10)"
 CHART_PRIMARY_FILL_STRONG: Final = "rgba(139, 147, 255, 0.22)"
@@ -31,32 +28,34 @@ CHART_COLORWAY: Final = (
     CHART_INFO,
 )
 
+# Every surface colour the dark template supplied is set explicitly below, and
+# the React chart strips `layout.template` (components/Chart.tsx). Passing an
+# empty Template() stops Plotly from serializing its ~22 KB default template.
+_EMPTY_TEMPLATE = go.layout.Template()
+
+
+def _axis_style() -> dict:
+    return dict(
+        gridcolor=CHART_GRID,
+        linecolor=CHART_BORDER,
+        zerolinecolor=CHART_GRID,
+        tickfont=dict(
+            color=CHART_MUTED,
+        ),
+    )
+
 
 def apply_plotly_theme(fig: go.Figure) -> go.Figure:
     fig.update_layout(
-        template="plotly_dark",
+        template=_EMPTY_TEMPLATE,
         paper_bgcolor=CHART_SURFACE,
         plot_bgcolor=CHART_SURFACE,
         colorway=CHART_COLORWAY,
         font=dict(
             color=CHART_TEXT,
         ),
-        xaxis=dict(
-            gridcolor=CHART_GRID,
-            linecolor=CHART_BORDER,
-            zerolinecolor=CHART_GRID,
-            tickfont=dict(
-                color=CHART_MUTED,
-            ),
-        ),
-        yaxis=dict(
-            gridcolor=CHART_GRID,
-            linecolor=CHART_BORDER,
-            zerolinecolor=CHART_GRID,
-            tickfont=dict(
-                color=CHART_MUTED,
-            ),
-        ),
+        xaxis=_axis_style(),
+        yaxis=_axis_style(),
         legend=dict(
             orientation="h",
             yanchor="bottom",
