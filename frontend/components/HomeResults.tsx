@@ -2,14 +2,13 @@
 import { useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { Diagnostics, ExportButton, formatValue, Metrics, Notice, Pane, ScrollX, Table, ValueText } from "./ui";
-import { TargetRange } from "./RangeBar";
 import { tickerColor } from "./Shell";
 import type { Column, Metric } from "./ui";
-import { consensusColumns, fundColumns, globalColumns, marketColumns, treasuryColumns } from "../lib/home";
+import { fundColumns, globalColumns, marketColumns, treasuryColumns } from "../lib/home";
 import type { Company, HomeResult, InstitutionalTarget } from "../lib/home";
 
-type Props = { ready: HomeResult; selection: string[]; busy: boolean; onRefreshConsensus: () => void };
-type TabContext = { ready: HomeResult; companies: Company[]; single: boolean; busy: boolean; comparison: string; setComparison: (key: string) => void; setSelectedTab: (id: string) => void; onRefreshConsensus: () => void; color: (ticker: string) => string | undefined };
+type Props = { ready: HomeResult; selection: string[] };
+type TabContext = { ready: HomeResult; companies: Company[]; single: boolean; comparison: string; setComparison: (key: string) => void; setSelectedTab: (id: string) => void; color: (ticker: string) => string | undefined };
 type ResultTab = { id: string; label: string; available: (ready: HomeResult, single: boolean) => boolean; render: (context: TabContext) => ReactNode };
 
 const always = () => true;
@@ -310,28 +309,14 @@ const resultTabs: ResultTab[] = [
       <ComparisonBars companies={companies} indicator={choice} color={color} />
     </>;
   } },
-  { id: "preco-alvo", label: "Preço-alvo", available: ready => ready.consensus.rows.length > 0, render: ({ ready, single, busy, onRefreshConsensus, color }) => {
+  { id: "preco-alvo", label: "Preço-alvo", available: ready => ready.consensus.rows.length > 0 || (ready.consensus.institutions?.length ?? 0) > 0, render: ({ ready, single, color }) => {
     const institutions = ready.consensus.institutions ?? [];
     return <>
-      <div className="tab-tools"><button type="button" disabled={busy} onClick={onRefreshConsensus}>Atualizar consensos</button><span className="muted">Yahoo Finance · potencial sobre o alvo médio</span></div>
-      {ready.consensus.has_targets && <ul className="ladder" aria-label="Faixas de preço-alvo por ativo">{ready.consensus.rows.map(row => {
-        const upside = typeof row.upside === "number" && Number.isFinite(row.upside) ? row.upside : null;
-        const tone = upside === null ? "neutral" : upside >= 0 ? "positive" : "negative";
-        return <li key={String(row.ticker)}>
-          <b>{String(row.ticker)}</b>
-          <TargetRange row={row} />
-          <span className={`chg is-${tone}`}>{upside === null ? "—" : <><span aria-hidden="true">{upside >= 0 ? "▲" : "▼"}</span>{upside > 0 ? "+" : ""}{formatValue(upside, "percent", 1)}</>}</span>
-          <span className="muted">{typeof row.analyst_count === "number" ? `${row.analyst_count} ${row.analyst_count === 1 ? "opinião" : "opiniões"}` : "Opiniões —"}{typeof row.recommendation === "string" && row.recommendation ? ` · ${row.recommendation}` : ""}</span>
-        </li>;
-      })}</ul>}
-      {ready.consensus.has_targets && <p className="legend"><i className="lg-band" aria-hidden="true" />Faixa alvo mínimo a máximo <i className="lg-mean" aria-hidden="true" />Alvo médio <i className="lg-price" aria-hidden="true" />Cotação de referência</p>}
-      <Table caption="Consenso de preço-alvo" columns={consensusColumns} rows={ready.consensus.rows} />
-      {ready.consensus.failed_tickers.length ? <Notice tone="warning">Consenso indisponível para: {ready.consensus.failed_tickers.join(", ")}.</Notice> : !ready.consensus.has_targets && <Notice>O Yahoo Finance não informa preços-alvo para as ações selecionadas.</Notice>}
       <h4 className="tab-sub">Preços-alvo por instituição</h4>
       {institutions.length > 0
         ? <InstitutionalTargetsTable items={institutions} single={single} color={color} />
         : <Notice>Nenhuma instituição com preço-alvo recente encontrado nas fontes públicas para os ativos selecionados.</Notice>}
-      <p className="tab-foot">Consenso agregado pelo Yahoo Finance. Alvos individuais: Yahoo Finance (upgrades/downgrades) para ações globais e REITs; relatórios de instituições repercutidos em veículos financeiros brasileiros para ações da B3. Valores em outra moeda (ex.: ADR em US$) não calculam potencial sobre a cotação em R$. Não constitui recomendação de investimento.</p>
+      <p className="tab-foot">Alvos individuais: Yahoo Finance (upgrades/downgrades) para ações globais e REITs; relatórios de instituições repercutidos em veículos financeiros brasileiros para ações da B3. Valores em outra moeda (ex.: ADR em US$) não calculam potencial sobre a cotação em R$. Não constitui recomendação de investimento.</p>
     </>;
   } },
   { id: "sintese", label: "Síntese", available: ready => ready.companies.some(company => company.asset_class === "acao_br"), render: ({ companies }) => {
@@ -365,7 +350,7 @@ const resultTabs: ResultTab[] = [
 
 const tabKeys = ["ArrowLeft", "ArrowRight", "Home", "End"];
 
-export default function HomeResults({ ready, selection, busy, onRefreshConsensus }: Props) {
+export default function HomeResults({ ready, selection }: Props) {
   const [comparison, setComparison] = useState("pl");
   const [selectedTab, setSelectedTab] = useState(selection.length > 1 ? "comparacao" : "visao-geral");
   const single = selection.length === 1;
@@ -386,7 +371,7 @@ export default function HomeResults({ ready, selection, busy, onRefreshConsensus
       return <button type="button" role="tab" key={tab.id} id={`home-tab-${tab.id}`} aria-controls={`home-panel-${tab.id}`} aria-selected={selected} tabIndex={selected ? 0 : -1} onClick={() => setSelectedTab(tab.id)} onKeyDown={event => moveFocus(event, index)}>{tab.label}</button>;
     })}</div>
     {tabs.map(tab => <div className="tab-panel" role="tabpanel" key={tab.id} id={`home-panel-${tab.id}`} aria-labelledby={`home-tab-${tab.id}`} tabIndex={0} hidden={tab.id !== activeTab.id}>
-      {tab.id === activeTab.id && tab.render({ ready, companies, single, busy, comparison, setComparison, setSelectedTab, onRefreshConsensus, color })}
+      {tab.id === activeTab.id && tab.render({ ready, companies, single, comparison, setComparison, setSelectedTab, color })}
     </div>)}
   </Pane>;
 }
