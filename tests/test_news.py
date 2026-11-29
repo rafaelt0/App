@@ -9,13 +9,17 @@ from utils.news import (
     aggregate_ticker_sentiment,
     analise_sentimento_pln,
     build_news_query,
+    google_news_article_id,
     has_scoring_evidence,
+    html_to_text,
     is_relevant_company_news,
     is_trusted_news_source,
     merge_shared_articles,
     parse_rss_items,
     rank_news_importance,
     recent_rss_sample,
+    resolve_google_news_url,
+    rss_snippet,
     sentiment_intensity,
     ticker_tone_rows,
 )
@@ -427,3 +431,187 @@ def test_company_relevance_keeps_stock_and_business_news_and_rejects_unrelated_m
     assert not is_relevant_company_news("VALE3", "Dólar supera R$ 5,77 e bate maior valor desde abril de 2025; Ibovespa cai mais de 1,8%")
     assert not is_relevant_company_news("SUZB3", "Suzano Vôlei admite atrasos salariais após protesto do elenco na Superliga")
     assert not is_relevant_company_news("ABEV3", "Cerveja Original vai investir na revitalização de 15 bares em 2027")
+
+
+def test_html_to_text_and_rss_snippet_strip_google_duplicates_but_keep_ledes():
+    assert html_to_text("<p>Profit &amp; loss</p>") == "Profit & loss"
+    assert html_to_text("<div>  two   spaces  </div>") == "two spaces"
+
+    google_description = (
+        '<a href="https://news.google.com/rss/articles/x">WEG sobe 5% após balanço</a>'
+        '&nbsp;&nbsp;<font color="#6f6f6f">InfoMoney</font>'
+    )
+    assert rss_snippet("WEG sobe 5% após balanço", google_description, "InfoMoney") == ""
+
+    lede = "<p>A XP elevou o preço-alvo da WEG para R$ 60 após o resultado.</p>"
+    assert (
+        rss_snippet("WEG sobe 5% após balanço", lede, "InfoMoney")
+        == "A XP elevou o preço-alvo da WEG para R$ 60 após o resultado."
+    )
+
+
+def test_google_news_article_id_accepts_only_opaque_google_article_links():
+    article_id = "CBMiY2h0dHBzOi8vaW5mb21vbmV5LmNvbS5ici9hLzE"
+    assert google_news_article_id(f"https://news.google.com/rss/articles/{article_id}?oc=5") == article_id
+    assert google_news_article_id(f"https://news.google.com/articles/{article_id}") == article_id
+    assert google_news_article_id("https://news.google.com/rss/articles/short") is None
+    assert google_news_article_id("https://www.infomoney.com.br/story") is None
+    assert google_news_article_id(f"https://evil.example/rss/articles/{article_id}") is None
+
+
+def test_resolve_google_news_url_two_hop_success_and_fail_closed(monkeypatch):
+    from utils import news
+
+    link = (
+        "https://news.google.com/rss/articles/"
+        "CBMiY2h0dHBzOi8vaW5mb21vbmV5LmNvbS5ici9hLzE?oc=5"
+    )
+    page = '<c-wiz><div data-n-a-ts="1700000000" data-n-a-sg="abcDEF123"></div></c-wiz>'
+    batch = (
+        ')]}\'\n\n[["wrb.fr","Fbv4je",'
+        '"[\\"garturlres\\",\\"https://www.infomoney.com.br/story\\"]",'
+        'null,null,null,"generic"]]'
+    )
+    calls = []
+
+    def fake_request(url, *, data=None, headers=None, deadline=None):
+        calls.append((url, data, headers))
+        return batch if "batchexecute" in url else page
+
+    news.resolve_google_news_url.clear()
+    monkeypatch.setattr(news, "_google_news_request", fake_request)
+    assert news.resolve_google_news_url(link) == "https://www.infomoney.com.br/story"
+    assert len(calls) == 2
+    assert "f.req=" in calls[1][1].decode()
+    assert calls[1][2]["Content-Type"] == "application/x-www-form-urlencoded;charset=utf-8"
+
+    news.resolve_google_news_url.clear()
+    monkeypatch.setattr(news, "_google_news_request", lambda *args, **kwargs: "")
+    assert news.resolve_google_news_url(link) == ""
+
+    news.resolve_google_news_url.clear()
+    monkeypatch.setattr(
+        news,
+        "_google_news_request",
+        lambda *args, **kwargs: batch.replace(
+            "https://www.infomoney.com.br/story",
+            "https://news.google.com/rss/articles/abcdefghijkl",
+        ),
+    )
+    assert news.resolve_google_news_url(link) == ""
+
+    news.resolve_google_news_url.clear()
+
+    def failing_request(*args, **kwargs):
+        raise TimeoutError("blocked")
+
+    monkeypatch.setattr(news, "_google_news_request", failing_request)
+    assert news.resolve_google_news_url(link) == ""
+
+
+def test_article_extraction_supports_deadline_min_chars_and_gzip(monkeypatch):
+    import gzip as gzip_module
+    from utils import news
+
+    monkeypatch.setattr(
+        news, "_public_address", lambda url: (type("URL", (), {"scheme": "https"})(), "8.8.8.8", 443)
+    )
+
+    class Conn:
+        sock = type("Sock", (), {"settimeout": lambda self, timeout: None})()
+        def close(self):
+            pass
+
+    paragraph = "Useful publisher paragraph with sufficient content to analyze. " * 5
+    body = gzip_module.compress(f"<article><p>{paragraph}</p></article>".encode())
+
+    class Response:
+        status = 200
+        def __init__(self, payload):
+            self.body = payload
+        def getheader(self, name, default=None):
+            if name == "Content-Type":
+                return "text/html"
+            if name == "Content-Encoding":
+                return "gzip"
+            return default
+        def read1(self, limit):
+            chunk, self.body = self.body[:limit], self.body[limit:]
+            return chunk
+
+    monkeypatch.setattr(news, "_open_article", lambda *args: (Conn(), Response(body)))
+    assert news.extract_article_text("https://example.com", deadline=3.0, min_chars=10) == paragraph.strip()
+
+
+def test_resolve_google_news_url_handles_gzip_urlopen_responses(monkeypatch):
+    import gzip as gzip_module
+    from utils import news
+
+    link = (
+        "https://news.google.com/rss/articles/"
+        "CBMiY2h0dHBzOi8vaW5mb21vbmV5LmNvbS5ici9hLzE?oc=5"
+    )
+    page = b'<div data-n-a-ts="1700000000" data-n-a-sg="abcDEF123"></div>'
+    batch = (
+        ')]}\'\n\n[["wrb.fr","Fbv4je",'
+        '"[\\"garturlres\\",\\"https://www.infomoney.com.br/story\\"]",'
+        'null,null,null,"generic"]]'
+    ).encode()
+
+    class FakeResponse:
+        def __init__(self, payload, encoding=""):
+            self.payload = payload
+            self.headers = {"Content-Encoding": encoding}
+        def read(self, size=-1):
+            return self.payload
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, timeout=None):
+        return FakeResponse(gzip_module.compress(batch), "gzip") if "batchexecute" in request.full_url else FakeResponse(page)
+
+    news.resolve_google_news_url.clear()
+    monkeypatch.setattr(news.urllib.request, "urlopen", fake_urlopen)
+    try:
+        assert news.resolve_google_news_url(link) == "https://www.infomoney.com.br/story"
+    finally:
+        news.resolve_google_news_url.clear()
+
+
+def test_gunzip_bounded_rejects_oversized_and_truncated_streams():
+    import gzip as gzip_module
+    from utils import news
+
+    bomb = gzip_module.compress(b"A" * (1024 * 64))
+    assert news._gunzip_bounded(bomb, 1024) is None
+
+    valid = gzip_module.compress(b"hello world")
+    assert news._gunzip_bounded(valid[:-4], 1024) is None
+    assert news._gunzip_bounded(valid, 1024) == b"hello world"
+
+
+def test_resolve_google_news_url_rejects_private_ip_targets(monkeypatch):
+    from utils import news
+
+    link = (
+        "https://news.google.com/rss/articles/"
+        "CBMiY2h0dHBzOi8vaW5mb21vbmV5LmNvbS5ici9hLzE?oc=5"
+    )
+    page = '<div data-n-a-ts="1700000000" data-n-a-sg="abcDEF123"></div>'
+    batch = (
+        ')]}\'\n\n[["wrb.fr","Fbv4je",'
+        '"[\\"garturlres\\",\\"http://127.0.0.1/admin\\"]",'
+        'null,null,null,"generic"]]'
+    )
+    news.resolve_google_news_url.clear()
+    monkeypatch.setattr(
+        news,
+        "_google_news_request",
+        lambda url, **kw: batch if "batchexecute" in url else page,
+    )
+    try:
+        assert news.resolve_google_news_url(link) == ""
+    finally:
+        news.resolve_google_news_url.clear()
