@@ -1,68 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import Chart, { type PlotFigure } from "./Chart";
-import { Loading, Metrics, Notice, Table, type Column, type Metric } from "./ui";
+import { useEffect, useRef, useState } from "react";
+import Chart from "./Chart";
+import { Idle, Loading, Metrics, Notice, Table, type Column } from "./ui";
 import { api } from "../lib/api";
-
-type UnitMetric = { value: number | null; unit: "fraction" | "pp" | "ratio" };
-
-type AssetTaxRow = {
-  ticker: string;
-  asset_class: string;
-  asset_class_label: string;
-  tax_category: string;
-  currency: string;
-  tax_rule: string;
-  tax_rule_label: string;
-  applied_rate: number;
-  weight: number;
-  gross_return: number;
-  taxable_gain: number;
-  tax_amount: number;
-  fx_drag_amount: number;
-  total_drag: number;
-};
-
-type HurdleResponse = {
-  metrics: Record<string, UnitMetric>;
-  asset_breakdown: AssetTaxRow[];
-  assumptions: string[];
-  warnings: string[];
-  chart: PlotFigure;
-  regime: {
-    base_currency: string;
-    hurdle: string;
-    hurdle_label: string;
-    hurdle_kind: string;
-    tax_profile: string;
-    tax_profile_label: string;
-    real_return: boolean;
-    net_of_tax: boolean;
-    holding_days: number;
-    observations: number;
-    inflation_source: string | null;
-  };
-  hurdle: { key: string; label: string; source: string; total_return_gross: number | null; total_return_net: number | null };
-  sample: { start: string; end: string; observations: number };
-  tax: { gross_return: number; tax_amount: number; fx_drag: number; total_drag: number; net_return: number };
-};
-
-type HurdleKey = "CDI" | "IPCA_PLUS_6" | "SOFR" | "US_CPI";
-type TaxProfileKey = "BR_PF" | "US_TAXABLE" | "NONE";
-
-const hurdleOptions: { value: HurdleKey; label: string }[] = [
-  { value: "CDI", label: "CDI" },
-  { value: "IPCA_PLUS_6", label: "IPCA + 6%" },
-  { value: "SOFR", label: "SOFR" },
-  { value: "US_CPI", label: "CPI EUA" },
-];
-
-const taxProfileOptions: { value: TaxProfileKey; label: string }[] = [
-  { value: "BR_PF", label: "Brasil PF" },
-  { value: "US_TAXABLE", label: "EUA Tributável" },
-  { value: "NONE", label: "Isento" },
-];
+import {
+  buildHurdleMetrics,
+  DEFAULT_HURDLE_PARAMS,
+  describeAppliedRegime,
+  describeHurdleParams,
+  HURDLE_OPTIONS,
+  hurdleOptionLabel,
+  hurdleParamsKey,
+  TAX_PROFILE_OPTIONS,
+  type HurdleKey,
+  type HurdleParams,
+  type HurdleResponse,
+  type TaxProfileKey,
+} from "../lib/hurdle";
 
 const columns: Column[] = [
   { key: "ticker", label: "Ativo" },
@@ -70,98 +25,238 @@ const columns: Column[] = [
   { key: "tax_rule_label", label: "Regra tributária" },
   { key: "weight", label: "Peso", unit: "fraction", digits: 1 },
   { key: "applied_rate", label: "Alíquota", unit: "fraction", digits: 1 },
-  { key: "gross_return", label: "Retorno no período", unit: "fraction", digits: 2, signed: true },
+  { key: "gross_return", label: "Retorno bruto no período", unit: "fraction", digits: 2, signed: true },
   { key: "tax_amount", label: "IR estimado", unit: "fraction", digits: 2 },
   { key: "total_drag", label: "Custo total", unit: "fraction", digits: 2 },
 ];
 
-function metric(items: Record<string, UnitMetric>, key: string): number | null {
-  const value = items[key]?.value;
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
 /** After-tax and real-return hurdle comparison for the owned portfolio. */
 export default function HurdlePanel({ revision, portfolioId }: { revision: number; portfolioId: string }) {
-  const [realReturn, setRealReturn] = useState(false);
-  const [netOfTax, setNetOfTax] = useState(true);
-  const [hurdle, setHurdle] = useState<HurdleKey>("CDI");
-  const [taxProfile, setTaxProfile] = useState<TaxProfileKey>("BR_PF");
-  const [result, setResult] = useState<HurdleResponse | null>(null);
+  const [draft, setDraft] = useState<HurdleParams>(DEFAULT_HURDLE_PARAMS);
+  const [applied, setApplied] = useState<{ key: string; result: HurdleResponse } | null>(null);
+  const [pendingParams, setPendingParams] = useState<HurdleParams | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const requestGen = useRef(0);
+  const currentPortfolio = useRef(`${revision}:${portfolioId}`);
+  currentPortfolio.current = `${revision}:${portfolioId}`;
+
   useEffect(() => {
-    if (!portfolioId) return;
-    let cancelled = false;
-    setBusy(true);
+    requestGen.current += 1;
+    setApplied(null);
+    setPendingParams(null);
+    setBusy(false);
     setError(null);
-    api<HurdleResponse>("/api/portfolio/hurdle", {
-      revision,
-      portfolio_id: portfolioId,
-      real_return: realReturn,
-      net_of_tax: netOfTax,
-      hurdle,
-      tax_profile: taxProfile,
-    })
-      .then(value => { if (!cancelled) setResult(value); })
-      .catch((reason: unknown) => {
-        if (cancelled) return;
-        setResult(null);
-        setError(reason instanceof Error ? reason.message : String(reason));
-      })
-      .finally(() => { if (!cancelled) setBusy(false); });
-    return () => { cancelled = true; };
-  }, [hurdle, netOfTax, portfolioId, realReturn, revision, taxProfile]);
+    return () => {
+      requestGen.current += 1;
+    };
+  }, [portfolioId, revision]);
 
-  const hurdleLabel = result?.regime.hurdle_label ?? "CDI";
-  const metricItems: Metric[] = result ? [
-    { label: realReturn ? "Retorno real total" : "Retorno total", value: metric(result.metrics, "total_return"), unit: "fraction", digits: 2, signed: true, help: "Retorno acumulado do portfólio no período analisado." },
-    { label: "Retorno anualizado (CAGR)", value: metric(result.metrics, "cagr"), unit: "fraction", digits: 2, signed: true, help: "Retorno composto anualizado, base 252 dias úteis." },
-    { label: `Hurdle · ${hurdleLabel}`, value: metric(result.metrics, "hurdle_total_return"), unit: "fraction", digits: 2, signed: true, help: result.hurdle.source },
-    { label: "CAGR do hurdle", value: metric(result.metrics, "hurdle_cagr"), unit: "fraction", digits: 2, signed: true },
-    { label: "Excesso de retorno", value: metric(result.metrics, "excess_return"), unit: "fraction", digits: 2, signed: true, help: "Retorno do portfólio menos o retorno do hurdle, em pontos percentuais do período." },
-    { label: "Excesso anualizado", value: metric(result.metrics, "excess_cagr"), unit: "fraction", digits: 2, signed: true },
-    { label: "Sharpe do excesso", value: metric(result.metrics, "excess_sharpe"), unit: "ratio", digits: 2, signed: true, help: "Excesso anualizado dividido pela volatilidade anualizada do portfólio." },
-    { label: "IR efetivo sobre o ganho", value: metric(result.metrics, "effective_tax_rate"), unit: "fraction", digits: 1 },
-    { label: "Custo tributário", value: metric(result.metrics, "tax_drag_pp"), unit: "percent", digits: 2, help: "IR estimado mais custo cambial/IOF, em pontos percentuais do período." },
-    { label: "Volatilidade anualizada", value: metric(result.metrics, "volatility"), unit: "fraction", digits: 2 },
-  ] : [];
+  function updateDraft(patch: Partial<HurdleParams>) {
+    setDraft(previous => ({ ...previous, ...patch }));
+    setError(null);
+  }
 
-  return <div className="param-group">
-    <h3 className="pane-sub">Hurdle após impostos</h3>
-    <p className="pane-lead">Compare o retorno da carteira com um benchmark depois do IR e, se quiser, acima da inflação.</p>
-    <div className="segmented" role="group" aria-label="Ajustes do retorno">
-      <button type="button" aria-pressed={realReturn} onClick={() => setRealReturn(value => !value)}>Retorno real (IPCA)</button>
-      <button type="button" aria-pressed={netOfTax} onClick={() => setNetOfTax(value => !value)}>Líquido de IR</button>
-    </div>
-    <label>Benchmark / hurdle
-      <select value={hurdle} onChange={event => setHurdle(event.target.value as HurdleKey)}>
-        {hurdleOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-      </select>
-    </label>
-    <label>Regime tributário
-      <select value={taxProfile} onChange={event => setTaxProfile(event.target.value as TaxProfileKey)}>
-        {taxProfileOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-      </select>
-    </label>
-    {busy && <p role="status" className="param-hint">Comparando portfólio e hurdle…</p>}
-    {error && <Notice tone="negative">{error}</Notice>}
-    {!result && busy && <Loading>Calculando retorno após impostos…</Loading>}
-    {result && <>
-      <Metrics items={metricItems} />
-      <Chart figure={result.chart} title="Riqueza acumulada base 100 — portfólio vs hurdle" height={320} />
-      <p className="param-hint">
-        {result.sample.start} a {result.sample.end} · {result.sample.observations} dias úteis · {result.regime.tax_profile_label}
-        {result.regime.real_return ? " · retorno real" : " · retorno nominal"}
-        {result.regime.net_of_tax ? " · líquido de IR" : " · bruto de IR"}
+  async function runCompare(params: HurdleParams = draft) {
+    if (!portfolioId || busy) return;
+    const generation = ++requestGen.current;
+    const portfolioKey = `${revision}:${portfolioId}`;
+    const submittedKey = hurdleParamsKey(params);
+    setBusy(true);
+    setPendingParams(params);
+    setError(null);
+    try {
+      const value = await api<HurdleResponse>("/api/portfolio/hurdle", {
+        revision,
+        portfolio_id: portfolioId,
+        real_return: params.real_return,
+        net_of_tax: params.net_of_tax,
+        hurdle: params.hurdle,
+        tax_profile: params.tax_profile,
+      });
+      if (generation !== requestGen.current || portfolioKey !== currentPortfolio.current) return;
+      setApplied({ key: submittedKey, result: value });
+    } catch (reason: unknown) {
+      if (generation !== requestGen.current || portfolioKey !== currentPortfolio.current) return;
+      setApplied(null);
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (generation === requestGen.current && portfolioKey === currentPortfolio.current) {
+        setBusy(false);
+        setPendingParams(null);
+      }
+    }
+  }
+
+  const draftKey = hurdleParamsKey(draft);
+  const activeResult = !busy && !error && applied && applied.key === draftKey ? applied.result : null;
+  const staleApplied = !busy && !error && applied && applied.key !== draftKey ? applied.result : null;
+  const metricItems = activeResult ? buildHurdleMetrics(activeResult) : [];
+
+  return (
+    <div className="hurdle-panel">
+      <p className="pane-lead">
+        Compare o retorno da carteira com um benchmark em base nominal ou real e com ou sem desconto de IR.
       </p>
-      <Table columns={columns} rows={result.asset_breakdown} rowKey="ticker" caption="Tributação estimada por ativo" sortable />
-      {result.warnings.length > 0 && <Notice tone="warning">{result.warnings.join(" ")}</Notice>}
-      <details className="disclosure">
-        <summary>Premissas do cálculo tributário</summary>
-        <ul>{result.assumptions.map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}</ul>
-        {result.regime.inflation_source && <p className="param-hint">Inflação: {result.regime.inflation_source}.</p>}
-      </details>
-    </>}
-  </div>;
+
+      <div className="hurdle-toolbar">
+        <label className="hurdle-field">
+          Benchmark / hurdle
+          <select
+            disabled={busy}
+            value={draft.hurdle}
+            onChange={event => updateDraft({ hurdle: event.target.value as HurdleKey })}
+          >
+            {HURDLE_OPTIONS.map(option => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="hurdle-field">
+          <span className="hurdle-field-label">Base de retorno</span>
+          <div className="segmented" role="group" aria-label="Base de retorno">
+            <button
+              type="button"
+              disabled={busy}
+              aria-pressed={!draft.real_return}
+              onClick={() => updateDraft({ real_return: false })}
+            >
+              Nominal
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              aria-pressed={draft.real_return}
+              onClick={() => updateDraft({ real_return: true })}
+            >
+              Real (IPCA)
+            </button>
+          </div>
+        </div>
+
+        <div className="hurdle-field">
+          <span className="hurdle-field-label">Tratamento de IR</span>
+          <div className="segmented" role="group" aria-label="Tratamento de IR">
+            <button
+              type="button"
+              disabled={busy}
+              aria-pressed={draft.net_of_tax}
+              onClick={() => updateDraft({ net_of_tax: true })}
+            >
+              Líquido de IR
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              aria-pressed={!draft.net_of_tax}
+              onClick={() => updateDraft({ net_of_tax: false })}
+            >
+              Bruto de IR
+            </button>
+          </div>
+        </div>
+
+        <label className="hurdle-field">
+          Regime tributário
+          <select
+            disabled={busy}
+            value={draft.tax_profile}
+            onChange={event => updateDraft({ tax_profile: event.target.value as TaxProfileKey })}
+          >
+            {TAX_PROFILE_OPTIONS.map(option => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="hurdle-run">
+          <button
+            type="button"
+            className="primary"
+            disabled={busy || !portfolioId}
+            onClick={() => void runCompare(draft)}
+          >
+            {busy ? "Comparando…" : "Comparar"}
+          </button>
+        </div>
+      </div>
+
+      {!draft.net_of_tax && (
+        <p className="param-hint">
+          No modo bruto, retorno e gráfico não descontam IR; o regime tributário segue usado apenas na tabela de IR estimado.
+        </p>
+      )}
+
+      {busy && (
+        <Loading>
+          Comparando carteira com {hurdleOptionLabel((pendingParams ?? draft).hurdle)} ({describeHurdleParams(pendingParams ?? draft)})…
+        </Loading>
+      )}
+
+      {error && (
+        <Notice tone="negative">
+          <p>{error}</p>
+          <div className="hurdle-retry">
+            <button type="button" disabled={busy} onClick={() => void runCompare(draft)}>
+              Tentar novamente
+            </button>
+          </div>
+        </Notice>
+      )}
+
+      {staleApplied && (
+        <Notice tone="warning">
+          Parâmetros alterados desde a última comparação ({describeAppliedRegime(staleApplied.regime)}). Clique em Comparar para atualizar o resultado.
+        </Notice>
+      )}
+
+      {!busy && !error && !activeResult && !staleApplied && (
+        <Idle>
+          Escolha o benchmark, a base nominal ou real e o tratamento de IR e clique em Comparar.
+        </Idle>
+      )}
+
+      {activeResult && (
+        <>
+          <p className="param-hint hurdle-applied" data-testid="hurdle-applied-summary">
+            Resultado aplicado: {describeAppliedRegime(activeResult.regime)} · {activeResult.sample.start} a{" "}
+            {activeResult.sample.end} ({activeResult.sample.observations} dias úteis)
+          </p>
+          <Metrics items={metricItems} />
+          <Chart figure={activeResult.chart} height={320} />
+          <Table
+            columns={columns}
+            rows={activeResult.asset_breakdown}
+            rowKey="ticker"
+            caption={
+              activeResult.regime.net_of_tax
+                ? "Tributação estimada por ativo (descontada no retorno líquido)"
+                : "Tributação estimada por ativo (referência; não descontada no retorno bruto)"
+            }
+            sortable
+          />
+          {activeResult.warnings.length > 0 && (
+            <Notice tone="warning">{activeResult.warnings.join(" ")}</Notice>
+          )}
+          <details className="disclosure">
+            <summary>Premissas do cálculo tributário</summary>
+            <ul>
+              {activeResult.assumptions.map((line, index) => (
+                <li key={`${index}-${line}`}>{line}</li>
+              ))}
+            </ul>
+            {activeResult.regime.inflation_source && (
+              <p className="param-hint">Inflação: {activeResult.regime.inflation_source}.</p>
+            )}
+          </details>
+        </>
+      )}
+    </div>
+  );
 }
