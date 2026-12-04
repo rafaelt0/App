@@ -523,6 +523,26 @@ button.primary kbd, .button-link.primary kbd { border-color: rgb(0 0 0 / .45); c
 .weights-track { height: 8px; border: 1px solid var(--line-2); }
 .weights-track span { display: block; height: 100%; background: var(--amber); }
 .weights-value { text-align: right; }
+
+/* Hurdle comparison toolbar and states */
+.hurdle-panel { display: grid; gap: 10px; min-width: 0; }
+.hurdle-toolbar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px; align-items: end; }
+.hurdle-field { display: grid; gap: 3px; min-width: 0; }
+.hurdle-field-label { color: var(--text-3); font: 500 10.5px/1.3 var(--mono); letter-spacing: .03em; }
+.hurdle-toolbar select, .hurdle-toolbar .segmented button, .hurdle-run button { height: 32px; }
+.hurdle-run { display: flex; align-items: center; }
+.hurdle-run button.primary { padding: 0 18px; font-size: 12px; }
+.hurdle-applied { color: var(--text-2); }
+.hurdle-retry { margin-top: 8px; }
+@media (max-width: 960px) {
+  .hurdle-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hurdle-run { grid-column: 1 / -1; }
+  .hurdle-run button { width: 100%; min-height: 40px; }
+  .hurdle-toolbar select, .hurdle-toolbar .segmented button { min-height: 40px; }
+}
+@media (max-width: 560px) {
+  .hurdle-toolbar { grid-template-columns: minmax(0, 1fr); }
+}
 .heat th:first-child { padding-left: 10px; }
 .heat-cell { --heat: 0; }
 .heat-cell.is-positive { color: var(--pos); background: color-mix(in oklch, var(--pos) calc(var(--heat) * 26%), transparent); }
