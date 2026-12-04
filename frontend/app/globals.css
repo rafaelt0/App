@@ -207,7 +207,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .stock-picker-company { display: grid; gap: 1px; min-width: 0; }
 .stock-picker-company b { display: inline-flex; align-items: center; gap: 6px; font: 600 12px var(--mono); }
 .stock-picker-company > span { overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
-.stock-picker-action { color: var(--amber-2); font: 500 11px var(--mono); }
+.stock-picker-action { padding: 2px 6px; border: 1px solid var(--line-3); border-radius: 2px; color: var(--amber-2); font: 500 10.5px/1.2 var(--mono); white-space: nowrap; }
 .stock-picker-empty { padding: 12px; color: var(--text-2); }
 .asset-badge { display: inline-block; padding: 0 4px; border: 1px solid var(--line-3); border-radius: 2px; color: var(--text-3); font: 500 9.5px/14px var(--mono); letter-spacing: .02em; white-space: nowrap; }
 .picker-status { color: var(--text-2); font-size: 13px; }

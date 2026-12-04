@@ -8,7 +8,7 @@ import StockLogo from "./StockLogo";
 
 type Props = {
   selection: readonly string[];
-  action: "Analisar" | "Adicionar";
+  action: "Selecionar" | "Adicionar";
   disabled?: boolean;
   closeOnChoose?: boolean;
   onChoose: (ticker: string) => void;
@@ -99,7 +99,7 @@ export default function StockPicker({ selection, action, disabled, closeOnChoose
   return <div className="stock-picker" onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
   }}>
-    <label htmlFor={id}>{action === "Analisar" ? "Qual ativo você quer analisar?" : "Adicionar ativos"}</label>
+    <label htmlFor={id}>{action === "Selecionar" ? "Selecionar ativos" : "Adicionar ativos"}</label>
     <input ref={input} id={id} type="search" role="combobox" autoComplete="off" spellCheck={false} readOnly={disabled} aria-disabled={disabled}
       aria-autocomplete="list" aria-expanded={expanded} aria-controls={expanded ? `${id}-matches` : undefined}
       aria-activedescendant={expanded && active >= 0 ? `${id}-option-${active}` : undefined}
@@ -126,7 +126,7 @@ export default function StockPicker({ selection, action, disabled, closeOnChoose
           onMouseDown={event => event.preventDefault()} onClick={() => choose(stock)}>
           <StockLogo ticker={stock.ticker} company={stock.company} size={24} />
           <span className="stock-picker-company"><b>{stock.ticker} <small className="asset-badge">{assetBadge(stock)}</small></b><span>{stock.company || stock.sector || "Ativo"}</span></span>
-          <span className="stock-picker-action">{action}</span>
+          <span className="stock-picker-action"><span aria-hidden="true">+ </span>{action}</span>
         </li>)}
       </ul> : <p className="stock-picker-options stock-picker-empty" role="status">Nenhum ativo disponível para essa busca.</p>}
     </div>}
