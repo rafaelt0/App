@@ -2,6 +2,7 @@
 import { useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { Diagnostics, ExportButton, formatValue, Metrics, Notice, Pane, ScrollX, Table, ValueText } from "./ui";
+import { formatSynthesisPercentile } from "../lib/formatting";
 import { tickerColor } from "./Shell";
 import type { Column, Metric } from "./ui";
 import { fundColumns, globalColumns, marketColumns, treasuryColumns } from "../lib/home";
@@ -325,7 +326,7 @@ const resultTabs: ResultTab[] = [
     const name = (category: string) => category === "Yield" ? "Dividendos" : category;
     return <>
       <ScrollX label="Síntese setorial por ativo"><table className="grid synth-table">
-        <thead><tr><th scope="col">Ativo</th><th scope="col">Setor</th><th scope="col" className="num">Áreas fav.</th>{categories.map(category => <th scope="col" key={category}>{name(category)}</th>)}</tr></thead>
+        <thead><tr><th scope="col">Ativo</th><th scope="col">Setor</th><th scope="col" className="num">Áreas fav.</th>{categories.map(category => <th scope="col" key={category} title={`Mediana dos percentis dos indicadores de ${name(category)}`}>{name(category)}</th>)}</tr></thead>
         <tbody>{companies.map(company => <tr key={company.ticker}>
           <th scope="row">{company.ticker}</th>
           <td className="ell">{company.synthesis.sector ?? "Setor indisponível"}</td>
@@ -333,17 +334,19 @@ const resultTabs: ResultTab[] = [
           {categories.map(category => {
             const entry = company.synthesis.categorias[category];
             if (!entry) return <td key={category} className="muted">—</td>;
+            const exact = entry.percentil_exato ?? entry.percentil;
+            const formatted = formatSynthesisPercentile(exact);
             const tone = entry.veredicto === "Favorável" ? "fav" : entry.veredicto === "Desfavorável" ? "unfav" : "neutral";
-            return <td key={category}><span className={`pctl is-${tone}`} role="meter" aria-label={`Percentil de ${name(category)}: ${entry.veredicto}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={entry.percentil}><span className="pctl-track"><span style={{ width: `${entry.percentil}%` }} /></span><span className="pctl-text">{entry.percentil.toFixed(0)}</span><span className="pctl-verdict">{tone === "fav" ? "fav." : tone === "unfav" ? "desf." : "neutro"}</span></span></td>;
+            return <td key={category}><span className={`pctl is-${tone}`} role="meter" aria-label={`Mediana dos percentis de ${name(category)}: ${formatted} (${entry.veredicto})`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number(exact.toFixed(2))} title={`Mediana dos percentis de ${entry.indicadores_validos} ${entry.indicadores_validos === 1 ? "indicador" : "indicadores"} em ${name(category)}: ${formatted} (${entry.veredicto})`}><span className="pctl-track"><span style={{ width: `${Math.max(0, Math.min(100, exact))}%` }} /></span><span className="pctl-text">{formatted}</span><span className="pctl-verdict">{tone === "fav" ? "fav." : tone === "unfav" ? "desf." : "neutro"}</span></span></td>;
           })}
         </tr>)}</tbody>
       </table></ScrollX>
-      <p className="legend">Percentil no setor (0 a 100) e leitura da síntese: fav. favorável · neutro · desf. desfavorável, em âmbar</p>
-      {companies.filter(company => company.synthesis.categorias_validas < 2).map(company => <Notice key={company.ticker}>{company.ticker}: dados insuficientes para uma conclusão setorial (são necessárias ao menos duas áreas com indicadores e três observações).</Notice>)}
+      <p className="legend">Cada área exibe a mediana dos percentis dos seus indicadores (0 a 100; não é um percentil próprio da área no setor). Leitura pelos valores sem arredondamento: fav. favorável (≥ 70) · neutro (40 a &lt; 70) · desf. desfavorável (&lt; 40, em âmbar).</p>
+      {companies.filter(company => company.synthesis.categorias_validas < 2).map(company => <Notice key={company.ticker}>{company.ticker}: dados insuficientes para uma leitura setorial (são necessárias ao menos duas áreas com indicadores válidos e pelo menos 2 outros emissores do setor — 3 observações incluindo o ativo).</Notice>)}
       {companies.map(company => company.synthesis.details.length ? <details className="disclosure" key={company.ticker}><summary>{company.ticker} · {company.synthesis.details.length} indicadores frente ao setor</summary>
-        <Table caption={`Indicadores de ${company.ticker} frente ao setor`} rowKey="label" columns={[{ key: "label", label: "Indicador" }, { key: "verdict", label: "Leitura" }, { key: "value", label: "Valor", unit: "number" }, { key: "unit", label: "Unid." }, { key: "median", label: "Mediana setor", unit: "number" }, { key: "mean", label: "Média aparada", unit: "number" }, { key: "percentile", label: "Percentil", unit: "number", digits: 1 }, { key: "observations", label: "Obs.", unit: "integer" }]} rows={company.synthesis.details.map(detail => ({ ...detail, unit: detail.unit === "percent" ? "%" : "×" }))} />
+        <Table caption={`Indicadores de ${company.ticker} frente ao setor`} rowKey="label" columns={[{ key: "label", label: "Indicador" }, { key: "verdict", label: "Leitura" }, { key: "value", label: "Valor", unit: "number" }, { key: "unit", label: "Unid." }, { key: "median", label: "Mediana setor", unit: "number" }, { key: "mean", label: "Média aparada", unit: "number" }, { key: "percentile", label: "Percentil", unit: "number" }, { key: "peers", label: "Outros emissores", unit: "integer" }, { key: "observations", label: "Obs. (com ativo)", unit: "integer" }]} rows={company.synthesis.details.map(detail => ({ ...detail, unit: detail.unit === "percent" ? "%" : "×", peers: detail.peers ?? Math.max(0, detail.observations - 1), percentile: formatSynthesisPercentile(detail.percentile_raw ?? detail.percentile) }))} />
       </details> : null)}
-      <p className="tab-foot">Percentil é a proporção de empresas do setor superadas, sem contar a própria; empates contam pela metade. Cada empresa entra uma vez, pela classe mais líquida. Média do setor aparada em 10% em cada ponta. Fonte: Fundamentus. Não constitui recomendação de investimento.</p>
+      <p className="tab-foot">Percentil é a proporção de outros emissores do mesmo setor superados no indicador (empates exatos contam pela metade); &ldquo;Outros emissores&rdquo; é o denominador do percentil, enquanto &ldquo;Obs. (com ativo)&rdquo; inclui a própria empresa na mediana e na média aparada (10% em cada ponta). Cada emissor entra uma vez por setor e indicador, pela classe mais líquida (desempate determinístico por ticker). Valores exibidos são arredondados para leitura e não implicam empate exato; a classificação usa os percentis sem arredondamento. Fonte: Fundamentus. Síntese meramente descritiva — não constitui recomendação de investimento.</p>
     </>;
   } },
 ];

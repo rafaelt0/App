@@ -417,3 +417,138 @@ def test_same_sector_control_preserves_three_observation_ranking_in_mixed_market
     assert synthesis["indicadores_validos"] == 3
     assert synthesis["categorias_validas"] == 3
     assert synthesis["veredicto"] == "ATRATIVO"
+
+
+# 7. Peer integrity: distinct tickers with identical metrics, same-sector
+#    representative selection, deterministic tie-breaking, and unrounded bands.
+
+
+def test_get_sector_peers_preserves_distinct_tickers_with_identical_metrics_and_dedupes_index(monkeypatch):
+    raw = pd.DataFrame(
+        {
+            "P/L": ["10", "11", "11", "12", "99"],
+            "ROE": ["20%", "10%", "10%", "9%", "50%"],
+            "Liq.2meses": ["1000", "500", "500", "300", "900"],
+        },
+        index=["AAAA3", "BBBB3", "CCCC3", "DDDD3", "BBBB3"],
+    )
+    monkeypatch.setattr(home_data, "get_full_market_data", lambda: raw)
+
+    peers = home_data.get_sector_peers.__wrapped__()
+
+    assert peers.index.tolist() == ["AAAA3", "BBBB3", "CCCC3", "DDDD3"]
+    assert peers.loc["BBBB3", "PL"] == "11"
+    assert peers.loc["CCCC3", "PL"] == "11"
+
+
+def test_representative_share_class_selected_after_limiting_to_same_sector():
+    b3 = _b3(
+        [
+            ("AAAA3", "S"),
+            ("BBBB3", "S"),
+            ("BBBB4", "X"),
+            ("CCCC3", "S"),
+            ("DDDD3", "S"),
+        ]
+    )
+    peers_raw = pd.DataFrame(
+        {
+            "PL": ["10", "9", "12", "11", "12"],
+            "Liq_2meses": ["20", "5", "100", "9", "9"],
+        },
+        index=b3["Ticker"],
+    )
+
+    with_off_sector = compute_sector_ranking(peers_raw, "AAAA3", "S", b3)
+    without_off_sector = compute_sector_ranking(
+        peers_raw.drop(index=["BBBB4"]),
+        "AAAA3",
+        "S",
+        b3[b3["Ticker"] != "BBBB4"],
+    )
+
+    row = _row(with_off_sector, "P/L")
+    control = _row(without_off_sector, "P/L")
+    assert row["Peers (n)"] == 4
+    assert row["Percentil"] == 66.7
+    assert row["Veredicto"] == "Neutro"
+    assert row["Mediana Setor"] == control["Mediana Setor"]
+    assert row["Média Setor"] == control["Média Setor"]
+
+
+@pytest.mark.parametrize("liquidity_values", [["20", "5", "5", "9", "9"], [None, None, None, None, None]])
+def test_equal_or_missing_liquidity_uses_deterministic_ticker_order(liquidity_values):
+    b3_a = _b3([("AAAA3", "S"), ("BBBB3", "S"), ("BBBB4", "S"), ("CCCC3", "S"), ("DDDD3", "S")])
+    peers_a = pd.DataFrame(
+        {"PL": ["10", "9", "11", "12", "13"], "Liq_2meses": liquidity_values},
+        index=b3_a["Ticker"],
+    )
+    b3_b = _b3([("AAAA3", "S"), ("BBBB4", "S"), ("BBBB3", "S"), ("CCCC3", "S"), ("DDDD3", "S")])
+    peers_b = pd.DataFrame(
+        {"PL": ["10", "11", "9", "12", "13"], "Liq_2meses": liquidity_values},
+        index=b3_b["Ticker"],
+    )
+
+    ranking_a = compute_sector_ranking(peers_a, "AAAA3", "S", b3_a)
+    ranking_b = compute_sector_ranking(peers_b, "AAAA3", "S", b3_b)
+
+    row_a = _row(ranking_a, "P/L")
+    row_b = _row(ranking_b, "P/L")
+    # BBBB3 < BBBB4 lexicographically, so BBBB3 (PL=9) is chosen in both input orders.
+    assert row_a["Peers (n)"] == 4
+    assert row_a["Percentil"] == 66.7
+    assert row_b["Peers (n)"] == row_a["Peers (n)"]
+    assert row_b["Percentil"] == row_a["Percentil"]
+    assert row_b["Mediana Setor"] == row_a["Mediana Setor"]
+    assert row_b["Média Setor"] == row_a["Média Setor"]
+
+
+def test_usable_liquidity_beats_missing_or_negative_liquidity():
+    b3 = _b3([("AAAA3", "S"), ("BBBB3", "S"), ("BBBB4", "S"), ("CCCC3", "S")])
+    peers_raw = pd.DataFrame(
+        {"PL": ["10", "20", "5", "15"], "Liq_2meses": ["100", "-50", "0", "100"]},
+        index=b3["Ticker"],
+    )
+
+    ranking = compute_sector_ranking(peers_raw, "AAAA3", "S", b3)
+    row = _row(ranking, "P/L")
+    # BBBB4 (liquidity 0, usable) beats BBBB3 (negative liquidity, unusable).
+    # Observations: AAAA3 (10), BBBB4 (5), CCCC3 (15) -> 1 of 2 peers beaten.
+    assert row["Peers (n)"] == 3
+    assert row["Percentil"] == 50.0
+
+
+def test_unrounded_classification_at_70_and_40_boundaries():
+    # 142 wins out of 203 peers => 69.9507389...% (< 70, rounds to 70.0 at 1 decimal).
+    tickers_70 = _distinct_tickers(204)
+    peers_70 = pd.DataFrame(
+        {"PL": [10.0] + [11.0] * 142 + [9.0] * 61},
+        index=tickers_70,
+    )
+    b3_70 = _bancos(*tickers_70)
+    ranking_70 = compute_sector_ranking(peers_70, tickers_70[0], "Bancos", b3_70)
+    synthesis_70 = build_analyst_synthesis(peers_70, tickers_70[0], "Bancos", b3_70, ranking=ranking_70)
+
+    row_70 = _row(ranking_70, "P/L")
+    assert row_70["Percentil"] == 70.0
+    assert row_70["Veredicto"] == "Neutro"
+    assert synthesis_70["categorias"]["Valuation"]["veredicto"] == "Neutro"
+    assert synthesis_70["pontos_positivos"] == []
+    assert len(synthesis_70["alertas"]) == 1
+
+    # 81 wins + 1 tie out of 204 peers => 81.5 / 204 * 100 = 39.95098...% (< 40, rounds to 40.0).
+    tickers_40 = _distinct_tickers(205)
+    peers_40 = pd.DataFrame(
+        {"PL": [10.0] + [11.0] * 81 + [10.0] + [9.0] * 122},
+        index=tickers_40,
+    )
+    b3_40 = _bancos(*tickers_40)
+    ranking_40 = compute_sector_ranking(peers_40, tickers_40[0], "Bancos", b3_40)
+    synthesis_40 = build_analyst_synthesis(peers_40, tickers_40[0], "Bancos", b3_40, ranking=ranking_40)
+
+    row_40 = _row(ranking_40, "P/L")
+    assert row_40["Percentil"] == 40.0
+    assert row_40["Veredicto"] == "Desfavorável"
+    assert synthesis_40["categorias"]["Valuation"]["veredicto"] == "Desfavorável"
+    assert synthesis_40["alertas"] == []
+    assert len(synthesis_40["pontos_negativos"]) == 1

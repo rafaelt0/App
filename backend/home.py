@@ -276,6 +276,15 @@ def build_analysis(raw, peers, tickers, universe):
         local_sector = local_sector.strip() if isinstance(local_sector, str) else ""
         ranking = compute_sector_ranking(peers, ticker, local_sector, universe, context=peer_context) if not peers.empty and local_sector else pd.DataFrame()
         synthesis = build_analyst_synthesis(peers, ticker, local_sector, universe, ranking=ranking, context=peer_context)
+        raw_percentiles = dict(ranking.attrs.get("raw_percentiles") or {}) if not ranking.empty else {}
+        raw_categories = synthesis.get("categorias_percentil_exato") or {}
+        api_categories = {
+            category: {
+                **entry,
+                "percentil_exato": float(raw_categories.get(category, entry["percentil"])),
+            }
+            for category, entry in synthesis["categorias"].items()
+        }
         details = []
         if not ranking.empty:
             for detail in ranking.to_dict("records"):
@@ -284,8 +293,11 @@ def build_analysis(raw, peers, tickers, universe):
                 is_percent = detail["Múltiplo"].endswith(" (%)")
                 details.append({"label": detail["Múltiplo"], "value": detail["Valor"] * (100 if is_percent else 1),
                                 "unit": "percent" if is_percent else "multiple", "median": detail["Mediana Setor"] * (100 if is_percent else 1),
-                                "mean": detail["Média Setor"] * (100 if is_percent else 1), "observations": detail["Peers (n)"],
-                                "percentile": detail["Percentil"], "verdict": detail["Veredicto"], "category": detail["Categoria"]})
+                                "mean": detail["Média Setor"] * (100 if is_percent else 1),
+                                "peers": int(detail["Peers (n)"]) - 1, "observations": detail["Peers (n)"],
+                                "percentile": detail["Percentil"],
+                                "percentile_raw": float(raw_percentiles.get(detail["Múltiplo"], detail["Percentil"])),
+                                "verdict": detail["Veredicto"], "category": detail["Categoria"]})
         price_unit = row.get("Unidade_cotacao")
         quote_pair = row.get("Par_cotacao")
         volume_window = row.get("Janela_volume")
@@ -310,7 +322,7 @@ def build_analysis(raw, peers, tickers, universe):
                           "indicators": indicators, "indicator_available": indicator_available,
                           "metric_groups": metric_groups, "indicators_available": any(indicator_available.values()),
                           "health": health(row) if asset_class in EQUITY_CLASSES else {"metrics": [], "diagnostics": []},
-                          "synthesis": {**synthesis, "sector": local_sector or sector or None, "details": details,
+                          "synthesis": {**synthesis, "categorias": api_categories, "sector": local_sector or sector or None, "details": details,
                           "favorable_categories": sum(c["veredicto"] == "Favorável" for c in synthesis["categorias"].values())}})
     shown = set().union(*(ASSET_INDICATORS[company["asset_class"]] for company in companies))
     fund_yields = any(company["asset_class"] in {"fii", "reit", "etf"} for company in companies)
