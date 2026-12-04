@@ -703,3 +703,66 @@ def test_review_regressions_delta_comma_cross_issuer_and_context():
         current_price=10000.0,
     )
     assert five_digit["target_price"] == pytest.approx(12000.0)
+
+
+def test_rss_body_enrichment_resolves_google_news_batchexecute_end_to_end(monkeypatch):
+    import json
+    import urllib.error
+    import urllib.parse
+    from utils import news
+
+    now = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.timezone.utc)
+    article_id = "CBMi" + ("Z" * 640)
+    link = f"https://news.google.com/rss/articles/{article_id}?oc=5"
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>UBS BB passa a tesoura nas ações da Vale (VALE3); veja preço-alvo - Money Times</title>
+        <link>{link}</link>
+        <pubDate>Tue, 10 Nov 2026 10:00:00 GMT</pubDate>
+        <source url="https://www.moneytimes.com.br">Money Times</source>
+      </item>
+    </channel></rss>""".encode("utf-8")
+
+    page = '<c-wiz><div data-n-a-ts="1796402082" data-n-a-sg="sig123456"></div></c-wiz>'
+    batch = (
+        ')]}\'\n\n[["wrb.fr","Fbv4je",'
+        '"[\\"garturlres\\",\\"https://www.moneytimes.com.br/vale-ubs-bb/\\"]",'
+        'null,null,null,"generic"]]'
+    )
+
+    def strict_batchexecute(url, *, data=None, headers=None, deadline=None):
+        if "batchexecute" not in url:
+            return page
+        envelope = json.loads(urllib.parse.parse_qs(data.decode("utf-8"))["f.req"][0])
+        if not (isinstance(envelope, list) and len(envelope) == 1 and isinstance(envelope[0], list) and len(envelope[0]) == 1 and isinstance(envelope[0][0], list)):
+            raise urllib.error.HTTPError(url, 400, "Bad Request", {}, None)
+        return batch
+
+    monkeypatch.setattr(news, "_google_news_request", strict_batchexecute)
+    monkeypatch.setattr(
+        it,
+        "extract_article_text",
+        lambda url, **kw: (
+            "O UBS BB reduziu o preço-alvo das ações da Vale (VALE3) de R$ 77 para R$ 73, "
+            "mantendo recomendação neutra para o papel."
+            if url == "https://www.moneytimes.com.br/vale-ubs-bb/"
+            else ""
+        ),
+    )
+    it.get_institutional_targets.clear()
+    try:
+        items = it._parse_rss_institutional_targets(
+            xml, "VALE3", 68.0, "BRL", company_name="Vale", now=now, fetch_bodies=True
+        )
+    finally:
+        it.get_institutional_targets.clear()
+
+    assert len(items) == 1
+    assert items[0]["institution"] == "UBS BB"
+    assert items[0]["target_price"] == pytest.approx(73.0)
+    assert items[0]["prior_target"] == pytest.approx(77.0)
+    assert items[0]["currency"] == "BRL"
+    assert items[0]["recommendation"] == "Neutro"
+    assert items[0]["action"] == "Reduziu"
+    assert items[0]["source"] == "Money Times"
