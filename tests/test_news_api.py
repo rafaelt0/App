@@ -32,7 +32,14 @@ def client(context):
 
 @pytest.fixture(autouse=True)
 def isolated_caches(monkeypatch):
-    caches = (news._fetch_brazilian_news, news.get_brazilian_news, news._cached_article_text, news._cached_sentiment)
+    caches = (
+        news._fetch_brazilian_news,
+        news.get_brazilian_news,
+        news._fetch_international_news,
+        news.get_international_news,
+        news._cached_article_text,
+        news._cached_sentiment,
+    )
     for cached in caches:
         cached.clear()
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
@@ -381,3 +388,217 @@ def test_summary_status_keeps_neutral_out_of_the_warning_color(context):
     assert summary_for(-.3)["status"] == "negative"
     assert summary_for(-.3)["label"] == "Pessimista"
     assert summary_for(-.3)["score100"] == 35
+
+
+def test_e2e_us_and_br_mixed_portfolio_duplicates_ambiguous_and_sentiment_modes(client, context, monkeypatch):
+    import email.utils
+    import urllib.parse
+
+    context.selection = ["AAPL", "V", "PETR4"]
+    context.portfolio.tickers = ["AAPL", "V", "PETR4"]
+    context.portfolio.weights = {"AAPL": 0.4, "V": 0.2, "PETR4": 0.4}
+
+    published_new = email.utils.format_datetime(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=15))
+    published_old = email.utils.format_datetime(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=45))
+
+    aapl_rss = (
+        f"<rss><channel>"
+        f'<item><title>Apple reports record quarterly revenue and raises dividend - Reuters</title>'
+        f'<link>https://www.reuters.com/technology/apple-earnings?utm_source=google</link>'
+        f'<source url="https://www.reuters.com">Reuters</source><pubDate>{published_new}</pubDate></item>'
+        # Duplicate URL differing only by case/tracking param must deduplicate.
+        f'<item><title>Apple reports record quarterly revenue and raises dividend - Reuters</title>'
+        f'<link>HTTPS://WWW.REUTERS.COM/technology/apple-earnings#section</link>'
+        f'<source url="https://www.reuters.com">Reuters</source><pubDate>{published_old}</pubDate></item>'
+        # Untrusted aggregator must be rejected.
+        f'<item><title>Apple stock could triple - Seeking Alpha</title>'
+        f'<link>https://seekingalpha.com/article/123</link>'
+        f'<source url="https://seekingalpha.com">Seeking Alpha</source><pubDate>{published_new}</pubDate></item>'
+        # Irrelevant non-economic story from an allowlisted publisher must be rejected.
+        f'<item><title>Best apple pie recipes for autumn baking - BBC</title>'
+        f'<link>https://www.bbc.com/food/apple-pie</link>'
+        f'<source url="https://www.bbc.com">BBC</source><pubDate>{published_new}</pubDate></item>'
+        f"</channel></rss>"
+    ).encode()
+
+    visa_rss = (
+        f"<rss><channel>"
+        f'<item><title>UK regulator to require Mastercard and Visa to provide detailed financial reports - CNBC</title>'
+        f'<link>https://www.cnbc.com/visa-regulator-report</link>'
+        f'<source url="https://www.cnbc.com">CNBC</source><pubDate>{published_new}</pubDate></item>'
+        # Ambiguous immigration visa story must be rejected.
+        f'<item><title>China extends visa-free policy to end-2028 - Reuters</title>'
+        f'<link>https://www.reuters.com/world/china-visa-free</link>'
+        f'<source url="https://www.reuters.com">Reuters</source><pubDate>{published_new}</pubDate></item>'
+        f"</channel></rss>"
+    ).encode()
+
+    petr_rss = (
+        f"<rss><channel>"
+        f'<item><title>Petrobras reporta lucro recorde e dividendos - Valor Econômico</title>'
+        f'<link>https://valor.globo.com/petrobras-lucro</link>'
+        f'<source url="https://valor.globo.com">Valor Econômico</source><pubDate>{published_new}</pubDate></item>'
+        # International publisher in BR feed must be rejected (whitelist isolation).
+        f'<item><title>Petrobras dividend update - Reuters</title>'
+        f'<link>https://www.reuters.com/petrobras-br-leak</link>'
+        f'<source url="https://www.reuters.com">Reuters</source><pubDate>{published_new}</pubDate></item>'
+        f"</channel></rss>"
+    ).encode()
+
+    seen_urls = []
+
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self, size): return self.payload[:size]
+
+    def urlopen(request, timeout):
+        assert timeout == 8
+        seen_urls.append(request.full_url)
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        q = qs["q"][0]
+        if '"AAPL"' in q:
+            assert qs["hl"] == ["en-US"] and qs["gl"] == ["US"] and qs["ceid"] == ["US:en"]
+            return Response(aapl_rss)
+        if '"Visa Inc"' in q:
+            assert qs["hl"] == ["en-US"] and qs["gl"] == ["US"] and qs["ceid"] == ["US:en"]
+            return Response(visa_rss)
+        assert '"PETR4"' in q
+        assert qs["hl"] == ["pt-BR"] and qs["gl"] == ["BR"] and qs["ceid"] == ["BR:pt-419"]
+        return Response(petr_rss)
+
+    monkeypatch.setattr(news.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(news, "extract_article_text", lambda url: "")
+
+    # 1. Without Jev: English articles stay visible with original attribution and "Evidência limitada"
+    #    (no invented sentiment), while BR control PETR4 is scored normally by the PT lexicon.
+    fallback = client.post("/api/news/analyze", json={"revision": 0}).json()
+    assert len(seen_urls) == 3
+    by_ticker = {article["tickers"][0]: article for article in fallback["articles"]}
+    assert set(by_ticker) == {"AAPL", "V", "PETR4"}
+    assert len(fallback["articles"]) == 3  # Duplicate AAPL URL deduplicated, untrusted & ambiguous dropped.
+
+    assert by_ticker["AAPL"]["provider"] == "Reuters"
+    assert by_ticker["AAPL"]["intensity"] == "Evidência limitada"
+    assert by_ticker["AAPL"]["evidence_count"] == 0
+    assert by_ticker["AAPL"]["score"] == 0.0
+    assert by_ticker["AAPL"]["importance_rank"] == 3
+
+    assert by_ticker["V"]["provider"] == "CNBC"
+    assert by_ticker["V"]["intensity"] == "Evidência limitada"
+    assert by_ticker["V"]["evidence_count"] == 0
+
+    assert by_ticker["PETR4"]["provider"] == "Valor Econômico"
+    assert by_ticker["PETR4"]["sentiment"] == "Otimista"
+
+    tone_by_ticker = {row["ticker"]: row for row in fallback["summary"]["tone"]}
+    assert tone_by_ticker["AAPL"]["state"] == "Evidência limitada"
+    assert tone_by_ticker["AAPL"]["mean"] is None
+    assert tone_by_ticker["V"]["state"] == "Evidência limitada"
+    assert tone_by_ticker["PETR4"]["state"] == "Com notícias"
+    assert fallback["summary"]["coverage"] == pytest.approx(0.4)
+    assert fallback["summary"]["score100"] == 100
+
+    # 2. With Jev enabled: English articles are classified with English instructions and contribute to coverage.
+    monkeypatch.setenv("TYPESAFE_API_KEY", "server-secret")
+    jev_instructions = []
+
+    def fake_jev(url, **kwargs):
+        instructions = kwargs["json"]["questions"]["sentiment"]["instructions"]
+        article = kwargs["json"]["state"]["article"]
+        jev_instructions.append((article, instructions))
+        if "Apple" in article:
+            return jev_response(0.85, 0.05, 0.10)
+        if "Visa" in article:
+            return jev_response(0.10, 0.70, 0.20)
+        return jev_response(0.80, 0.10, 0.10)
+
+    monkeypatch.setattr(news.requests, "post", fake_jev)
+    scored = client.post("/api/news/analyze", json={"revision": 0}).json()
+    assert len(jev_instructions) == 3
+    for article_text, instruction in jev_instructions:
+        if "Petrobras" in article_text:
+            assert "Brazilian Portuguese" in instruction
+        else:
+            assert "English financial" in instruction
+
+    scored_by_ticker = {article["tickers"][0]: article for article in scored["articles"]}
+    assert scored_by_ticker["AAPL"]["is_jev"] is True
+    assert scored_by_ticker["AAPL"]["sentiment"] == "Otimista"
+    assert scored_by_ticker["V"]["is_jev"] is True
+    assert scored_by_ticker["V"]["sentiment"] == "Pessimista"
+    assert scored_by_ticker["PETR4"]["is_jev"] is True
+    assert scored["summary"]["coverage"] == pytest.approx(1.0)
+    assert scored["summary"]["score100"] is not None
+
+
+def test_e2e_unavailable_international_source_partial_failure_and_refresh(client, context, monkeypatch):
+    import email.utils
+    import urllib.parse
+
+    context.selection = ["AAPL", "PETR4"]
+    context.portfolio.tickers = ["AAPL", "PETR4"]
+    context.portfolio.weights = {"AAPL": 0.5, "PETR4": 0.5}
+
+    published = email.utils.format_datetime(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=10))
+    petr_rss = (
+        f"<rss><channel>"
+        f'<item><title>Petrobras reporta lucro e dividendos - Valor Econômico</title>'
+        f'<link>https://valor.globo.com/petr-ok</link>'
+        f'<source url="https://valor.globo.com">Valor Econômico</source><pubDate>{published}</pubDate></item>'
+        f"</channel></rss>"
+    ).encode()
+    aapl_rss = (
+        f"<rss><channel>"
+        f'<item><title>Apple earnings beat Wall Street forecast - Financial Times</title>'
+        f'<link>https://www.ft.com/content/apple-ok</link>'
+        f'<source url="https://www.ft.com">Financial Times</source><pubDate>{published}</pubDate></item>'
+        f"</channel></rss>"
+    ).encode()
+
+    fail_us = True
+    calls = []
+
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self, size): return self.payload[:size]
+
+    def urlopen(request, timeout):
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        q = qs["q"][0]
+        calls.append(qs["hl"][0])
+        if '"AAPL"' in q:
+            if fail_us:
+                raise TimeoutError("EN-US feed unavailable")
+            return Response(aapl_rss)
+        return Response(petr_rss)
+
+    monkeypatch.setattr(news.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(news, "extract_article_text", lambda url: "")
+
+    initial = client.post("/api/news/analyze", json={"revision": 0}).json()
+    feeds = {feed["ticker"]: feed for feed in initial["feeds"]}
+    assert feeds["AAPL"]["ok"] is False
+    assert feeds["AAPL"]["recent_count"] == 0
+    assert feeds["PETR4"]["ok"] is True
+    assert feeds["PETR4"]["recent_count"] == 1
+    tone = {row["ticker"]: row for row in initial["summary"]["tone"]}
+    assert tone["AAPL"]["state"] == "Feed indisponível"
+    assert tone["AAPL"]["mean"] is None
+    assert tone["PETR4"]["state"] == "Com notícias"
+    assert initial["summary"]["coverage"] == pytest.approx(0.5)
+
+    # Refresh clears international caches and recovers when the US feed comes back.
+    fail_us = False
+    refreshed = client.post("/api/news/refresh", json={"revision": 0}).json()
+    feeds_after = {feed["ticker"]: feed for feed in refreshed["feeds"]}
+    assert feeds_after["AAPL"]["ok"] is True
+    assert feeds_after["AAPL"]["recent_count"] == 1
+    assert any(article["provider"] == "Financial Times" for article in refreshed["articles"])
+    assert calls.count("en-US") == 2
+    assert calls.count("pt-BR") == 2

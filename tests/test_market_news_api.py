@@ -100,3 +100,27 @@ def test_market_feed_failure_can_retry_and_differs_from_empty(client, monkeypatc
     response = client.post("/api/news/market")
     assert response.status_code == 200
     assert response.json()["articles"] == []
+
+
+def test_market_feed_stays_br_only_and_rejects_international_publishers(client, monkeypatch):
+    published = email.utils.format_datetime(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5))
+    br_item = (
+        f'<item><title>Ibovespa avança com juros - Valor Econômico</title>'
+        f'<source url="https://valor.globo.com">Valor Econômico</source>'
+        f'<link>https://valor.globo.com/ibov</link><pubDate>{published}</pubDate></item>'
+    )
+    intl_item = (
+        f'<item><title>Wall Street rises on earnings - Reuters</title>'
+        f'<source url="https://www.reuters.com">Reuters</source>'
+        f'<link>https://www.reuters.com/markets/us</link><pubDate>{published}</pubDate></item>'
+    )
+    xml = f"<rss><channel>{br_item}{intl_item}</channel></rss>".encode()
+
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self, size): return xml
+
+    monkeypatch.setattr(news.urllib.request, "urlopen", lambda req, timeout: Response())
+    data = client.post("/api/news/market").json()
+    assert [article["provider"] for article in data["articles"]] == ["Valor Econômico"]

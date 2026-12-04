@@ -18,7 +18,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
 
-from utils.assets import asset_metadata
+from utils.assets import asset_metadata, normalize_ticker
 from utils.cache import cache_data
 from utils.treasury_data import TREASURY_TITLES
 
@@ -140,6 +140,20 @@ TRUSTED_NEWS_SOURCES = {
     "investalk.bb.com.br": "InvesTalk",
     "analisa.genialinvestimentos.com.br": "Genial Analisa",
     "timesbrasil.com.br": "Times Brasil",
+}
+
+# Validated English-language international and US financial publishers for non-BR portfolio assets.
+INTERNATIONAL_TRUSTED_NEWS_SOURCES = {
+    "reuters.com": "Reuters",
+    "apnews.com": "AP News",
+    "cnbc.com": "CNBC",
+    "marketwatch.com": "MarketWatch",
+    "ft.com": "Financial Times",
+    "bbc.com": "BBC",
+    "bbc.co.uk": "BBC",
+    "bloomberg.com": "Bloomberg",
+    "wsj.com": "The Wall Street Journal",
+    "barrons.com": "Barron's",
 }
 
 
@@ -376,19 +390,51 @@ _TRUSTED_PROVIDER_NAMES = {
     "estadao e-investidor": "E-Investidor",
 }
 
+_INTERNATIONAL_TRUSTED_PROVIDER_NAMES = {
+    **{_fold_text(name): name for name in INTERNATIONAL_TRUSTED_NEWS_SOURCES.values()},
+    "reuters.com": "Reuters",
+    "ap": "AP News",
+    "associated press": "AP News",
+    "ap business": "AP News",
+    "bbc news": "BBC",
+    "bbc business": "BBC",
+    "bloomberg.com": "Bloomberg",
+    "bloomberg news": "Bloomberg",
+    "wsj": "The Wall Street Journal",
+    "wall street journal": "The Wall Street Journal",
+    "the wall street journal": "The Wall Street Journal",
+    "barrons": "Barron's",
+    "ft": "Financial Times",
+}
 
-def is_trusted_news_source(source_url="", provider="", link=""):
-    """Accept only validated Brazilian financial and market news sources."""
+
+def _matches_trusted_sources(sources, provider_names, source_url="", provider="", link=""):
     for candidate in (source_url, link):
         try:
             host = (urllib.parse.urlsplit(str(candidate or "").strip()).hostname or "").lower().removeprefix("www.")
         except ValueError:
             host = ""
-        if host and any(host == domain or host.endswith(f".{domain}") for domain in TRUSTED_NEWS_SOURCES):
+        if host and any(host == domain or host.endswith(f".{domain}") for domain in sources):
             return True
     if not str(source_url or "").strip():
-        return _fold_text(provider).strip() in _TRUSTED_PROVIDER_NAMES
+        return _fold_text(provider).strip() in provider_names
     return False
+
+
+def is_trusted_news_source(source_url="", provider="", link=""):
+    """Accept only validated Brazilian financial and market news sources."""
+    return _matches_trusted_sources(
+        TRUSTED_NEWS_SOURCES, _TRUSTED_PROVIDER_NAMES,
+        source_url=source_url, provider=provider, link=link,
+    )
+
+
+def is_trusted_international_news_source(source_url="", provider="", link=""):
+    """Accept only validated international/US financial news publishers."""
+    return _matches_trusted_sources(
+        INTERNATIONAL_TRUSTED_NEWS_SOURCES, _INTERNATIONAL_TRUSTED_PROVIDER_NAMES,
+        source_url=source_url, provider=provider, link=link,
+    )
 
 
 _GENERIC_ISSUER_WORDS = {
@@ -464,6 +510,74 @@ _ISSUER_ALIASES = {
     "BRAV": ("brava", "brava energia"),
 }
 
+_INTERNATIONAL_ISSUER_ALIASES = {
+    "AAPL": ("apple",),
+    "MSFT": ("microsoft",),
+    "NVDA": ("nvidia",),
+    "AMZN": ("amazon",),
+    "GOOGL": ("alphabet", "google"),
+    "GOOG": ("alphabet", "google"),
+    "META": ("meta platforms", "meta"),
+    "TSLA": ("tesla",),
+    "BRK-B": ("berkshire hathaway", "berkshire"),
+    "JPM": ("jpmorgan chase", "jpmorgan", "jp morgan"),
+    "V": ("visa inc", "visa"),
+    "MA": ("mastercard",),
+    "LLY": ("eli lilly", "lilly"),
+    "AVGO": ("broadcom",),
+    "WMT": ("walmart",),
+    "XOM": ("exxon mobil", "exxonmobil", "exxon"),
+    "UNH": ("unitedhealth", "unitedhealth group"),
+    "O": ("realty income",),
+    "DIS": ("walt disney", "disney"),
+    "KO": ("coca-cola", "coca cola"),
+    "PG": ("procter & gamble", "procter and gamble"),
+    "GE": ("ge aerospace", "general electric"),
+    "GS": ("goldman sachs",),
+    "MS": ("morgan stanley",),
+    "HD": ("home depot",),
+    "NU": ("nubank", "nu holdings"),
+    "TSM": ("tsmc", "taiwan semiconductor"),
+    "ASML": ("asml",),
+    "NVO": ("novo nordisk",),
+    "BTC-USD": ("bitcoin",),
+    "ETH-USD": ("ethereum",),
+}
+
+_INTERNATIONAL_QUERY_COMPANY = {
+    "AAPL": "Apple",
+    "MSFT": "Microsoft",
+    "NVDA": "Nvidia",
+    "AMZN": "Amazon",
+    "GOOGL": "Alphabet",
+    "GOOG": "Alphabet",
+    "META": "Meta Platforms",
+    "TSLA": "Tesla",
+    "BRK-B": "Berkshire Hathaway",
+    "JPM": "JPMorgan Chase",
+    "V": "Visa Inc",
+    "MA": "Mastercard",
+    "LLY": "Eli Lilly",
+    "AVGO": "Broadcom",
+    "WMT": "Walmart",
+    "XOM": "Exxon Mobil",
+    "UNH": "UnitedHealth",
+    "O": "Realty Income",
+    "DIS": "Walt Disney",
+    "KO": "Coca-Cola",
+    "PG": "Procter & Gamble",
+    "GE": "GE Aerospace",
+    "GS": "Goldman Sachs",
+    "MS": "Morgan Stanley",
+    "HD": "Home Depot",
+    "NU": "Nubank",
+    "TSM": "TSMC",
+    "ASML": "ASML",
+    "NVO": "Novo Nordisk",
+    "BTC-USD": "Bitcoin",
+    "ETH-USD": "Ethereum",
+}
+
 _NON_ECONOMIC_HEADLINE_TERMS = (
     "futebol", "paulistao", "brasileirao", "campeonato", "torneio",
     "copa do mundo", "olimpiada", "sub-17", "sub-20", "elenco", "superliga",
@@ -471,6 +585,9 @@ _NON_ECONOMIC_HEADLINE_TERMS = (
     "teatro", "cinema", "exposicao", "carnaval", "forum longevidade",
     "viver mais e melhor", "qualidade de vida", "saude fisica",
     "envelhecer", "envelhecimento",
+    "recipe", "recipes", "movie", "movies", "album", "concert",
+    "nfl", "nba", "mlb", "premier league", "champions league", "olympics",
+    "world cup", "immigration", "passport", "asylum", "migration",
 )
 
 _FINANCIAL_CONTEXT_TERMS = (
@@ -493,12 +610,34 @@ _FINANCIAL_CONTEXT_TERMS = (
     "unidade", "planta", "refinaria", "mineracao", "minerio", "petroleo",
     "celulose", "aco", "energia", "saneamento", "varejo", "fii", "fundo",
     "fundos", "carteira", "carteiras",
+    # English corporate & financial context terms for international/US feeds.
+    "stock", "stocks", "share", "shares", "equity", "equities", "nyse", "nasdaq",
+    "wall street", "dividend", "dividends", "buyback", "repurchase",
+    "profit", "profits", "loss", "losses", "earnings", "quarter", "quarterly",
+    "q1", "q2", "q3", "q4", "revenue", "sales", "margin", "margins",
+    "cash flow", "debt", "leverage", "forecast", "outlook", "price target",
+    "upgrade", "downgrade", "analyst", "analysts", "market", "markets",
+    "rally", "rallies", "surge", "surges", "jump", "jumps", "rise", "rises",
+    "gain", "gains", "fall", "falls", "drop", "drops", "slide", "slides",
+    "slump", "slumps", "tumble", "tumbles", "plunge", "plunges",
+    "acquisition", "merger", "antitrust", "regulator", "regulators",
+    "sec", "ftc", "doj", "fed", "federal reserve", "treasury", "bond", "bonds",
+    "yield", "yields", "etf", "reit", "filing", "10-q", "10-k",
+    "layoff", "layoffs", "buyout", "lawsuit", "sues", "countersues",
+    "settlement", "fine", "probe", "probes", "investigation",
+    "tariff", "tariffs", "export", "exports", "sanctions",
+    "partnership", "deal", "contract", "valuation", "investor", "investors",
+    "outperforms", "underperforms", "beat", "beats", "miss", "misses",
+    "financial", "financials", "bank", "banking", "payments", "semiconductor",
+    "chip", "chips", "cloud", "outage",
 )
 
 # Headline terms that still make a sports/culture story financially relevant.
 _HEADLINE_FINANCIAL_TERMS = (
     "acao", "acoes", "lucro", "prejuizo", "dividendo", "dividendos",
     "balanco", "resultado", "cotacao", "preco-alvo", "recomendacao", "cvm",
+    "stock", "stocks", "share", "shares", "earnings", "profit", "loss",
+    "revenue", "dividend", "sec", "buyback", "guidance",
 )
 
 
@@ -533,6 +672,8 @@ def _ticker_aliases(ticker):
     if clean in by_ticker:
         aliases.update(by_root.get(root, ()))
     for alias in _ISSUER_ALIASES.get(root, ()) if clean in by_ticker or clean in TICKER_TO_COMPANY else ():
+        aliases.add(_fold_text(alias))
+    for alias in _INTERNATIONAL_ISSUER_ALIASES.get(clean, ()):
         aliases.add(_fold_text(alias))
     company = TICKER_TO_COMPANY.get(clean) or asset_metadata(clean)["company"].split(" (")[0]
     empresa, _ = by_ticker.get(clean, ("", ""))
@@ -589,9 +730,21 @@ _VALE_VERBAL_RE = re.compile(
     r"(?:a\s+pena|mais|menos|quanto|comprar|vender|investir|apostar|entrar|manter|segurar|esperar|conferir|lembrar|destacar|ressaltar|notar|citar|mencionar|encarar|r\$|us\$|\d)"
 )
 
+_VISA_NON_COMPANY_RE = re.compile(
+    r"\b(?:student|work|tourist|travel|golden|onshore|h-?1b|immigration|entry|residency)\s+visas?\b"
+    r"|\bvisa(?:\s*-\s*free|\s+(?:free|fee|fees|restrictions?|policy|policies|rules?|waiver|waivers|ban|bans|overstay|overstays|application|applications|backlog|requirements?))\b"
+)
+
+_QUOTE_DIRECTORY_RE = re.compile(
+    r"\bstock\s+price,\s+news,\s+quote\s+&\s+history\b"
+    r"|\|\s*stock\s+price\s+&\s+latest\s+news\b"
+)
+
 
 def _contains_alias(folded_text, alias):
     text = _VALE_VERBAL_RE.sub(" ", folded_text) if alias == "vale" else folded_text
+    if alias == "visa":
+        text = _VISA_NON_COMPANY_RE.sub(" ", text)
     return _contains_term(text, alias)
 
 
@@ -601,7 +754,7 @@ def is_relevant_company_news(ticker, title, summary=""):
     if not clean:
         return False
     folded_title = _fold_text(title)
-    if not folded_title:
+    if not folded_title or _QUOTE_DIRECTORY_RE.search(folded_title):
         return False
     folded_summary = _fold_text(summary)
     combined = f"{folded_title} {folded_summary}".strip()
@@ -634,6 +787,21 @@ def is_relevant_company_news(ticker, title, summary=""):
     return has_financial_context
 
 
+def is_international_news_asset(ticker: str) -> bool:
+    """Return True for non-Brazilian (US/global) assets that use English international news feeds."""
+    clean = normalize_ticker(ticker)
+    if not clean or clean in TREASURY_TITLES:
+        return False
+    by_ticker, _ = _listed_issuer_index()
+    if clean in by_ticker:
+        return False
+    meta = asset_metadata(clean)
+    yahoo_symbol = str(meta.get("yahoo_symbol") or "").upper()
+    if yahoo_symbol.endswith(".SA"):
+        return False
+    return str(meta.get("currency") or "BRL").upper() != "BRL"
+
+
 def build_news_query(ticker):
     """Search exact tickers and issuer names; unknown tickers stay ticker-only."""
     terms = [f'"{ticker}"']
@@ -643,6 +811,27 @@ def build_news_query(ticker):
     if company != ticker:
         terms.append(f'"{company}"')
     return " OR ".join(terms)
+
+
+def build_international_news_query(ticker: str) -> str:
+    """Build a bounded English-language Google News query scoped to verified international publishers."""
+    clean = normalize_ticker(ticker)
+    meta_company = asset_metadata(clean)["company"].split(" (")[0].strip()
+    company = _INTERNATIONAL_QUERY_COMPANY.get(clean)
+    if not company:
+        company = meta_company if meta_company and meta_company != clean else TICKER_TO_COMPANY.get(clean, clean)
+
+    terms = []
+    if len(clean) > 2 or company == clean:
+        terms.append(f'"{clean}"')
+    if company and company != clean and f'"{company}"' not in terms:
+        terms.append(f'"{company}"')
+
+    subject = " OR ".join(terms)
+    if len(terms) > 1:
+        subject = f"({subject})"
+    sites = " OR ".join(f"site:{domain}" for domain in INTERNATIONAL_TRUSTED_NEWS_SOURCES)
+    return f"{subject} ({sites}) when:7d"
 
 
 NEWS_IMPORTANCE_LABELS = {1: "Baixa", 2: "Média", 3: "Alta"}
@@ -655,6 +844,9 @@ _MATERIAL_NEWS_TERMS = (
     "cvm", "cade", "banco central", "greve", "paralisac", "acidente",
     "vazamento", "rompimento", "interrupcao", "demissao em massa",
     "contrato bilionario", "capex",
+    "earnings", "profit", "loss", "revenue", "buyback", "acquisition", "merger",
+    "bankruptcy", "lawsuit", "antitrust", "10-q", "10-k", "layoff",
+    "investigation", "outage",
 )
 _CUSTOMER_TERMS = ("cliente", "consumidor", "usuario")
 _COMPLAINT_TERMS = (
@@ -714,12 +906,13 @@ def _article_url_key(url):
     ))
 
 
-def parse_rss_items(xml_data, now=None, trusted_only=False):
+def parse_rss_items(xml_data, now=None, trusted_only=False, source_validator=None):
     """Parse all recent unique entries returned by the feed, newest first."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     cutoff = now - datetime.timedelta(days=7)
     root = ET.fromstring(xml_data)
     candidates = []
+    validator = source_validator or is_trusted_news_source
 
     def text(item, tag):
         node = item.find(tag)
@@ -732,7 +925,7 @@ def parse_rss_items(xml_data, now=None, trusted_only=False):
         source_url = (source_node.attrib.get("url") or "").strip() if source_node is not None else ""
         if source and title.endswith(f" - {source}"):
             title = title[:-len(f" - {source}")]
-        if trusted_only and not is_trusted_news_source(source_url=source_url, provider=source, link=link):
+        if trusted_only and not validator(source_url=source_url, provider=source, link=link):
             continue
         try:
             published = email.utils.parsedate_to_datetime(raw_date)
