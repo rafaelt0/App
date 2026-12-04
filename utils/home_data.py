@@ -410,8 +410,9 @@ def compute_sector_ranking(
     shared `context` to rank many tickers of the same batch without re-cleaning
     the peer table for each one.
 
-    Returns one row per available multiple in MULTIPLES_CFG: Múltiplo, Valor,
-    Mediana Setor, Média Setor, Peers (n), Percentil, Veredicto.
+    Returns one row per available multiple in MULTIPLES_CFG with at least one
+    comparable peer in the same sector: Múltiplo, Valor, Mediana Setor,
+    Média Setor, Peers (n), Percentil, Veredicto.
 
     - Percentil is the share of sector peers this ticker outperforms on that
       multiple, with ties counted as half (midrank). The ticker's own issuer is
@@ -439,14 +440,12 @@ def compute_sector_ranking(
         # One share class per issuer, chosen among the classes reporting this multiple;
         # the ticker's own issuer never competes with itself.
         issuers, _labels, values = context.one_class[mult]
-        peer_mask = issuers != ticker_issuer
-        sector_mask = peer_mask & context.sector_mask(mult, setor)
-        # A sector with no comparable peer falls back to the whole market.
-        peer_values = values[sector_mask if sector_mask.any() else peer_mask]
+        sector_mask = (issuers != ticker_issuer) & context.sector_mask(mult, setor)
+        peer_values = values[sector_mask]
 
         n_peers = peer_values.size
         if n_peers == 0:
-            # Sem peers comparáveis não há percentil; a linha não é emitida.
+            # Sem peers comparáveis no setor não há percentil setorial; a linha não é emitida.
             continue
         if lower_better:
             beaten = (peer_values > val).sum()

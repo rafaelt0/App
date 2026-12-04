@@ -310,3 +310,110 @@ def test_small_sector_mean_is_not_trimmed():
 @pytest.mark.parametrize("ticker", ["TAEE11", "TAEE3", "TAEE4"])
 def test_issuer_key_groups_share_classes_by_root(ticker):
     assert home_data._issuer_of(ticker) == "TAEE"
+
+
+# 6. Sector abstention: zero comparable sector issuers never falls back to all-market.
+
+
+def _mixed_sector_universe():
+    return _b3(
+        [
+            ("SOLO3", "Nicho"),
+            ("SOLO4", "Nicho"),
+            ("SIDA3", "Siderurgia"),
+            ("SIDB3", "Siderurgia"),
+            ("SIDC3", "Siderurgia"),
+            ("BNCA3", "Bancos"),
+            ("BNCB3", "Bancos"),
+            ("BNCC3", "Bancos"),
+            ("BNCD3", "Bancos"),
+        ]
+    )
+
+
+def test_sole_sector_issuer_abstains_instead_of_falling_back_to_other_sectors():
+    b3 = _mixed_sector_universe()
+    peers_raw = pd.DataFrame(
+        {
+            "PL": ["5", "4", "8", "10", "12", "15", "20", "25", "30"],
+            "ROE": ["30", "31", "15", "12", "10", "8", "6", "5", "4"],
+            "Div_Yield": ["9", "9", "5", "4", "3", "2", "1", "1", "0"],
+            "Liq_2meses": ["1000", "9000", "500", "500", "500", "5000", "5000", "5000", "5000"],
+        },
+        index=b3["Ticker"],
+    )
+
+    ranking = compute_sector_ranking(peers_raw, "SOLO3", "Nicho", b3)
+    synthesis = build_analyst_synthesis(peers_raw, "SOLO3", "Nicho", b3, ranking=ranking)
+
+    assert ranking.empty
+    assert synthesis["veredicto"] == "DADOS INSUFICIENTES"
+    assert synthesis["indicadores_validos"] == 0
+    assert synthesis["categorias_validas"] == 0
+    assert synthesis["categorias"] == {}
+    assert synthesis["pontos_positivos"] == []
+    assert synthesis["pontos_negativos"] == []
+    assert synthesis["alertas"] == []
+
+
+def test_mixed_sector_abstains_per_indicator_without_peers_while_preserving_genuine_sector_peers():
+    b3 = _mixed_sector_universe()
+    # Siderurgia has 3 distinct issuers (SIDA3, SIDB3, SIDC3):
+    # - PL: SIDB3 is 0 (N/A) and SIDC3 is missing, leaving 0 comparable sector peers
+    #   even though Bancos has 4 valid PL issuers.
+    # - ROE & Div_Yield: SIDB3 and SIDC3 are valid peers, meeting the 3-observation minimum.
+    peers_raw = pd.DataFrame(
+        {
+            "PL": ["5", "4", "6", "0", None, "15", "20", "25", "30"],
+            "ROE": ["30", "31", "24", "16", "8", "50", "60", "70", "80"],
+            "Div_Yield": ["9", "9", "8", "4", "2", "20", "25", "30", "35"],
+        },
+        index=b3["Ticker"],
+    )
+
+    ranking = compute_sector_ranking(peers_raw, "SIDA3", "Siderurgia", b3)
+    synthesis = build_analyst_synthesis(peers_raw, "SIDA3", "Siderurgia", b3, ranking=ranking)
+
+    assert _names(ranking) == {"ROE (%)", "Div. Yield (%)"}
+    roe = _row(ranking, "ROE (%)")
+    dy = _row(ranking, "Div. Yield (%)")
+    assert roe["Peers (n)"] == 3
+    assert roe["Percentil"] == 100.0
+    assert roe["Mediana Setor"] == 16.0
+    assert dy["Peers (n)"] == 3
+    assert dy["Percentil"] == 100.0
+    assert dy["Mediana Setor"] == 4.0
+
+    assert set(synthesis["categorias"]) == {"Rentabilidade", "Yield"}
+    assert "Valuation" not in synthesis["categorias"]
+    assert synthesis["indicadores_validos"] == 2
+    assert synthesis["categorias_validas"] == 2
+    assert synthesis["veredicto"] == "ATRATIVO"
+
+
+def test_same_sector_control_preserves_three_observation_ranking_in_mixed_market():
+    b3 = _mixed_sector_universe()
+    # Control: SIDB3 and SIDC3 also report PL, so Siderurgia has 2 genuine peer issuers (n=3)
+    # on all three multiples; Bancos outliers must not affect Siderurgia stats.
+    peers_raw = pd.DataFrame(
+        {
+            "PL": ["5", "4", "6", "10", "14", "100", "120", "140", "160"],
+            "ROE": ["30", "31", "24", "16", "8", "50", "60", "70", "80"],
+            "Div_Yield": ["9", "9", "8", "4", "2", "20", "25", "30", "35"],
+        },
+        index=b3["Ticker"],
+    )
+
+    ranking = compute_sector_ranking(peers_raw, "SIDA3", "Siderurgia", b3)
+    synthesis = build_analyst_synthesis(peers_raw, "SIDA3", "Siderurgia", b3, ranking=ranking)
+
+    assert _names(ranking) == {"P/L", "ROE (%)", "Div. Yield (%)"}
+    pl = _row(ranking, "P/L")
+    assert pl["Peers (n)"] == 3
+    assert pl["Percentil"] == 100.0
+    assert pl["Mediana Setor"] == 10.0
+    assert pl["Média Setor"] == 10.0
+    assert set(synthesis["categorias"]) == {"Valuation", "Rentabilidade", "Yield"}
+    assert synthesis["indicadores_validos"] == 3
+    assert synthesis["categorias_validas"] == 3
+    assert synthesis["veredicto"] == "ATRATIVO"

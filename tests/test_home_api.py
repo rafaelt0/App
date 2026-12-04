@@ -198,6 +198,42 @@ def test_sector_percentiles_ties_and_minimum_observations():
     assert insufficient["categorias_validas"] == 0 and insufficient["details"] == []
 
 
+def test_build_analysis_abstains_from_all_market_fallback_for_missing_sector_peers():
+    universe = pd.DataFrame(
+        {
+            "Ticker": ["SOLO3", "SIDA3", "SIDB3", "SIDC3", "BNCA3", "BNCB3", "BNCC3", "BNCD3"],
+            "Setor": ["Nicho", "Siderurgia", "Siderurgia", "Siderurgia", "Bancos", "Bancos", "Bancos", "Bancos"],
+        }
+    )
+    peers = pd.DataFrame(
+        {
+            "PL": [5.0, 6.0, 0.0, None, 15.0, 20.0, 25.0, 30.0],
+            "ROE": [0.30, 0.24, 0.16, 0.08, 0.50, 0.60, 0.70, 0.80],
+            "Div_Yield": [0.09, 0.08, 0.04, 0.02, 0.20, 0.25, 0.30, 0.35],
+        },
+        index=universe["Ticker"],
+    )
+    raw = pd.DataFrame({"Setor": ["Nicho", "Siderurgia"]}, index=["SOLO3", "SIDA3"])
+
+    companies = {
+        company["ticker"]: company["synthesis"]
+        for company in home.build_analysis(raw, peers, ["SOLO3", "SIDA3"], universe)["companies"]
+    }
+
+    solo = companies["SOLO3"]
+    assert solo["veredicto"] == "DADOS INSUFICIENTES"
+    assert solo["categorias"] == {}
+    assert solo["details"] == []
+    assert solo["favorable_categories"] == 0
+
+    sida = companies["SIDA3"]
+    assert set(sida["categorias"]) == {"Rentabilidade", "Yield"}
+    assert [detail["label"] for detail in sida["details"]] == ["ROE (%)", "Div. Yield (%)"]
+    assert all(detail["observations"] == 3 for detail in sida["details"])
+    assert sida["favorable_categories"] == 2
+    assert sida["veredicto"] == "ATRATIVO"
+
+
 def test_comparison_availability_preserves_near_zero_boundary_and_missing_values():
     tickers = ["AAA3", "BBB4", "CCC3"]
     raw = pd.DataFrame({
