@@ -452,11 +452,61 @@ def test_html_to_text_and_rss_snippet_strip_google_duplicates_but_keep_ledes():
 
 def test_google_news_article_id_accepts_only_opaque_google_article_links():
     article_id = "CBMiY2h0dHBzOi8vaW5mb21vbmV5LmNvbS5ici9hLzE"
+    long_article_id = "CBMi" + ("A" * 716)
+    too_long_article_id = "CBMi" + ("A" * 1200)
     assert google_news_article_id(f"https://news.google.com/rss/articles/{article_id}?oc=5") == article_id
     assert google_news_article_id(f"https://news.google.com/articles/{article_id}") == article_id
+    assert google_news_article_id(f"https://news.google.com/rss/articles/{long_article_id}?oc=5") == long_article_id
+    assert google_news_article_id(f"https://news.google.com/rss/articles/{too_long_article_id}?oc=5") is None
     assert google_news_article_id("https://news.google.com/rss/articles/short") is None
     assert google_news_article_id("https://www.infomoney.com.br/story") is None
     assert google_news_article_id(f"https://evil.example/rss/articles/{article_id}") is None
+
+
+def test_resolve_google_news_url_uses_triple_nested_batchexecute_envelope(monkeypatch):
+    import json
+    import urllib.error
+    import urllib.parse
+    from utils import news
+
+    article_id = "CBMi" + ("X" * 640)
+    link = f"https://news.google.com/rss/articles/{article_id}?oc=5"
+    page = '<c-wiz><div data-n-a-ts="1796402082" data-n-a-sg="AdwtSYPSMdXaR8TE3c9Z_jL6zBAE"></div></c-wiz>'
+    batch = (
+        ')]}\'\n\n[["wrb.fr","Fbv4je",'
+        '"[\\"garturlres\\",\\"https://www.moneytimes.com.br/vale-ubs-bb/\\"]",'
+        'null,null,null,"generic"]]'
+    )
+
+    def strict_batchexecute(url, *, data=None, headers=None, deadline=None):
+        if "batchexecute" not in url:
+            return page
+        form = urllib.parse.parse_qs(data.decode("utf-8"))
+        envelope = json.loads(form["f.req"][0])
+        # Google batchexecute requires a 3-level nested array: [[["Fbv4je", payload]]]
+        if not (
+            isinstance(envelope, list)
+            and len(envelope) == 1
+            and isinstance(envelope[0], list)
+            and len(envelope[0]) == 1
+            and isinstance(envelope[0][0], list)
+            and len(envelope[0][0]) >= 2
+            and envelope[0][0][0] == "Fbv4je"
+        ):
+            raise urllib.error.HTTPError(url, 400, "Bad Request", {}, None)
+        inner = json.loads(envelope[0][0][1])
+        assert inner[0] == "garturlreq"
+        assert inner[2] == article_id
+        assert inner[3] == 1796402082
+        assert inner[4] == "AdwtSYPSMdXaR8TE3c9Z_jL6zBAE"
+        return batch
+
+    news.resolve_google_news_url.clear()
+    monkeypatch.setattr(news, "_google_news_request", strict_batchexecute)
+    try:
+        assert news.resolve_google_news_url(link) == "https://www.moneytimes.com.br/vale-ubs-bb/"
+    finally:
+        news.resolve_google_news_url.clear()
 
 
 def test_resolve_google_news_url_two_hop_success_and_fail_closed(monkeypatch):

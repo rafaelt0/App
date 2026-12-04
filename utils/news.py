@@ -185,7 +185,7 @@ def rss_snippet(title: str, description_html: str, provider: str = "") -> str:
 
 
 _GOOGLE_NEWS_HOST = "news.google.com"
-_GOOGLE_NEWS_ARTICLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{12,600}$")
+_GOOGLE_NEWS_ARTICLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{12,1200}$")
 _GOOGLE_NEWS_ARTICLE_PATH_RE = re.compile(r"^/(?:rss/)?articles/([^/?#]+)/?$")
 _GOOGLE_NEWS_TS_RE = re.compile(r'data-n-a-ts="(\d+)"')
 _GOOGLE_NEWS_SG_RE = re.compile(r'data-n-a-sg="([A-Za-z0-9_-]+)"')
@@ -335,7 +335,7 @@ def resolve_google_news_url(link: str) -> str:
             "null,null,null,null,null,0,1],\"X\",\"X\",1,[1,1,1],1,1,null,0,0,null,0],"
             f"\"{article_id}\",{timestamp},\"{signature}\"]",
         ]
-        form = "f.req=" + urllib.parse.quote(json.dumps([request_entry]))
+        form = "f.req=" + urllib.parse.quote(json.dumps([[request_entry]]))
         raw = _google_news_request(
             _GOOGLE_NEWS_BATCH_URL,
             data=form.encode("utf-8"),
