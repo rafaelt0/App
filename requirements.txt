@@ -10,5 +10,6 @@ beautifulsoup4==4.12.3
 requests==2.32.3
 python-bcb==0.4.0
 fastapi==0.142.2
+opentelemetry-api==1.45.3
 uvicorn==0.54.0
 
