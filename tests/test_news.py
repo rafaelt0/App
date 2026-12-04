@@ -4,15 +4,19 @@ import email.utils
 import pytest
 
 from utils.news import (
+    INTERNATIONAL_TRUSTED_NEWS_SOURCES,
     TICKER_TO_COMPANY,
     TRUSTED_NEWS_SOURCES,
     aggregate_ticker_sentiment,
     analise_sentimento_pln,
+    build_international_news_query,
     build_news_query,
     google_news_article_id,
     has_scoring_evidence,
     html_to_text,
+    is_international_news_asset,
     is_relevant_company_news,
+    is_trusted_international_news_source,
     is_trusted_news_source,
     merge_shared_articles,
     parse_rss_items,
@@ -665,3 +669,84 @@ def test_resolve_google_news_url_rejects_private_ip_targets(monkeypatch):
         assert news.resolve_google_news_url(link) == ""
     finally:
         news.resolve_google_news_url.clear()
+
+
+def test_international_news_asset_routing_preserves_br_and_routes_us_global():
+    for br_ticker in ("PETR4", "VALE3", "WEGE3", "HGLG11", "BOVA11", "IVVB11", "AAPL34", "TESOURO-IPCA", "CDI", "^BVSP"):
+        assert is_international_news_asset(br_ticker) is False
+    for intl_ticker in ("AAPL", "MSFT", "NVDA", "V", "O", "BRK-B", "ASML", "TLT", "SPY", "BTC-USD", "SAP.DE"):
+        assert is_international_news_asset(intl_ticker) is True
+
+
+def test_international_news_query_construction_and_ambiguous_ticker_disambiguation():
+    aapl_query = build_international_news_query("AAPL")
+    assert '"AAPL"' in aapl_query
+    assert '"Apple"' in aapl_query
+    assert "site:reuters.com" in aapl_query
+    assert "when:7d" in aapl_query
+
+    # Short ambiguous tickers omit bare one-letter ticker tokens when issuer name is known.
+    visa_query = build_international_news_query("V")
+    assert '"Visa Inc"' in visa_query
+    assert '"V"' not in visa_query
+    assert "site:reuters.com" in visa_query
+
+    realty_query = build_international_news_query("O")
+    assert '"Realty Income"' in realty_query
+    assert '"O"' not in realty_query
+
+    unknown_query = build_international_news_query("ACME")
+    assert unknown_query.startswith('"ACME" (')
+    assert "when:7d" in unknown_query
+
+
+def test_international_trusted_sources_are_isolated_from_br_whitelist():
+    for domain, label in INTERNATIONAL_TRUSTED_NEWS_SOURCES.items():
+        assert is_trusted_international_news_source(source_url=f"https://{domain}") is True
+        assert is_trusted_international_news_source(source_url=f"https://www.{domain}") is True
+        assert is_trusted_international_news_source(provider=label) is True
+        # Strict isolation: BR whitelist (used by Home headlines and price targets) rejects international domains.
+        assert is_trusted_news_source(source_url=f"https://{domain}") is False
+
+    # Rejects lookalikes, spoofed provider names, and aggregators.
+    assert is_trusted_international_news_source(source_url="https://reuters.com.evil.example/story") is False
+    assert is_trusted_international_news_source(source_url="https://evil.example/story", provider="Reuters") is False
+    assert is_trusted_international_news_source(source_url="https://finance.yahoo.com/news/aapl", provider="Yahoo Finance") is False
+    assert is_trusted_international_news_source(source_url="https://seekingalpha.com/news/1", provider="Seeking Alpha") is False
+    assert is_trusted_international_news_source(source_url="https://valor.globo.com/financas") is False
+
+    now = datetime.datetime(2025, 1, 8, 12, tzinfo=datetime.timezone.utc)
+    xml = b'''<rss><channel>
+      <item>
+        <title>Apple reports record quarterly revenue - Reuters</title>
+        <link>https://news.google.com/rss/articles/intl1</link>
+        <source url="https://www.reuters.com">Reuters</source>
+        <pubDate>Wed, 08 Jan 2025 11:00:00 GMT</pubDate>
+      </item>
+      <item>
+        <title>Apple stock could soar 500% - Seeking Alpha</title>
+        <link>https://news.google.com/rss/articles/intl2</link>
+        <source url="https://seekingalpha.com">Seeking Alpha</source>
+        <pubDate>Wed, 08 Jan 2025 11:30:00 GMT</pubDate>
+      </item>
+    </channel></rss>'''
+    items = parse_rss_items(xml, now=now, trusted_only=True, source_validator=is_trusted_international_news_source)
+    assert [(item["title"], item["provider"]) for item in items] == [
+        ("Apple reports record quarterly revenue", "Reuters")
+    ]
+
+
+def test_international_company_relevance_filters_english_business_and_ambiguous_names():
+    assert is_relevant_company_news("AAPL", "Apple reports record quarterly revenue and raises dividend") is True
+    assert is_relevant_company_news("MSFT", "Microsoft Outlook outage could cost nearly $500 million in lost revenue") is True
+    assert is_relevant_company_news("V", "UK regulator to require Mastercard and Visa to provide detailed financial reports") is True
+    assert is_relevant_company_news("O", "Realty Income Corp. stock outperforms competitors despite losses on the day") is True
+    assert is_relevant_company_news("GOOGL", "Alphabet shares surge after cloud earnings beat Wall Street estimates") is True
+
+    # Rejects immigration visa stories, recipes, sports, and quote-directory pages.
+    assert is_relevant_company_news("V", "China extends visa-free policy to end-2028") is False
+    assert is_relevant_company_news("V", "Australia imposes $1,000 onshore visa fee to curb migration, visa overstays") is False
+    assert is_relevant_company_news("V", "EU ministers agree to further tighten visa restrictions for Russians") is False
+    assert is_relevant_company_news("AAPL", "Best apple pie recipes for autumn baking") is False
+    assert is_relevant_company_news("O", "Realty Income Corporation (0KUE.L) | Stock Price & Latest News") is False
+    assert is_relevant_company_news("MSFT", "Premier League highlights and weekend football fixtures") is False
