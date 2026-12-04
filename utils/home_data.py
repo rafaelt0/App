@@ -95,6 +95,7 @@ def build_analyst_synthesis(
         "pontos_negativos": [],
         "alertas": [],
         "categorias": {},
+        "categorias_percentil_exato": {},
         "indicadores_validos": 0,
         "categorias_validas": 0,
         "veredicto": "DADOS INSUFICIENTES",
@@ -116,6 +117,7 @@ def build_analyst_synthesis(
     if ranking.empty:
         return empty_result
 
+    raw_percentiles = dict(ranking.attrs.get("raw_percentiles") or {})
     ranking = ranking.copy()
     for column in ("Valor", "Percentil", "Peers (n)"):
         ranking[column] = pd.to_numeric(ranking[column], errors="coerce")
@@ -129,15 +131,21 @@ def build_analyst_synthesis(
     negative_points = []
     neutral_points = []
     categories = {}
+    raw_category_percentiles = {}
     for category in dict.fromkeys(config[3] for config in MULTIPLES_CFG):
         category_rows = eligible[eligible["Categoria"] == category]
         if category_rows.empty:
             continue
 
-        percentile = round(float(category_rows["Percentil"].median()), 1)
-        if percentile >= 70:
+        raw_metric_values = [
+            float(raw_percentiles.get(str(name), float(pct)))
+            for name, pct in category_rows[["Múltiplo", "Percentil"]].itertuples(index=False, name=None)
+        ]
+        raw_category_pct = float(np.median(raw_metric_values))
+        percentile = round(raw_category_pct, 1)
+        if raw_category_pct >= 70:
             verdict = "Favorável"
-        elif percentile >= 40:
+        elif raw_category_pct >= 40:
             verdict = "Neutro"
         else:
             verdict = "Desfavorável"
@@ -146,6 +154,7 @@ def build_analyst_synthesis(
             "veredicto": verdict,
             "indicadores_validos": len(category_rows),
         }
+        raw_category_percentiles[category] = raw_category_pct
 
         for name, value, peers_count, metric_percentile in category_rows[
             ["Múltiplo", "Valor", "Peers (n)", "Percentil"]
@@ -153,7 +162,9 @@ def build_analyst_synthesis(
             name = str(name)
             value = float(value)
             peers_count = int(peers_count)
+            other_issuers = peers_count - 1
             metric_percentile = float(metric_percentile)
+            raw_metric_pct = float(raw_percentiles.get(name, metric_percentile))
             is_percentage = name.endswith(" (%)")
             display_name = name[:-4] if is_percentage else name
             display_value = value * 100 if is_percentage else value
@@ -166,13 +177,13 @@ def build_analyst_synthesis(
             )
             tooltip = (
                 f"{display_name}: valor {formatted_value}; "
-                f"percentil {metric_percentile:.1f}; {peers_count} observações "
-                "do setor, incluindo o ticker analisado."
+                f"percentil {metric_percentile:.1f}; {other_issuers} outros emissores "
+                f"do setor ({peers_count} observações, incluindo o ticker analisado)."
             )
             signal = (label, tooltip)
-            if metric_percentile >= 70:
+            if raw_metric_pct >= 70:
                 positive_points.append(signal)
-            elif metric_percentile >= 40:
+            elif raw_metric_pct >= 40:
                 neutral_points.append(signal)
             else:
                 negative_points.append(signal)
@@ -198,6 +209,7 @@ def build_analyst_synthesis(
         "pontos_negativos": negative_points,
         "alertas": neutral_points,
         "categorias": categories,
+        "categorias_percentil_exato": raw_category_percentiles,
         "indicadores_validos": len(eligible),
         "categorias_validas": categories_valid,
         "veredicto": verdict,
@@ -265,7 +277,6 @@ def get_sector_peers():
         for src, dest in FUNDAMENTUS_RENAME.items():
             if src in raw.columns:
                 df2[dest] = raw[src]
-        df2 = df2.drop_duplicates(keep="first")
         df2 = df2[~df2.index.duplicated(keep="first")]
         return df2
     except Exception:
@@ -286,21 +297,25 @@ def _issuer_roots(index) -> np.ndarray:
 def _share_class_arrays(frame: pd.DataFrame, multiple: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One share class per issuer among the rows reporting ``multiple``.
 
-    Returns ``(issuers, labels, values)`` already sorted by liquidity, so a
-    caller only has to mask the issuer it is ranking. Keeping the earlier row on
-    ties reproduces ``_one_class_per_issuer`` without re-sorting per ticker.
+    Returns ``(issuers, labels, values)`` choosing the class with highest usable
+    liquidity (finite and non-negative), then deterministic ascending ticker
+    order for equal or missing liquidity.
     """
     positions = np.flatnonzero(frame[multiple].notna().to_numpy())
     if positions.size == 0:
         empty = np.array([], dtype=object)
         return empty, empty, np.array([], dtype=float)
+    tickers = frame.index.to_numpy()[positions]
+    ticker_keys = [str(ticker).strip().upper() for ticker in tickers]
     if LIQUIDITY_COL in frame.columns:
         liquidity = frame[LIQUIDITY_COL].to_numpy(dtype=float)[positions]
-        # Missing liquidity sorts after every observed class.
-        keys = np.where(np.isnan(liquidity), np.inf, -liquidity)
+        usable = np.isfinite(liquidity) & (liquidity >= 0)
+        # Missing or non-usable liquidity sorts after every usable class.
+        liq_keys = np.where(usable, -liquidity, np.inf)
     else:
-        keys = np.zeros(positions.size)
-    ordered = positions[np.lexsort((np.arange(positions.size), keys))]
+        liq_keys = np.zeros(positions.size, dtype=float)
+    order = sorted(range(positions.size), key=lambda idx: (float(liq_keys[idx]), ticker_keys[idx]))
+    ordered = positions[order]
     issuers = _issuer_roots(frame.index)
     duplicated = pd.Series(issuers[ordered]).duplicated(keep="first").to_numpy()
     chosen = ordered[~duplicated]
@@ -320,36 +335,41 @@ class SectorContext:
 
     ``compute_sector_ranking`` runs once per ticker. Everything that only
     depends on the peer table — numeric cleaning, the negative-equity and
-    outlier masks, issuer roots, the most liquid share class per issuer for
-    each multiple, and the sector membership map — is computed here once and
-    shared, which is what makes a 20-ticker analysis cheap.
+    outlier masks, the sector membership map, and per-sector one-class
+    selections — is computed once and shared, which is what makes a 20-ticker
+    analysis cheap.
     """
 
-    __slots__ = ("peers", "columns", "one_class", "sectors", "_sector_masks")
+    __slots__ = ("peers", "columns", "sectors", "_sector_one_class")
 
-    def __init__(self, peers, columns, one_class, sectors):
+    def __init__(self, peers, columns, sectors):
         self.peers = peers
         self.columns = columns
-        self.one_class = one_class
         self.sectors = sectors
-        self._sector_masks: dict[tuple[str, str], np.ndarray] = {}
+        self._sector_one_class: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
     @property
     def empty(self) -> bool:
         return self.peers is None or self.peers.empty
 
-    def sector_mask(self, multiple: str, setor: str) -> np.ndarray:
-        """Boolean mask of the share-class rows that belong to ``setor``."""
+    def sector_one_class(self, multiple: str, setor: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """One share class per issuer chosen after limiting ``peers`` to ``setor``."""
         key = (multiple, setor)
-        mask = self._sector_masks.get(key)
-        if mask is None:
-            members = self.sectors.get(setor) if setor in self.sectors else None
-            mask = pd.Index(self.one_class[multiple][1]).isin(members if members is not None else [])
-            self._sector_masks[key] = mask
-        return mask
+        cached = self._sector_one_class.get(key)
+        if cached is not None:
+            return cached
+        members = self.sectors.get(setor) if setor in self.sectors else None
+        if self.empty or not members or multiple not in self.columns:
+            empty = np.array([], dtype=object)
+            result = (empty, empty, np.array([], dtype=float))
+        else:
+            in_sector = self.peers.index.isin(members)
+            result = _share_class_arrays(self.peers.loc[in_sector], multiple)
+        self._sector_one_class[key] = result
+        return result
 
 
-EMPTY_SECTOR_CONTEXT = SectorContext(None, (), {}, {})
+EMPTY_SECTOR_CONTEXT = SectorContext(None, (), {})
 
 
 def sector_context(peers_raw, b3_data) -> SectorContext:
@@ -359,6 +379,7 @@ def sector_context(peers_raw, b3_data) -> SectorContext:
     cols_available = [c for c in COLS_NEEDED if c in peers_raw.columns]
     aux_available = [c for c in AUX_COLS if c in peers_raw.columns]
     peers_df = peers_raw[cols_available + aux_available].copy()
+    peers_df = peers_df[~peers_df.index.duplicated(keep="first")]
     for col in cols_available + aux_available:
         peers_df[col] = clean_numeric_column(peers_df[col])
 
@@ -390,8 +411,7 @@ def sector_context(peers_raw, b3_data) -> SectorContext:
 
     has_value = peers_df[cols_available].notna().any(axis=1).to_numpy()
     peers_df = peers_df[has_value]
-    one_class = {mult: _share_class_arrays(peers_df, mult) for mult in cols_available}
-    return SectorContext(peers_df, tuple(cols_available), one_class, _sector_membership(b3_data))
+    return SectorContext(peers_df, tuple(cols_available), _sector_membership(b3_data))
 
 
 def compute_sector_ranking(
@@ -410,8 +430,9 @@ def compute_sector_ranking(
     shared `context` to rank many tickers of the same batch without re-cleaning
     the peer table for each one.
 
-    Returns one row per available multiple in MULTIPLES_CFG: Múltiplo, Valor,
-    Mediana Setor, Média Setor, Peers (n), Percentil, Veredicto.
+    Returns one row per available multiple in MULTIPLES_CFG with at least one
+    comparable peer in the same sector: Múltiplo, Valor, Mediana Setor,
+    Média Setor, Peers (n), Percentil, Veredicto.
 
     - Percentil is the share of sector peers this ticker outperforms on that
       multiple, with ties counted as half (midrank). The ticker's own issuer is
@@ -432,28 +453,26 @@ def compute_sector_ranking(
 
     ticker_issuer = _issuer_of(ticker)
     rows = []
+    raw_percentiles: dict[str, float] = {}
     for mult, name, lower_better, categoria in MULTIPLES_CFG:
         if mult not in context.columns or pd.isna(peers_df.loc[ticker, mult]):
             continue
         val = float(peers_df.loc[ticker, mult])
-        # One share class per issuer, chosen among the classes reporting this multiple;
+        # One share class per issuer, chosen after restricting to the same sector;
         # the ticker's own issuer never competes with itself.
-        issuers, _labels, values = context.one_class[mult]
-        peer_mask = issuers != ticker_issuer
-        sector_mask = peer_mask & context.sector_mask(mult, setor)
-        # A sector with no comparable peer falls back to the whole market.
-        peer_values = values[sector_mask if sector_mask.any() else peer_mask]
+        issuers, _labels, values = context.sector_one_class(mult, setor)
+        peer_values = values[issuers != ticker_issuer]
 
         n_peers = peer_values.size
         if n_peers == 0:
-            # Sem peers comparáveis não há percentil; a linha não é emitida.
+            # Sem peers comparáveis no setor não há percentil setorial; a linha não é emitida.
             continue
         if lower_better:
             beaten = (peer_values > val).sum()
         else:
             beaten = (peer_values < val).sum()
         ties = (peer_values == val).sum()
-        pct = (beaten + 0.5 * ties) / n_peers * 100
+        pct = float((beaten + 0.5 * ties) / n_peers * 100)
 
         observed = np.append(peer_values, val)
 
@@ -464,6 +483,7 @@ def compute_sector_ranking(
         else:
             veredicto = "Desfavorável"
 
+        raw_percentiles[name] = pct
         rows.append(
             {
                 "Categoria": categoria,
@@ -472,9 +492,11 @@ def compute_sector_ranking(
                 "Mediana Setor": round(float(np.median(observed)), 2),
                 "Média Setor": round(float(trim_mean(observed, TRIM_PROPORTION)), 2),
                 "Peers (n)": n_peers + 1,
-                "Percentil": round(float(pct), 1),
+                "Percentil": round(pct, 1),
                 "Veredicto": veredicto,
             }
         )
 
-    return pd.DataFrame(rows)
+    result = pd.DataFrame(rows)
+    result.attrs["raw_percentiles"] = raw_percentiles
+    return result

@@ -123,13 +123,13 @@ button.hm-head:disabled { border: 0; color: var(--text-3); }
 .link-btn:hover { text-decoration: underline; }
 .inst-targets a { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-3); text-underline-offset: 2px; }
 .inst-targets a:hover { color: var(--amber); text-decoration-color: var(--amber); }
-.synth-table td { min-width: 104px; }
+.synth-table td { min-width: 124px; }
 .pctl { display: inline-flex; align-items: center; gap: 6px; }
 .pctl-track { position: relative; width: 52px; height: 6px; border: 1px solid var(--line-3); }
 .pctl-track span { position: absolute; inset: 0 auto 0 0; background: var(--text-3); }
 .pctl.is-fav .pctl-track span { background: var(--text-2); }
 .pctl.is-unfav .pctl-track span { background: var(--amber); }
-.pctl-text { min-width: 18px; font-size: 11px; text-align: right; }
+.pctl-text { min-width: 34px; font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; }
 .pctl-verdict { color: var(--text-3); font-size: 10px; }
 .pctl.is-fav .pctl-verdict { color: var(--text); }
 .pctl.is-unfav .pctl-verdict { color: var(--amber); }

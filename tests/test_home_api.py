@@ -198,6 +198,86 @@ def test_sector_percentiles_ties_and_minimum_observations():
     assert insufficient["categorias_validas"] == 0 and insufficient["details"] == []
 
 
+def test_build_analysis_abstains_from_all_market_fallback_for_missing_sector_peers():
+    universe = pd.DataFrame(
+        {
+            "Ticker": ["SOLO3", "SIDA3", "SIDB3", "SIDC3", "BNCA3", "BNCB3", "BNCC3", "BNCD3"],
+            "Setor": ["Nicho", "Siderurgia", "Siderurgia", "Siderurgia", "Bancos", "Bancos", "Bancos", "Bancos"],
+        }
+    )
+    peers = pd.DataFrame(
+        {
+            "PL": [5.0, 6.0, 0.0, None, 15.0, 20.0, 25.0, 30.0],
+            "ROE": [0.30, 0.24, 0.16, 0.08, 0.50, 0.60, 0.70, 0.80],
+            "Div_Yield": [0.09, 0.08, 0.04, 0.02, 0.20, 0.25, 0.30, 0.35],
+        },
+        index=universe["Ticker"],
+    )
+    raw = pd.DataFrame({"Setor": ["Nicho", "Siderurgia"]}, index=["SOLO3", "SIDA3"])
+
+    companies = {
+        company["ticker"]: company["synthesis"]
+        for company in home.build_analysis(raw, peers, ["SOLO3", "SIDA3"], universe)["companies"]
+    }
+
+    solo = companies["SOLO3"]
+    assert solo["veredicto"] == "DADOS INSUFICIENTES"
+    assert solo["categorias"] == {}
+    assert solo["details"] == []
+    assert solo["favorable_categories"] == 0
+
+    sida = companies["SIDA3"]
+    assert set(sida["categorias"]) == {"Rentabilidade", "Yield"}
+    assert [detail["label"] for detail in sida["details"]] == ["ROE (%)", "Div. Yield (%)"]
+    assert all(detail["observations"] == 3 for detail in sida["details"])
+    assert sida["favorable_categories"] == 2
+    assert sida["veredicto"] == "ATRATIVO"
+
+
+def test_build_analysis_exposes_unrounded_percentiles_and_peer_counts_at_boundaries():
+    # 30 wins out of 43 peers => 69.767...% (displays 69.8, Neutro)
+    # 142 wins out of 203 peers => 69.9507...% (rounds to 70.0, still strictly < 70 => Neutro)
+    from itertools import product
+
+    letters = [a + b for a, b in product("ABCDEFGHIJKLMNOPQRSTUVWXYZ", repeat=2)]
+    tickers = [f"{prefix}Q3" for prefix in letters[:204]]
+    universe = pd.DataFrame({"Ticker": tickers, "Setor": ["Indústria"] * len(tickers)})
+    pl = [10.0] + [11.0] * 142 + [9.0] * 61
+    pvp = [10.0] + [11.0] * 30 + [9.0] * 13 + [None] * 160
+    roe = [0.20] + [0.10] * 142 + [0.30] * 61
+    peers = pd.DataFrame({"PL": pl, "PVP": pvp, "ROE": roe}, index=tickers)
+    raw = pd.DataFrame({"Setor": ["Indústria"]}, index=[tickers[0]])
+
+    synthesis = home.build_analysis(raw, peers, [tickers[0]], universe)["companies"][0]["synthesis"]
+
+    valuation = synthesis["categorias"]["Valuation"]
+    expected_pl = 142 / 203 * 100
+    expected_pvp = 30 / 43 * 100
+    expected_val_median = (expected_pl + expected_pvp) / 2
+    assert valuation["veredicto"] == "Neutro"
+    assert valuation["percentil"] == round(expected_val_median, 1)
+    assert valuation["percentil_exato"] == pytest.approx(expected_val_median)
+
+    rent = synthesis["categorias"]["Rentabilidade"]
+    assert rent["veredicto"] == "Neutro"
+    assert rent["percentil"] == 70.0
+    assert rent["percentil_exato"] == pytest.approx(expected_pl)
+    assert rent["percentil_exato"] < 70
+
+    by_label = {detail["label"]: detail for detail in synthesis["details"]}
+    assert by_label["P/L"]["peers"] == 203
+    assert by_label["P/L"]["observations"] == 204
+    assert by_label["P/L"]["percentile"] == 70.0
+    assert by_label["P/L"]["percentile_raw"] == pytest.approx(expected_pl)
+    assert by_label["P/L"]["verdict"] == "Neutro"
+
+    assert by_label["P/VP"]["peers"] == 43
+    assert by_label["P/VP"]["observations"] == 44
+    assert by_label["P/VP"]["percentile"] == 69.8
+    assert by_label["P/VP"]["percentile_raw"] == pytest.approx(expected_pvp)
+    assert by_label["P/VP"]["verdict"] == "Neutro"
+
+
 def test_comparison_availability_preserves_near_zero_boundary_and_missing_values():
     tickers = ["AAA3", "BBB4", "CCC3"]
     raw = pd.DataFrame({

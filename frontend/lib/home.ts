@@ -25,7 +25,7 @@ export type Consensus = {
   has_institutional_targets?: boolean;
   institutional_sources?: string[];
 };
-type SynthesisDetail = {label:string;value:number;unit:"percent"|"multiple";median:number;mean:number;observations:number;percentile:number;verdict:string;category:string};
+type SynthesisDetail = {label:string;value:number;unit:"percent"|"multiple";median:number;mean:number;peers?:number;observations:number;percentile:number;percentile_raw?:number;verdict:string;category:string};
 type PriceUnit = "money" | "points";
 type ContractInfo = {symbol:string|null;expiry:string|null;unit:string|null;open_interest:number|null};
 type FundLeverage = {net_debt_to_ebitda:number|null;debt_to_market_cap:number|null};
@@ -62,7 +62,7 @@ export type Company = {
   indicator_available:Record<string,boolean>;
   metric_groups:Record<string,(Metric & {classification:string|null})[]>;
   health:{metrics:Metric[];diagnostics:{status:"negative"|"warning"|"positive";text:string}[]};
-  synthesis:{sector:string|null;categorias:Record<string,{percentil:number;veredicto:string;indicadores_validos:number}>;categorias_validas:number;indicadores_validos:number;favorable_categories:number;details:SynthesisDetail[]};
+  synthesis:{sector:string|null;categorias:Record<string,{percentil:number;percentil_exato?:number;veredicto:string;indicadores_validos:number}>;categorias_validas:number;indicadores_validos:number;favorable_categories:number;details:SynthesisDetail[]};
 };
 export type HomeResult = {id:string;revision:number;requested_tickers:string[];missing_tickers:string[];companies:Company[];health_summary:string;consensus:Consensus;comparison_indicators:{key:string;label:string;unit:"multiple"|"percent"}[]};
 type Suggestions = {tickers:string[];count:number;autopick:string[];source:string};

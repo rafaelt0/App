@@ -46,3 +46,18 @@ export function formatCompactValue(value: unknown, unit: Unit = "number", digits
 export function formatPercent(value: unknown, digits = 1): string {
   return formatValue(value, "fraction", digits);
 }
+
+/**
+ * Formats a synthesis percentile (0-100) with one decimal place while staying
+ * strictly below the 70 and 40 thresholds whenever the unrounded value is below them.
+ */
+export function formatSynthesisPercentile(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return missingValue;
+  for (const threshold of [70, 40]) {
+    if (value < threshold && Number(value.toFixed(1)) >= threshold) {
+      if (Number(value.toFixed(2)) < threshold) return formatValue(value, "number", 2);
+      return `< ${threshold}`;
+    }
+  }
+  return formatValue(value, "number", 1);
+}
