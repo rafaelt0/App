@@ -171,14 +171,29 @@ export default function HomePage() {
   const primaryCta = selection.length === 1 ? `Analisar ${selection[0]}` : `Comparar ${selection.length} ativos`;
   const analyzeLabel = busy ? "Analisando…" : ready ? "Atualizar análise" : primaryCta;
   const undo = sectorUndo?.revision === session.revision ? sectorUndo : null;
+  const cue = busy
+    ? { tone: "busy" as const, glyph: "◐", label: "Analisando", text: `Buscando indicadores, comparação setorial e preços-alvo para ${selection.join(", ")}…` }
+    : analysisError
+      ? { tone: "error" as const, glyph: "✕", label: "Falha na análise", text: `Não foi possível concluir a análise. Revise o aviso abaixo e clique em “Tentar novamente” ou em “${primaryCta}”.` }
+      : selection.length === 0
+        ? { tone: "empty" as const, glyph: "○", label: "Seleção vazia", text: "Selecione um ou mais ativos pela busca, lista rápida, favoritos ou mapa; depois clique em Analisar." }
+        : ready
+          ? { tone: "ready" as const, glyph: "✓", label: "Análise atualizada", text: `Exibindo indicadores atuais para ${selection.length === 1 ? selection[0] : `${selection.length} ativos`}. Use “Atualizar análise” quando quiser buscar novamente.` }
+          : result
+            ? { tone: "stale" as const, glyph: "!", label: "Seleção alterada", text: `O resultado anterior foi ocultado. Clique em “${primaryCta}” para carregar os indicadores atuais.` }
+            : { tone: "pending" as const, glyph: "▸", label: selection.length === 1 ? "Pronto para analisar" : "Pronto para comparar", text: `Seleção com ${selection.length === 1 ? selection[0] : `${selection.length} ativos`}. Clique em “${primaryCta}” para buscar indicadores e preços-alvo.` };
 
   return <div className="desk desk-home">
     <div className="home-main">
     <Monitor selection={selection} stocks={stocks} watchlist={session.watchlist} ready={ready} busy={disabled}
       picker={<>
         <StockPicker selection={selection} action={selection.length ? "Adicionar" : "Selecionar"} disabled={disabled || selection.length >= MAX_SELECTION} onChoose={ticker => addStock(ticker)} />
-        {!!selection.length && <button type="button" className={ready ? undefined : "primary"} disabled={disabled} aria-busy={busy} onClick={() => void run("analyze", true)}>{analyzeLabel}</button>}
+        {!!selection.length && <button type="button" className={ready ? "monitor-cta" : "monitor-cta primary"} disabled={disabled} aria-busy={busy} onClick={() => void run("analyze", true)}>{analyzeLabel}</button>}
       </>}
+      cue={<div className={`monitor-cue is-${cue.tone}`} role="status" aria-live="polite">
+        <span className="monitor-cue-state"><span aria-hidden="true">{cue.glyph}</span>{cue.label}</span>
+        <span className="monitor-cue-text">{cue.text}</span>
+      </div>}
       onFavorite={ticker => void favorite(ticker)}
       onAdd={ticker => addStock(ticker)}
       onRemove={ticker => void editSelection(current => current.filter(item => item !== ticker))}

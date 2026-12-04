@@ -126,7 +126,7 @@ export default function StockPicker({ selection, action, disabled, closeOnChoose
           onMouseDown={event => event.preventDefault()} onClick={() => choose(stock)}>
           <StockLogo ticker={stock.ticker} company={stock.company} size={24} />
           <span className="stock-picker-company"><b>{stock.ticker} <small className="asset-badge">{assetBadge(stock)}</small></b><span>{stock.company || stock.sector || "Ativo"}</span></span>
-          <span className="stock-picker-action">{action}</span>
+          <span className="stock-picker-action"><span aria-hidden="true">+ </span>{action}</span>
         </li>)}
       </ul> : <p className="stock-picker-options stock-picker-empty" role="status">Nenhum ativo disponível para essa busca.</p>}
     </div>}

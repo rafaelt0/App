@@ -4,11 +4,13 @@
 // If no base-url is provided, starts `npm --prefix frontend run start` on a free local port.
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
+const fs = require("node:fs/promises");
 const net = require("node:net");
 const path = require("node:path");
 const { chromium } = require(process.env.B3LAB_PLAYWRIGHT_MODULE || "playwright");
 
 const ROOT = path.resolve(__dirname, "..");
+const SCREENSHOT_DIR = process.env.B3LAB_SCREENSHOT_DIR || "";
 
 const UNIVERSE_STOCKS = [
   { ticker: "PETR4", company: "Petrobras PN", sector: "Petróleo, Gás e Biocombustíveis", asset_class: "acao_br", currency: "BRL", supports_shares: true },
@@ -170,7 +172,16 @@ async function main() {
     analyzePosts: [],
     refreshPosts: 0,
     nextAnalyzeGate: null,
+    failNextAnalyze: false,
   };
+
+  if (SCREENSHOT_DIR) {
+    await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
+  }
+  async function snap(name) {
+    if (!SCREENSHOT_DIR) return;
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${name}.png`), fullPage: false });
+  }
 
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
@@ -263,7 +274,7 @@ async function main() {
       const quotes = Object.fromEntries(UNIVERSE_STOCKS.map((s, i) => [s.ticker, { price: 30 + i * 5, change: 0.01, currency: "BRL", digits: 2, as_of: "2026-12-03", source: "Yahoo Finance", unit: "money", change_unit: "fraction" }]));
       return json({ quotes, unquoted: [] });
     }
-    if (pathname === "/api/market/news" && method === "GET") {
+    if (pathname === "/api/market/news" || pathname === "/api/news/market") {
       return json({ articles: [], window_hours: 24, fetched_at: "2026-12-04T12:00:00+00:00" });
     }
     if (pathname === "/api/home/current" && method === "GET") {
@@ -279,6 +290,10 @@ async function main() {
       const gate = state.nextAnalyzeGate;
       state.nextAnalyzeGate = null;
       if (gate) await gate.promise;
+      if (state.failNextAnalyze) {
+        state.failNextAnalyze = false;
+        return json({ detail: "Fonte temporariamente indisponível para teste." }, 503);
+      }
       if (body.revision !== state.revision || body.tickers.join(",") !== state.selection.join(",")) {
         return json({ detail: "A seleção mudou; clique em Analisar novamente." }, 409);
       }
@@ -331,31 +346,47 @@ async function main() {
     await page.getByRole("heading", { name: "Análise de ativos" }).waitFor();
     assert.equal(await page.locator(".monitor-start button.primary").count(), 0, "No primary CTA when selection is empty");
     assert.equal(await page.getByLabel("Selecionar ativos").count(), 1, "StockPicker label says Selecionar ativos");
+    assert.equal(await page.locator(".monitor-cue.is-empty .monitor-cue-state", { hasText: "Seleção vazia" }).count(), 1, "Empty cue state visible");
     assert.equal(await page.getByRole("heading", { name: "Ativos para seleção rápida" }).count(), 1, "Quick list heading says seleção rápida");
     assert.equal(await page.getByRole("button", { name: "Selecionar PETR4" }).count(), 1, "Quick row aria-label says Selecionar PETR4");
+    assert.equal(await page.locator(".quick-action").first().textContent(), "+ Selecionar", "Quick row shows + Selecionar without hover");
     assert.equal(await page.locator(".map-help", { hasText: "Escolha uma ação no mapa para selecioná-la." }).count(), 1, "Map help promises selection only");
     assert.equal(state.analyzePosts.length, 0, "0 analysis POSTs on initial load");
-    console.log("ok   1. empty initial state and labels");
+    await snap("home-desktop-empty");
+    console.log("ok   1. empty initial state, cue, and labels");
 
-    // 2. First selection via Search Picker -> 0 analysis POSTs, no auto-scroll, primary CTA appears
+    // 2. First selection via keyboard in Search Picker -> 0 POSTs, no auto-scroll, focus preserved, Tab reaches CTA
     const scrollBefore = await page.evaluate(() => window.scrollY);
     const picker = page.getByLabel("Selecionar ativos");
-    await picker.click();
+    await picker.focus();
     await picker.fill("PETR4");
     const petrOption = page.getByRole("option", { name: /PETR4/ });
     await petrOption.waitFor();
-    assert.equal(await petrOption.locator(".stock-picker-action").textContent(), "Selecionar", "First picker option action says Selecionar");
-    await petrOption.click();
+    assert.equal((await petrOption.locator(".stock-picker-action").textContent())?.trim(), "+ Selecionar", "First picker option action says + Selecionar");
+    await picker.press("ArrowDown");
+    await picker.press("Enter");
     await page.getByRole("button", { name: "Analisar PETR4", exact: true }).waitFor();
     await page.waitForTimeout(250);
     assert.equal(state.analyzePosts.length, 0, "0 analysis POSTs after first ticker selection");
     assert.equal(await page.evaluate(() => window.scrollY), scrollBefore, "No auto-scroll on first selection");
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("role")), "combobox", "Focus remains in picker after keyboard selection");
     assert.equal(await page.getByRole("tablist", { name: "Seções da análise" }).count(), 0, "No results rendered before manual CTA click");
-    assert.equal(await page.locator(".pane-idle", { hasText: "Analisar PETR4" }).count(), 1, "Idle instruction names Analisar PETR4");
+    assert.equal(await page.locator(".monitor-cue.is-pending .monitor-cue-state", { hasText: "Pronto para analisar" }).count(), 1, "Ready-to-analyze cue visible");
+    assert.equal(await page.locator(".row-tool-remove", { hasText: "Remover" }).count(), 1, "Visible Remover affordance without hover");
     assert.equal(await page.getByLabel("Adicionar ativos").count(), 1, "Picker label switches to Adicionar ativos");
-    console.log("ok   2. first search selection triggers 0 POSTs and shows explicit CTA");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "Analisar PETR4", "Escape then Tab moves directly from picker to primary CTA");
+    await snap("home-desktop-ready");
+    console.log("ok   2. keyboard selection triggers 0 POSTs, keeps focus, Tab reaches primary CTA");
 
-    // 3. Manual CTA click + duplicate click prevention
+    // 3. Failed analysis -> retry state, then manual CTA click + duplicate click prevention
+    state.failNextAnalyze = true;
+    await page.getByRole("button", { name: "Analisar PETR4", exact: true }).click();
+    await page.locator(".monitor-cue.is-error .monitor-cue-state", { hasText: "Falha na análise" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Tentar novamente", exact: true }).count(), 1, "Retry button shown on failure");
+    assert.equal(state.analyzePosts.length, 1, "Failed attempt recorded as 1 POST");
+
     const firstGate = deferred();
     state.nextAnalyzeGate = firstGate;
     const cta = page.getByRole("button", { name: "Analisar PETR4", exact: true });
@@ -364,17 +395,20 @@ async function main() {
       button.click();
     });
     await page.getByRole("button", { name: "Analisando…" }).waitFor();
-    assert.equal(state.analyzePosts.length, 1, "Duplicate click produced only 1 analysis POST");
+    assert.equal(await page.locator(".monitor-cue.is-busy .monitor-cue-state", { hasText: "Analisando" }).count(), 1, "Busy cue visible while loading");
+    assert.equal(state.analyzePosts.length, 2, "Duplicate click produced only 1 additional analysis POST");
     firstGate.resolve();
     await page.getByRole("tablist", { name: "Seções da análise" }).waitFor();
     await page.getByRole("button", { name: "Atualizar análise", exact: true }).waitFor();
-    console.log("ok   3. manual CTA click runs 1 POST and prevents duplicate click");
+    assert.equal(await page.locator(".monitor-cue.is-ready .monitor-cue-state", { hasText: "Análise atualizada" }).count(), 1, "Current-result cue visible");
+    await snap("home-desktop-result");
+    console.log("ok   3. failure/retry state, manual CTA click, and duplicate-click guard");
 
     // 4. Reload restores saved matching analysis without a fresh POST
     await page.reload({ waitUntil: "networkidle" });
     await page.getByRole("tablist", { name: "Seções da análise" }).waitFor();
     await page.waitForTimeout(250);
-    assert.equal(state.analyzePosts.length, 1, "Reload restored saved analysis with 0 fresh POSTs");
+    assert.equal(state.analyzePosts.length, 2, "Reload restored saved analysis with 0 fresh POSTs");
     console.log("ok   4. reload restores saved analysis without a fresh POST");
 
     // 5. Adding a second ticker triggers 0 POSTs and hides stale result
@@ -383,78 +417,81 @@ async function main() {
     await addPicker.fill("VALE3");
     const valeOption = page.getByRole("option", { name: /VALE3/ });
     await valeOption.waitFor();
-    assert.equal(await valeOption.locator(".stock-picker-action").textContent(), "Adicionar", "Subsequent picker option action says Adicionar");
+    assert.equal((await valeOption.locator(".stock-picker-action").textContent())?.trim(), "+ Adicionar", "Subsequent picker option action says + Adicionar");
     await valeOption.click();
     await page.getByRole("button", { name: "Comparar 2 ativos", exact: true }).waitFor();
     await page.waitForTimeout(250);
-    assert.equal(state.analyzePosts.length, 1, "Adding second ticker triggers 0 analysis POSTs");
+    assert.equal(state.analyzePosts.length, 2, "Adding second ticker triggers 0 analysis POSTs");
     assert.equal(await page.getByRole("tablist", { name: "Seções da análise" }).count(), 0, "Stale result hidden after adding ticker");
-    assert.equal(await page.locator(".pane-idle", { hasText: "A seleção mudou" }).count(), 1, "Stale notice explains selection changed");
-    console.log("ok   5. add second ticker triggers 0 POSTs and hides stale result");
+    assert.equal(await page.locator(".monitor-cue.is-stale .monitor-cue-state", { hasText: "Seleção alterada" }).count(), 1, "Selection-changed cue visible");
+    await snap("home-desktop-stale");
+    console.log("ok   5. add second ticker triggers 0 POSTs, hides stale result, shows stale cue");
 
     // 6. Removing tickers triggers 0 POSTs; empty hides CTA
     await page.locator(".pane-monitor").getByRole("button", { name: "Remover VALE3", exact: true }).click();
     await page.getByRole("button", { name: "Analisar PETR4", exact: true }).waitFor();
-    assert.equal(state.analyzePosts.length, 1, "Removing ticker triggers 0 analysis POSTs");
+    assert.equal(state.analyzePosts.length, 2, "Removing ticker triggers 0 analysis POSTs");
     assert.equal(await page.getByRole("tablist", { name: "Seções da análise" }).count(), 0, "Result stays hidden after removal");
 
     // Mark PETR4 as favorite before removing so we can test Favorite selection next
     await page.locator(".pane-monitor").getByRole("button", { name: "Adicionar PETR4 aos favoritos", exact: true }).click();
-    await page.locator(".pane-monitor").getByRole("button", { name: "Remover PETR4 dos favoritos", exact: true }).first().waitFor();
+    await page.locator(".fav-list .sel-badge", { hasText: "Na seleção" }).waitFor();
     await page.locator(".pane-monitor").getByRole("button", { name: "Remover PETR4", exact: true }).click();
     await page.getByRole("heading", { name: "Ativos para seleção rápida" }).waitFor();
     assert.equal(await page.locator(".monitor-start button.primary").count(), 0, "Primary CTA hidden when selection returns to empty");
-    assert.equal(state.analyzePosts.length, 1, "Emptying selection triggers 0 analysis POSTs");
+    assert.equal(state.analyzePosts.length, 2, "Emptying selection triggers 0 analysis POSTs");
     console.log("ok   6. removing tickers triggers 0 POSTs and hides CTA when empty");
 
     // 7. Quick-list row selection -> 0 POSTs, no auto-scroll
     await page.getByRole("button", { name: "Selecionar WEGE3", exact: true }).click();
     await page.getByRole("button", { name: "Analisar WEGE3", exact: true }).waitFor();
     await page.waitForTimeout(250);
-    assert.equal(state.analyzePosts.length, 1, "Quick-list row click triggers 0 analysis POSTs");
+    assert.equal(state.analyzePosts.length, 2, "Quick-list row click triggers 0 analysis POSTs");
     await page.locator(".pane-monitor").getByRole("button", { name: "Remover WEGE3", exact: true }).click();
     await page.getByRole("heading", { name: "Ativos para seleção rápida" }).waitFor();
     console.log("ok   7. quick-list row selection triggers 0 POSTs");
 
-    // 8. Favorite selection -> labeled Selecionar when empty, 0 POSTs
+    // 8. Favorite selection -> labeled + Selecionar when empty, 0 POSTs
     const favButton = page.locator(".fav-list").getByRole("button", { name: "Selecionar PETR4", exact: true });
-    assert.equal(await favButton.textContent(), "Selecionar", "Favorite button says Selecionar when empty");
+    assert.equal(await favButton.textContent(), "+ Selecionar", "Favorite button says + Selecionar when empty");
     await favButton.click();
     await page.getByRole("button", { name: "Analisar PETR4", exact: true }).waitFor();
     await page.waitForTimeout(250);
-    assert.equal(state.analyzePosts.length, 1, "Favorite click triggers 0 analysis POSTs");
+    assert.equal(state.analyzePosts.length, 2, "Favorite click triggers 0 analysis POSTs");
     await page.locator(".pane-monitor").getByRole("button", { name: "Remover PETR4", exact: true }).click();
     await page.getByRole("heading", { name: "Ativos para seleção rápida" }).waitFor();
     console.log("ok   8. favorite selection triggers 0 POSTs");
 
-    // 9. Sector map block click + bulk pick + undo -> 0 POSTs
+    // 9. Sector map block click (non-color selected check) + bulk pick + undo -> 0 POSTs
     const mapBlock = page.locator('.hm-block[data-ticker="VALE3"]');
     await mapBlock.waitFor();
     const mapLabel = await mapBlock.getAttribute("aria-label");
     assert.ok(mapLabel && mapLabel.startsWith("Selecionar:"), `Map block aria-label should start with Selecionar:, got ${mapLabel}`);
     await mapBlock.click();
     await page.getByRole("button", { name: "Analisar VALE3", exact: true }).waitFor();
+    assert.equal(await mapBlock.getAttribute("aria-pressed"), "true", "Selected map block sets aria-pressed=true");
+    assert.equal(await mapBlock.locator(".hm-check").textContent(), "✓", "Selected map block shows non-color check mark");
     await page.waitForTimeout(250);
-    assert.equal(state.analyzePosts.length, 1, "Sector map block click triggers 0 analysis POSTs");
+    assert.equal(state.analyzePosts.length, 2, "Sector map block click triggers 0 analysis POSTs");
 
     await page.locator(".pane-sectors select[aria-label='Setor']").selectOption("Intermediários Financeiros");
     await page.getByRole("button", { name: "Trocar seleção pelas mais líquidas", exact: true }).click();
     await page.getByRole("button", { name: "Comparar 2 ativos", exact: true }).waitFor();
     await page.waitForTimeout(250);
-    assert.equal(state.analyzePosts.length, 1, "Sector bulk pick triggers 0 analysis POSTs");
+    assert.equal(state.analyzePosts.length, 2, "Sector bulk pick triggers 0 analysis POSTs");
 
     await page.locator(".pane-sectors").getByRole("button", { name: "Desfazer", exact: true }).click();
     await page.getByRole("button", { name: "Analisar VALE3", exact: true }).waitFor();
     await page.waitForTimeout(250);
-    assert.equal(state.analyzePosts.length, 1, "Sector undo triggers 0 analysis POSTs");
-    console.log("ok   9. sector map click, bulk pick, and undo trigger 0 POSTs");
+    assert.equal(state.analyzePosts.length, 2, "Sector undo triggers 0 analysis POSTs");
+    console.log("ok   9. sector map click (with ✓ affordance), bulk pick, and undo trigger 0 POSTs");
 
     // 10. In-flight stale response guard: edit selection mid-analysis, old response must not render
     const staleGate = deferred();
     state.nextAnalyzeGate = staleGate;
     await page.getByRole("button", { name: "Analisar VALE3", exact: true }).click();
     await page.getByRole("button", { name: "Analisando…" }).waitFor();
-    assert.equal(state.analyzePosts.length, 2, "Second manual analysis POST started");
+    assert.equal(state.analyzePosts.length, 3, "Manual analysis POST started");
     await page.locator(".cmd-count").click();
     await page.locator(".tray").getByRole("button", { name: "Remover VALE3", exact: true }).click();
     await page.getByRole("heading", { name: "Ativos para seleção rápida" }).waitFor();
@@ -463,36 +500,63 @@ async function main() {
     assert.equal(await page.getByRole("tablist", { name: "Seções da análise" }).count(), 0, "Stale in-flight response was not rendered");
     console.log("ok  10. stale in-flight analysis response ignored after selection change");
 
-    // 11. Explicit cross-page Screener Analisar handoff IS preserved
+    // 11. Explicit cross-page Screener Analisar handoff (both row button and Analisar seleção link) preserved
     await page.goto(new URL("/screener", baseUrl).href, { waitUntil: "networkidle" });
     const screenerAnalyze = page.getByRole("button", { name: "Analisar ITUB4", exact: true });
     await screenerAnalyze.waitFor();
     await screenerAnalyze.click();
     await page.waitForURL(url => url.pathname === "/");
     await page.getByRole("tablist", { name: "Seções da análise" }).waitFor();
-    assert.equal(state.analyzePosts.length, 3, "Explicit Screener Analisar handoff triggered 1 analysis POST");
+    assert.equal(state.analyzePosts.length, 4, "Explicit Screener row Analisar handoff triggered 1 analysis POST");
     assert.equal(new URL(page.url()).searchParams.get("analisar"), null, "analisar query param stripped from URL");
 
     await page.reload({ waitUntil: "networkidle" });
     await page.getByRole("tablist", { name: "Seções da análise" }).waitFor();
-    assert.equal(state.analyzePosts.length, 3, "Reload after handoff restored saved analysis with 0 new POSTs");
-    console.log("ok  11. explicit Screener Analisar handoff preserved and reload stays clean");
+    assert.equal(state.analyzePosts.length, 4, "Reload after handoff restored saved analysis with 0 new POSTs");
 
-    // 12. Ordinary navigation from Screener after selection-only edit does NOT auto-analyze
+    // Test Screener "Analisar seleção →" link handoff
     await page.goto(new URL("/screener", baseUrl).href, { waitUntil: "networkidle" });
     await page.getByRole("button", { name: /Selecionar linha de BBAS3/ }).click();
     await page.getByRole("button", { name: "Adicionar à seleção", exact: true }).click();
+    await page.getByRole("link", { name: "Analisar seleção →" }).click();
+    await page.waitForURL(url => url.pathname === "/");
+    await page.getByRole("tablist", { name: "Seções da análise" }).waitFor();
+    assert.equal(state.analyzePosts.length, 5, "Explicit Screener Analisar seleção link triggered 1 analysis POST");
+    console.log("ok  11. explicit Screener Analisar row and Analisar seleção link handoffs preserved");
+
+    // 12. Ordinary navigation from Screener after selection-only edit does NOT auto-analyze
+    await page.goto(new URL("/screener", baseUrl).href, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: /Selecionar linha de ITUB4/ }).click();
+    await page.getByRole("button", { name: "Manter só ITUB4 na seleção", exact: true }).click();
     await page.locator(".scr-undo").waitFor();
     await page.locator('nav a[href="/"]').click();
     await page.waitForURL(url => url.pathname === "/");
-    await page.getByRole("button", { name: "Comparar 2 ativos", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Analisar ITUB4", exact: true }).waitFor();
     await page.waitForTimeout(250);
-    assert.equal(state.analyzePosts.length, 3, "Ordinary navigation to Início triggered 0 analysis POSTs");
-    assert.equal(await page.getByRole("tablist", { name: "Seções da análise" }).count(), 0, "Stale ITUB4-only result hidden after adding BBAS3");
+    assert.equal(state.analyzePosts.length, 5, "Ordinary navigation to Início triggered 0 analysis POSTs");
+    assert.equal(await page.getByRole("tablist", { name: "Seções da análise" }).count(), 0, "Stale result hidden after selection change");
     console.log("ok  12. ordinary navigation to Início triggers 0 POSTs");
 
+    // 13. 390px mobile viewport layout, CTA height >= 44px, no horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(150);
+    const mobileMetrics = await page.evaluate(() => {
+      const ctaButton = document.querySelector(".monitor-cta");
+      const rect = ctaButton ? ctaButton.getBoundingClientRect() : null;
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        ctaHeight: rect ? Math.round(rect.height) : 0,
+        ctaWidth: rect ? Math.round(rect.width) : 0,
+      };
+    });
+    assert.ok(mobileMetrics.scrollWidth <= mobileMetrics.innerWidth, `No horizontal overflow at 390px (scrollWidth=${mobileMetrics.scrollWidth}, innerWidth=${mobileMetrics.innerWidth})`);
+    assert.ok(mobileMetrics.ctaHeight >= 44, `Primary CTA height >= 44px at 390px (got ${mobileMetrics.ctaHeight}px)`);
+    await snap("home-mobile-390-ready");
+    console.log(`ok  13. 390px mobile check passed (${JSON.stringify(mobileMetrics)})`);
+
     assert.deepEqual(pageErrors, [], "No uncaught browser exceptions");
-    console.log("PASS all 12 explicit-analysis browser regression checks");
+    console.log("PASS all 13 explicit-analysis UX & regression checks");
   } finally {
     await browser.close();
     if (serverProc) {
