@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import Field, StrictFloat, StrictInt, field_validator
+from pydantic import Field, StrictBool, StrictFloat, StrictInt, field_validator
 from pypfopt import objective_functions
 from pypfopt.efficient_frontier import EfficientFrontier
 from pypfopt.hierarchical_portfolio import HRPOpt
@@ -61,6 +61,7 @@ class AnalyzeRequest(StrictModel):
     lookback_days: int = Field(default=730, ge=60, le=5000)
     manual_shares: dict[str, StrictInt | StrictFloat] = Field(default_factory=dict)
     gamma: float = Field(default=1, ge=0, le=3, allow_inf_nan=False)
+    save: StrictBool = True
 
     @field_validator("manual_shares")
     @classmethod
@@ -555,17 +556,18 @@ def analyze(payload: AnalyzeRequest, request: Request):
     except Exception as exc:
         raise HTTPException(422, f"Não foi possível concluir a análise do portfólio: {exc}") from exc
     identifier = uuid.uuid4().hex
-    result.update({"id": identifier, "portfolio_id": identifier, "revision": payload.revision, "saved": False})
+    result.update({"id": identifier, "portfolio_id": identifier, "revision": payload.revision, "saved": False, "save_requested": payload.save})
     snapshot = PortfolioSnapshot(id=identifier, revision=payload.revision, tickers=list(payload.tickers), weights={normalize_ticker(ticker): float(weight) for ticker, weight in weights.items()}, mode=MODES[payload.strategy], returns=returns, prices=prices, lookback_days=payload.lookback_days, result=clean_json(result))
     with ctx.lock:
         publish(ctx, "portfolio", payload.revision, generation, snapshot)
-        try:
-            saved = db.portfolio_save(ctx.uid, payload.tickers, weights)
-            snapshot.result["saved"] = saved is True
-        except Exception:
-            snapshot.result["saved"] = False
-        if not snapshot.result["saved"]:
-            snapshot.result["warnings"].append("A análise foi concluída, mas não foi possível salvar a alocação no banco de dados.")
+        if payload.save:
+            try:
+                saved = db.portfolio_save(ctx.uid, payload.tickers, weights)
+                snapshot.result["saved"] = saved is True
+            except Exception:
+                snapshot.result["saved"] = False
+            if not snapshot.result["saved"]:
+                snapshot.result["warnings"].append("A análise foi concluída, mas não foi possível salvar a alocação no banco de dados.")
     return snapshot.result
 
 

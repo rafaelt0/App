@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator
 
 from backend.serialization import StrictModel, clean_json
-from backend.state import SESSION_COOKIE, release_session, replace_selection, resolve_session, session
+from backend.state import SESSION_COOKIE, SESSION_LIFETIME, release_session, replace_selection, resolve_session, session
 from utils import db
 from utils.assets import is_valid_asset_ticker, normalize_ticker
 from utils.market_data import get_listed_stocks
@@ -65,7 +65,8 @@ async def owned_requests(request: Request, call_next):
     acquired = False
     ctx = None
     try:
-        ctx, issued = await asyncio.to_thread(resolve_session, request.cookies.get(SESSION_COOKIE))
+        token = request.cookies.get(SESSION_COOKIE)
+        ctx, issued = await asyncio.to_thread(resolve_session, token)
         request.state.session = ctx
         expensive = request.url.path.endswith(("/analyze", "/run", "/restore", "/stress")) or request.url.path == "/api/news/refresh"
         if request.method == "POST" and expensive:
@@ -76,8 +77,17 @@ async def owned_requests(request: Request, call_next):
                 return JSONResponse({"detail": "Duas análises já estão em execução. Tente novamente após a conclusão."}, status_code=503)
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
-        if issued:
-            response.set_cookie(SESSION_COOKIE, issued, httponly=True, samesite="lax", secure=os.environ.get("B3LAB_ENV") == "production", path="/")
+        cookie_token = issued or token
+        if cookie_token:
+            response.set_cookie(
+                SESSION_COOKIE,
+                cookie_token,
+                max_age=SESSION_LIFETIME,
+                httponly=True,
+                samesite="lax",
+                secure=os.environ.get("B3LAB_ENV") == "production",
+                path="/",
+            )
         return response
     except sqlite3.Error:
         logger.exception("Session persistence failed")
@@ -133,6 +143,7 @@ async def unexpected_error(request: Request, exc: Exception):
 
 def session_payload(ctx):
     portfolio = ctx.portfolio
+    saved_tickers, _ = db.portfolio_get(ctx.uid)
     return {
         "selection": ctx.selection,
         "revision": ctx.revision,
@@ -142,6 +153,7 @@ def session_payload(ctx):
         "portfolio_id": portfolio.id if portfolio else None,
         "restored": ctx.restored,
         "restoration": ctx.restoration if ctx.restored else None,
+        "has_saved_portfolio": bool(saved_tickers),
     }
 
 

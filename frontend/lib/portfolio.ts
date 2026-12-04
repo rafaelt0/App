@@ -18,7 +18,7 @@ export interface StressResult {
   warnings: string[]; gaps: Record<string, Record<string, string>>; chart: PlotFigure | null; history_start: string;
 }
 export interface PortfolioResult {
-  id: string; portfolio_id: string; revision: number; saved: boolean;
+  id: string; portfolio_id: string; revision: number; saved: boolean; save_requested?: boolean;
   strategy: Strategy; mode: string; allocation_label: string; capital: number; lookback_days: number; tickers: string[];
   weights: { ticker: string; weight: number }[];
   sample: Sample & { selected_count: number; zero_excluded: boolean };

@@ -18,6 +18,7 @@ export type Session = {
   portfolio_id?: string | null;
   restored: boolean;
   restoration?: { original_count: number; invalid_count: number; truncated_count: number } | null;
+  has_saved_portfolio?: boolean;
 };
 export type SelectionUpdate = string[] | ((current: readonly string[]) => string[]);
 type AppContext = {

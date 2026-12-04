@@ -61,6 +61,7 @@ export default function PortfolioPage() {
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [savePortfolio, setSavePortfolio] = useState(true);
   const [longHistory, setLongHistory] = useState(false);
   const [stressResult, setStressResult] = useState<StressResult | null>(null);
   const [stressBusy, setStressBusy] = useState(false);
@@ -103,7 +104,7 @@ export default function PortfolioPage() {
         setSelection(tickers).then(() => setNotice("Seleção carregada da análise de ativos. Confira os papéis e clique em Calcular carteira.")).catch(exc => setError(String(exc.message ?? exc))).finally(() => setSelectionBusy(false));
       }
     } else if (session.restored) {
-      setNotice("Carteira salva restaurada. Clique em Calcular carteira para atualizar a análise.");
+      setNotice("Carteira salva neste navegador restaurada. Clique em Calcular carteira para atualizar a análise.");
     }
   }, [session, stocks, setSelection]);
 
@@ -139,7 +140,7 @@ export default function PortfolioPage() {
     setStressBusy(false);
     try {
       const manualShares = Object.fromEntries(session.selection.map(ticker => [ticker, supportsShares(ticker) ? (inputs.manual_shares[ticker] ?? 0) : 0]));
-      const value = await api<PortfolioResult>("/api/portfolio/analyze", { ...inputs, manual_shares: manualShares, tickers: session.selection, revision: session.revision });
+      const value = await api<PortfolioResult>("/api/portfolio/analyze", { ...inputs, manual_shares: manualShares, tickers: session.selection, revision: session.revision, save: savePortfolio });
       if (generation !== requestGeneration.current || submittedSelection !== currentSelection.current || submittedKey !== currentFingerprint.current) return;
       setResult(value);
       setFoldParams(true);
@@ -215,6 +216,29 @@ export default function PortfolioPage() {
     finally { setSelectionBusy(false); }
   }
 
+  async function clearSavedPortfolio() {
+    if (selectionBusy || busy) return;
+    requestGeneration.current += 1;
+    stressGeneration.current += 1;
+    setSelectionBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api("/api/portfolio", undefined, "DELETE");
+      setLoadedSelection(null);
+      setResult(null);
+      setResultKey("");
+      setStressResult(null);
+      setLongHistory(false);
+      await refreshSession();
+      setNotice("Carteira salva removida deste navegador.");
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setSelectionBusy(false);
+    }
+  }
+
   async function loadStress(long: boolean) {
     if (!result) return;
     const generation = ++stressGeneration.current;
@@ -286,16 +310,30 @@ export default function PortfolioPage() {
       </div>
       {!manualValid && <Notice tone="warning">A alocação manual precisa ter ao menos uma cota positiva.</Notice>}
       {!validInputs && <Notice tone="warning">Confira os limites de capital, histórico, cotas e diversificação.</Notice>}
+      <div className="param-group">
+        <label className="inline-check">
+          <input type="checkbox" checked={savePortfolio} disabled={busy} onChange={event => setSavePortfolio(event.target.checked)} />
+          Salvar carteira neste navegador
+        </label>
+        <p className="param-hint">
+          {savePortfolio
+            ? "Ao calcular, ativos e pesos ficam salvos neste navegador (expira após 30 dias sem uso; não é uma conta)."
+            : "Modo temporário: o cálculo não altera a carteira salva neste navegador."}
+        </p>
+      </div>
       <div className="param-run">
         <button type="button" className="primary" disabled={busy || count < 2 || !manualValid || !validInputs || selectionBusy} onClick={() => { void runAnalysis(); }}>{busy ? "Calculando…" : "Calcular carteira"}</button>
       </div>
       <details className="disclosure"><summary>Dados de cotação</summary><div><button type="button" disabled={selectionBusy || busy} onClick={() => void refreshQuotes()}>Buscar preços novamente</button></div></details>
+      {session.has_saved_portfolio && <details className="disclosure"><summary>Carteira salva</summary><div><p className="param-hint">Ativos e pesos salvos para este navegador (identidade anônima, sem conta entre dispositivos).</p><button type="button" disabled={selectionBusy || busy} onClick={() => void clearSavedPortfolio()}>Limpar carteira salva</button></div></details>}
       {loadedSelection === selectionKey && <p className="param-hint">Alterações de período, capital ou estratégia recalculam o resultado. Ao trocar os ativos, calcule a carteira de novo.</p>}
       {sections.length > 0 && <nav className="jump" aria-label="Seções do resultado"><h3 className="pane-sub">Ir para</h3><ul>{sections.map(([id, label]) => <li key={id}><a href={`#${id}`}>{label}</a></li>)}</ul></nav>}
     </Pane>
     <div className={`board${activeResult ? "" : " is-preview"}`}>
-      {(appError || notice || error || staleResult) && <div className="span-12 board-notes">
+      {(appError || notice || error || staleResult || (session.restored && (session.restoration?.invalid_count || session.restoration?.truncated_count))) && <div className="span-12 board-notes">
         {appError && <Notice tone="negative">{appError}</Notice>}
+        {session.restored && !!session.restoration?.invalid_count && <Notice tone="warning">{session.restoration.invalid_count} ativo(s) da carteira salva não estão mais disponíveis e foram removidos.</Notice>}
+        {session.restored && !!session.restoration?.truncated_count && <Notice>Das {session.restoration.original_count} posições salvas, foram carregadas as 20 primeiras válidas.</Notice>}
         {notice && <Notice>{notice}</Notice>}
         {error && <Notice tone="negative">{error}</Notice>}
         {staleResult && <Notice>{validInputs && manualValid ? "Parâmetros alterados. A análise será atualizada em instantes." : "Parâmetros fora dos limites. O resultado anterior fica oculto até que sejam corrigidos."}</Notice>}
@@ -317,7 +355,7 @@ export default function PortfolioPage() {
           <Metrics size="lg" items={core.map(([key, label, unit]) => ({ label, value: activeResult.metrics[key], unit, signed: key === "total_return", ...(key === "total_return" ? {} : { status: activeResult.metric_signal[key], classification: activeResult.metric_status[key] }), help: activeResult.metric_help[key], trend: key === "total_return" ? valueTrend(activeResult) : undefined }))} />
           {activeResult.benchmark_available ? <Metrics items={extra.map(([key, label, unit]) => ({ label, value: activeResult.metrics[key], unit, signed: key === "annual_return" || key === "annual_alpha", help: activeResult.metric_help[key] }))} />
             : <Notice>Comparação com o Ibovespa indisponível. Use “Buscar preços novamente” para tentar carregar o índice.</Notice>}
-          <p className="pane-foot">{activeResult.saved ? "Carteira salva para esta sessão anônima; não é uma conta." : "A carteira não foi salva para esta sessão anônima."}{activeResult.sample.zero_excluded ? " Ativos com peso zero foram excluídos da amostra." : ""}</p>
+          <p className="pane-foot">{activeResult.saved ? "Carteira salva neste navegador (expira após 30 dias sem uso; não é uma conta)." : activeResult.save_requested === false ? "Cálculo temporário: a carteira salva anteriormente neste navegador não foi alterada." : "Não foi possível salvar a carteira neste navegador; a análise desta sessão continua disponível."}{activeResult.sample.zero_excluded ? " Ativos com peso zero foram excluídos da amostra." : ""}</p>
         </Pane>
         <Pane id="pf-pesos" title="Pesos do portfólio" className="span-4" meta={activeResult.mode} actions={<ExportButton path={`/api/portfolio/${activeResult.id}/allocation.csv`}>CSV</ExportButton>}>
           <WeightList weights={activeResult.weights} selection={session.selection} />

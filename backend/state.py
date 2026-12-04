@@ -42,7 +42,8 @@ class SessionState:
 _states: dict[str, SessionState] = {}
 _states_lock = threading.RLock()
 SESSION_COOKIE = "b3lab_session"
-_SESSION_LIFETIME = 30 * 86400
+SESSION_LIFETIME = 30 * 86400
+_SESSION_LIFETIME = SESSION_LIFETIME
 _ANALYSIS_IDLE = 2 * 3600
 _MAX_ACTIVE_SESSIONS = 32
 
