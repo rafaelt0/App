@@ -30,7 +30,7 @@ def test_anonymous_sessions_do_not_accept_url_or_invented_cookie_identity(isolat
     with TestClient(isolated_api) as owner, TestClient(isolated_api) as visitor:
         bootstrap = owner.get("/api/session")
         cookie = bootstrap.headers["set-cookie"]
-        assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Max-Age" not in cookie
+        assert "HttpOnly" in cookie and "SameSite=lax" in cookie and f"Max-Age={state.SESSION_LIFETIME}" in cookie and "Path=/" in cookie
         assert owner.put("/api/watchlist/WEGE3", headers=HEADERS).json()["watchlist"] == ["WEGE3"]
         visitor.cookies.set("b3lab_session", "attacker-controlled-token")
         assert visitor.get("/api/session?uid=legacy").json()["watchlist"] == []

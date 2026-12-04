@@ -86,4 +86,4 @@ python scripts/smoke_api.py
 
 ## Notes
 
-Portfolio and watchlist records remain in SQLite under random owner identities. Cookies are browser-session cookies; analysis results are temporary. Existing data is not erased or assigned to a new visitor. Historical documents may describe the removed Streamlit implementation and are not current launch instructions.
+Portfolio and watchlist records remain in SQLite under random owner identities. Cookies are persistent opaque browser cookies (`Max-Age=2592000`, sliding 30-day lifetime); analysis results are temporary. Existing data is not erased or assigned to a new visitor. Historical documents may describe the removed Streamlit implementation and are not current launch instructions.

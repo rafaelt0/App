@@ -67,7 +67,14 @@ Para publicar atrás de um proxy HTTPS, mantenha a API privada e configure `B3LA
 
 O `render.yaml` cria um serviço web Docker no plano gratuito. O contêiner usa `PORT` e `RENDER_EXTERNAL_URL` do Render como porta e origem pública, e `B3LAB_HOST=0.0.0.0` expõe o Next.js. A API continua privada em `127.0.0.1`. O health check do Render usa `/health`, que falha quando a API Python ou a escrita no SQLite seguem indisponíveis depois da janela de inicialização.
 
-Configure `TYPESAFE_API_KEY` como segredo no Render para classificar notícias com Jev. O contêiner não carrega modelos locais. Sem a chave ou quando a API falha, as notícias usam o fallback léxico identificado. O disco é efêmero: favoritos e seleções em SQLite se perdem a cada deploy ou reinício.
+Configure `TYPESAFE_API_KEY` como segredo no Render para classificar notícias com Jev. O contêiner não carrega modelos locais. Sem a chave ou quando a API falha, as notícias usam o fallback léxico identificado.
+
+**Limitação do plano gratuito no Render e armazenamento durável para SQLite.** O `render.yaml` permanece em `plan: free` por padrão. No plano gratuito, o sistema de arquivos do contêiner é **efêmero** e o Render **não oferece Persistent Disk** — portanto, mesmo com o cookie persistente no navegador, o arquivo SQLite (`b3_data.db`, com carteiras salvas, favoritos e sessões `browser_sessions`) é apagado a cada deploy, reinício ou recriação do contêiner. Para manter carteiras e favoritos entre reinícios do serviço usando o SQLite já existente (em um plano pago do Render com Persistent Disk ou em qualquer host/Docker com volume persistente):
+
+1. Monte um disco ou volume persistente gravável (por exemplo, `/var/data`).
+2. Configure `B3LAB_DB=/var/data/b3_data.db` mantendo um único worker Python (`--workers 1`); o SQLite cria os arquivos WAL (`-wal` e `-shm`) no mesmo diretório.
+3. Mantenha `B3LAB_ENV=production` e `B3LAB_ORIGIN` com a origem HTTPS pública exata para que o cookie `HttpOnly; SameSite=Lax; Secure; Max-Age=2592000` persista entre fechamentos do navegador.
+4. Verifique que `/health` responde `200 {"status":"ok","database":"ok"}`, confirmando escrita no disco montado.
 
 O plano gratuito suspende o serviço após 15 minutos sem tráfego. Para evitar a suspensão, o launcher acessa a própria URL pública (`RENDER_EXTERNAL_URL`) a cada 10 minutos. O workflow `keep-render-awake.yml` acessa `/health` da URL da variável de repositório `B3LAB_URL` como reserva, mas o GitHub executa agendamentos com atraso e pode passar horas sem rodar. Um monitor externo de disponibilidade apontado para `/health` a cada 5 minutos é a reserva confiável; o mesmo monitor acusa quando o serviço responde 503. As 750 horas mensais do plano gratuito cobrem um serviço ativo o mês inteiro.
 
@@ -91,9 +98,9 @@ Mutações exigem a origem autorizada e o cabeçalho `X-B3Lab-Request: 1`. A API
 
 ## Sessões e persistência
 
-A API emite um cookie anônimo HttpOnly e SameSite=Lax, sem `Max-Age`. Em produção, o cookie também é Secure. A sessão pode ser compartilhada por abas e recarregamentos do mesmo navegador. Não é uma conta, e perder o cookie impede recuperar os registros anônimos. A restauração de sessões pelo navegador pode manter cookies de sessão.
+A API emite um cookie anônimo persistente (`b3lab_session`) com `HttpOnly`, `SameSite=Lax`, `Path=/` e `Max-Age=2592000` (30 dias, renovado em uso ativo). Em produção (`B3LAB_ENV=production`), o cookie também é `Secure`. A identidade é compartilhada entre abas, recarregamentos e fechamentos do mesmo navegador, e sobrevive a reinícios da aplicação quando `B3LAB_DB` aponta para um disco durável. Não é uma conta entre dispositivos, e limpar os cookies ou ficar mais de 30 dias sem uso impede recuperar os registros anônimos.
 
-O SQLite guarda favoritos e a última seleção com pesos. O registro do token expira após 30 dias de inatividade. Registros antigos da identidade Streamlit não são atribuídos a um novo visitante, e o banco existente não é apagado pela migração.
+O SQLite guarda favoritos, sessões anônimas (`browser_sessions`, expirando após 30 dias de inatividade) e a última carteira salva (ativos e pesos) por identidade. Cálculos bem-sucedidos de portfólio salvam a carteira por padrão, com opção explícita na tela de Portfólio para executar um cálculo temporário sem alterar a carteira salva. Execuções com erro, análises desatualizadas e alterações de seleção feitas sem recalcular o portfólio não sobrescrevem a carteira salva. A opção **Limpar carteira salva** (`DELETE /api/portfolio`) remove o registro salvo no SQLite e limpa a seleção da sessão. Registros antigos da identidade Streamlit não são atribuídos a um novo visitante, e o banco existente não é apagado pela migração.
 
 Resultados pesados são temporários. O processo mantém até 32 contextos ativos e descarta contextos ociosos após duas horas ou sob pressão de capacidade. Uma solicitação em andamento protege seu contexto contra descarte. Após perda de resultados, a carteira salva pode ser restaurada; mudar a seleção exige uma nova análise.
 
