@@ -13,7 +13,6 @@ import { analyzeHome, currentAnalysis, refreshFundamentus, suggestions } from ".
 import type { HomeResult } from "../lib/home";
 
 type AnalysisAction = "analyze" | "source";
-type QuickAnalysis = "stay" | "scroll";
 
 export default function HomePage() {
   const { session, stocks, loading, error: appError, setSelection, toggleFavorite, refreshSession } = useApp();
@@ -26,25 +25,23 @@ export default function HomePage() {
   const [mapNote, setMapNote] = useState<{ text: string; failed?: boolean } | null>(null);
   const [retryAction, setRetryAction] = useState<AnalysisAction>("analyze");
   const [sectorUndo, setSectorUndo] = useState<{ tickers: string[]; revision: number } | null>(null);
-  const [quickAnalysis, setQuickAnalysis] = useState<{ revision: number; mode: QuickAnalysis } | null>(null);
   const generation = useRef(0);
   const selectionPending = useRef(false);
+  const analysisPending = useRef(false);
   const results = useRef<HTMLDivElement>(null);
   const revision = useRef(session?.revision);
   revision.current = session?.revision;
 
   useEffect(() => {
     generation.current++;
+    analysisPending.current = false;
     setBusy(false);
     setAnalysisError(null);
-    return () => { generation.current++; };
+    return () => {
+      generation.current++;
+      analysisPending.current = false;
+    };
   }, [session?.revision]);
-
-  useEffect(() => {
-    if (!session || !quickAnalysis || session.revision < quickAnalysis.revision) return;
-    setQuickAnalysis(null);
-    if (session.revision === quickAnalysis.revision) void run("analyze", quickAnalysis.mode === "scroll");
-  }, [session, quickAnalysis]);
 
   useEffect(() => {
     if (!session) return;
@@ -61,28 +58,27 @@ export default function HomePage() {
         window.history.replaceState(null, "", url);
       }
       if (unavailable) setNotice(`${unavailable} está fora da lista local B3. Escolha outra ação para analisar.`);
-      if (handoff && handoff === session.selection.join(",")) {
+      if (handoff && session.selection.length > 0 && handoff === session.selection.join(",")) {
         void run("analyze", true);
         return;
       }
-      if (quickAnalysis?.revision === session.revision) return;
+      if (!session.selection.length) return;
       currentAnalysis().then(saved => {
-        if (active && saved && request === generation.current && saved.revision === revision.current) setResult(saved);
+        if (active && saved && request === generation.current && saved.revision === revision.current && saved.requested_tickers.join(",") === session.selection.join(",")) setResult(saved);
       }).catch(() => {});
     });
     return () => { active = false; };
   }, [session?.revision]);
 
-  async function editSelection(update: SelectionUpdate, analyze?: QuickAnalysis) {
+  async function editSelection(update: SelectionUpdate) {
     if (selectionPending.current) return;
     selectionPending.current = true;
     setSelecting(true);
     setSelectionError(null);
     try {
-      const updated = await setSelection(update);
+      await setSelection(update);
       setSectorUndo(null);
       setMapNote(null);
-      if (analyze) setQuickAnalysis({ revision: updated.revision, mode: analyze });
     } catch (cause) {
       setSelectionError((cause as Error).message);
     } finally {
@@ -91,12 +87,12 @@ export default function HomePage() {
     }
   }
 
-  function addStock(ticker: string, analyze?: QuickAnalysis) {
+  function addStock(ticker: string) {
     void editSelection(current => {
       if (current.includes(ticker)) return [...current];
       if (current.length >= MAX_SELECTION) throw new Error(SELECTION_FULL_MESSAGE);
       return [...current, ticker];
-    }, analyze);
+    });
   }
 
   async function selectSector(sector: string) {
@@ -124,10 +120,12 @@ export default function HomePage() {
   }
 
   async function run(action: AnalysisAction = "analyze", showResult = false) {
-    if (!session || selectionPending.current) return;
-    const request = ++generation.current;
+    if (!session || selectionPending.current || analysisPending.current) return;
     const rev = session.revision;
     const tickers = session.selection;
+    if (action === "analyze" && !tickers.length) return;
+    analysisPending.current = true;
+    const request = ++generation.current;
     const isCurrent = () => request === generation.current && rev === revision.current;
     setRetryAction(action);
     setBusy(true);
@@ -154,7 +152,10 @@ export default function HomePage() {
         else setAnalysisError(text);
       }
     } finally {
-      if (isCurrent()) setBusy(false);
+      if (isCurrent()) {
+        analysisPending.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -167,18 +168,19 @@ export default function HomePage() {
   const selection = session.selection;
   const ready = result?.revision === session.revision && result.requested_tickers.join(",") === selection.join(",") ? result : null;
   const disabled = busy || selecting;
-  const analyzeLabel = busy ? "Analisando…" : ready ? "Atualizar análise" : selection.length === 1 ? `Analisar ${selection[0]}` : `Comparar ${selection.length} ativos`;
+  const primaryCta = selection.length === 1 ? `Analisar ${selection[0]}` : `Comparar ${selection.length} ativos`;
+  const analyzeLabel = busy ? "Analisando…" : ready ? "Atualizar análise" : primaryCta;
   const undo = sectorUndo?.revision === session.revision ? sectorUndo : null;
 
   return <div className="desk desk-home">
     <div className="home-main">
     <Monitor selection={selection} stocks={stocks} watchlist={session.watchlist} ready={ready} busy={disabled}
       picker={<>
-        <StockPicker selection={selection} action={selection.length ? "Adicionar" : "Analisar"} disabled={disabled || selection.length >= MAX_SELECTION} onChoose={ticker => addStock(ticker, selection.length === 0 ? "stay" : undefined)} />
+        <StockPicker selection={selection} action={selection.length ? "Adicionar" : "Selecionar"} disabled={disabled || selection.length >= MAX_SELECTION} onChoose={ticker => addStock(ticker)} />
         {!!selection.length && <button type="button" className={ready ? undefined : "primary"} disabled={disabled} aria-busy={busy} onClick={() => void run("analyze", true)}>{analyzeLabel}</button>}
       </>}
-      onQuick={ticker => addStock(ticker, "scroll")} onFavorite={ticker => void favorite(ticker)}
-      onAdd={ticker => addStock(ticker, selection.length === 0 ? "scroll" : undefined)}
+      onFavorite={ticker => void favorite(ticker)}
+      onAdd={ticker => addStock(ticker)}
       onRemove={ticker => void editSelection(current => current.filter(item => item !== ticker))}
       notices={<>
         {notice && <Notice>{notice}</Notice>}
@@ -199,11 +201,13 @@ export default function HomePage() {
         </div>
       </> : <Pane title="Resultado da análise" className="pane-idle">
         {busy ? <Loading>Buscando indicadores, comparação setorial e preços-alvo para {selection.join(", ")}…</Loading>
-          : !analysisError && <Idle>{result ? "A seleção mudou. Faça uma nova análise para ver os indicadores atuais." : "Consulte os indicadores e os preços-alvo da seleção acima."}</Idle>}
+          : !analysisError && <Idle>{result
+            ? `A seleção mudou e o resultado anterior foi ocultado. Clique em “${primaryCta}” para carregar os indicadores atuais.`
+            : `Seleção pronta (${selection.length === 1 ? selection[0] : `${selection.length} ativos`}). Clique em “${primaryCta}” para buscar indicadores, comparação setorial e preços-alvo.`}</Idle>}
       </Pane>}
     </div>}
     <SectorMap stocks={stocks} selection={selection} busy={disabled} onSector={sector => void selectSector(sector)}
-      onAdd={ticker => addStock(ticker, selection.length === 0 ? "scroll" : undefined)} onRefresh={() => void run("source")}
+      onAdd={ticker => addStock(ticker)} onRefresh={() => void run("source")}
       note={mapNote && <Notice tone={mapNote.failed ? "negative" : "info"}>{mapNote.text} {undo && <button type="button" disabled={disabled} onClick={() => void editSelection(undo.tickers)}>Desfazer</button>}</Notice>} />
     </div>
     <div className="home-rail">

@@ -8,7 +8,7 @@ import StockLogo from "./StockLogo";
 
 type Props = {
   selection: readonly string[];
-  action: "Analisar" | "Adicionar";
+  action: "Selecionar" | "Adicionar";
   disabled?: boolean;
   closeOnChoose?: boolean;
   onChoose: (ticker: string) => void;
@@ -99,7 +99,7 @@ export default function StockPicker({ selection, action, disabled, closeOnChoose
   return <div className="stock-picker" onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
   }}>
-    <label htmlFor={id}>{action === "Analisar" ? "Qual ativo você quer analisar?" : "Adicionar ativos"}</label>
+    <label htmlFor={id}>{action === "Selecionar" ? "Selecionar ativos" : "Adicionar ativos"}</label>
     <input ref={input} id={id} type="search" role="combobox" autoComplete="off" spellCheck={false} readOnly={disabled} aria-disabled={disabled}
       aria-autocomplete="list" aria-expanded={expanded} aria-controls={expanded ? `${id}-matches` : undefined}
       aria-activedescendant={expanded && active >= 0 ? `${id}-option-${active}` : undefined}

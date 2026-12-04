@@ -23,7 +23,7 @@ function Range52({ low, high, price, currency = "BRL", priceUnit = "money" }: { 
 
 type MonitorProps = {
   selection: string[]; stocks: Stock[]; watchlist: string[]; ready: HomeResult | null; busy: boolean; picker: ReactNode; notices: ReactNode;
-  onQuick: (ticker: string) => void; onFavorite: (ticker: string) => void; onAdd: (ticker: string) => void; onRemove: (ticker: string) => void;
+  onFavorite: (ticker: string) => void; onAdd: (ticker: string) => void; onRemove: (ticker: string) => void;
 };
 
 const starterTabs: { key: AssetClass; label: string }[] = [
@@ -72,7 +72,7 @@ function useQuickQuotes(enabled: boolean, tickers: string): QuoteBook {
 }
 
 /** Selection quote table: delayed Yahoo quote, Fundamentus/Yahoo/BCB indicators once analysed. */
-export function Monitor({ selection, stocks, watchlist, ready, busy, picker, notices, onQuick, onFavorite, onAdd, onRemove }: MonitorProps) {
+export function Monitor({ selection, stocks, watchlist, ready, busy, picker, notices, onFavorite, onAdd, onRemove }: MonitorProps) {
   const { strip } = useMarket();
   const [starterClass, setStarterClass] = useState<AssetClass>("acao_br");
   const byTicker = new Map(stocks.map(stock => [stock.ticker, stock]));
@@ -134,12 +134,12 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
       })}</tbody>
     </table></ScrollX> : <>
       <div className="quick-bar">
-        <h3 className="pane-sub">Ativos para análise rápida</h3>
+        <h3 className="pane-sub">Ativos para seleção rápida</h3>
         <div className="quick-cats" role="group" aria-label="Classes de ativos em destaque">
           {starterTabs.map(tab => <button type="button" key={tab.key} aria-pressed={starterClass === tab.key} onClick={() => { setStarterClass(tab.key); setShowAll(false); }}>{tab.label}</button>)}
         </div>
       </div>
-      <ScrollX label="Ativos para análise rápida"><table className="grid monitor is-quick"><caption className="visually-hidden">Ativos para análise rápida</caption>
+      <ScrollX label="Ativos para seleção rápida"><table className="grid monitor is-quick"><caption className="visually-hidden">Ativos para seleção rápida</caption>
         <thead><tr><th scope="col">Ativo</th><th scope="col">Nome / Setor</th><th scope="col" className="num" title="Classe e moeda do ativo">Classe</th><th scope="col" className="num">Últ.</th><th scope="col" className="num">Var.</th></tr></thead>
         <tbody>{shownStarters.map(stock => {
           const modeled = quotes.unquoted.has(stock.ticker);
@@ -157,7 +157,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
             : asOf ? `Yahoo Finance com atraso, ${shortDate(asOf)}` : modeled ? "Sem cotação de mercado" : pending ? "Carregando cotação" : "Cotação indisponível no momento";
           const rate = live?.unit === "percent";
           return <tr key={stock.ticker}>
-            <th scope="row"><button type="button" className="row-btn" disabled={busy} aria-label={`Analisar ${stock.ticker} agora`} onClick={() => onQuick(stock.ticker)}><span className="tk"><StockLogo ticker={stock.ticker} company={stock.company} size={16} />{stock.ticker}</span><span className="quick-action" aria-hidden="true">Analisar</span></button></th>
+            <th scope="row"><button type="button" className="row-btn" disabled={busy} aria-label={`Selecionar ${stock.ticker}`} onClick={() => onAdd(stock.ticker)}><span className="tk"><StockLogo ticker={stock.ticker} company={stock.company} size={16} />{stock.ticker}</span><span className="quick-action" aria-hidden="true">Selecionar</span></button></th>
             <td className="ell">{stock.company || "—"} <small className="muted">· {stock.sector}</small></td>
             <td className="num"><span className="asset-badge">{assetBadge(stock)}</span></td>
             <td className="num" title={source}>{price === null ? <span className="muted">{pending ? "…" : "—"}</span> : rate ? <>{formatValue(price, "percent", digits)}{live?.note ? <span className="value-unit is-suffix"> {live.note}</span> : null}</> : formatValue(price, "money", digits, currency)}</td>
@@ -173,7 +173,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
         const known = byTicker.has(ticker);
         const inside = selection.includes(ticker);
         return <li key={ticker}><b>{ticker}</b><span className="ell">{byTicker.get(ticker)?.company ?? "Fora da lista B3"}</span>
-          {known && !inside && <button type="button" disabled={busy || selection.length >= MAX_SELECTION} onClick={() => onAdd(ticker)} aria-label={selection.length ? `Adicionar ${ticker} à seleção` : `Analisar ${ticker}`}>{selection.length ? "Adicionar" : "Analisar"}</button>}
+          {known && !inside && <button type="button" disabled={busy || selection.length >= MAX_SELECTION} onClick={() => onAdd(ticker)} aria-label={selection.length ? `Adicionar ${ticker} à seleção` : `Selecionar ${ticker}`}>{selection.length ? "Adicionar" : "Selecionar"}</button>}
           {inside && <span className="muted">na seleção</span>}
           <button type="button" className="icon-btn" aria-label={`Remover ${ticker} dos favoritos`} onClick={() => onFavorite(ticker)}>★</button>
         </li>;
@@ -254,7 +254,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
       <label>Setor<select aria-label="Setor" value={only} onChange={event => setOnly(event.target.value)}><option value="">Todos os setores</option>{names.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
     </div>
     <div className="map-help">
-      <span>{selection.length ? "Escolha uma ação no mapa para adicioná-la à seleção." : "Escolha uma ação no mapa para analisar."}</span>
+      <span>{selection.length ? "Escolha uma ação no mapa para adicioná-la à seleção." : "Escolha uma ação no mapa para selecioná-la."}</span>
       {only && only !== "Setor não informado" && <button type="button" disabled={busy} onClick={() => onSector(only)}>{selection.length ? "Trocar seleção pelas mais líquidas" : "Selecionar as mais líquidas"}</button>}
       {selection.length > 0 && <a href="#selecao-de-acoes">Ver seleção ↑</a>}
     </div>
@@ -278,7 +278,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
         const value = changes.kind === "loading" ? "…" : block.change === null ? "s/d" : formatValue(block.change, "fraction", big ? 2 : 1, "BRL", true);
         return <button type="button" key={block.ticker} className={`hm-block${inside ? " is-selected" : ""}`} data-ticker={block.ticker} data-sector={sector.key} data-tone={level ?? "none"} data-change={block.change ?? ""} data-size={block.value}
           style={{ left: pct(block.x), top: pctY(block.y), width: pct(block.w), height: pctY(block.h) }}
-          disabled={busy || (!inside && full)} aria-label={inside ? `${label}. Já está na seleção.` : full ? `${label}. Seleção cheia.` : `${selection.length ? "Adicionar à seleção" : "Analisar"}: ${label}`}
+          disabled={busy || (!inside && full)} aria-label={inside ? `${label}. Já está na seleção.` : full ? `${label}. Seleção cheia.` : `${selection.length ? "Adicionar à seleção" : "Selecionar"}: ${label}`}
           onClick={() => { if (!inside) onAdd(block.ticker); }} onMouseEnter={() => setFocus(label)} onMouseLeave={() => setFocus(null)} onFocus={() => setFocus(label)} onBlur={() => setFocus(null)}>
           {(big || medium) && <span className="hm-body" aria-hidden="true">
             <StockLogo ticker={block.ticker} company={block.company} size={logo} />
