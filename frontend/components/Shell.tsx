@@ -337,13 +337,18 @@ export default function Shell({ children }: { children: ReactNode }) {
   return <MarketContext value={market}>
     <div className="mesa" data-menu={menu ? "open" : undefined}>
       <a className="skip-link" href="#conteudo">Pular para o conteúdo</a>
-      <header className="cmd">
+      <header className="cmd" onKeyDown={event => {
+        if (!menu || event.key !== "Escape" || event.defaultPrevented) return;
+        const target = event.target;
+        if (!(target instanceof Element) || !target.closest(".cmd-menu, .cmd-drawer")) return;
+        event.preventDefault();
+        setMenu(false);
+        menuButton.current?.focus();
+      }}>
         <Link href="/" className="cmd-brand" aria-label="B3Lab, Início"><span>B3</span>LAB<i aria-hidden="true" /></Link>
         <CommandSearch onFlash={showFlash} compact={compact} />
         <button ref={menuButton} type="button" className="cmd-menu" aria-expanded={menu} aria-controls="cmd-drawer" onClick={() => setMenu(value => !value)}>{menu ? "Fechar" : "Menu"}</button>
-        <div className="cmd-drawer" id="cmd-drawer" onKeyDown={event => {
-          if (menu && event.key === "Escape") { setMenu(false); menuButton.current?.focus(); }
-        }}>
+        <div className="cmd-drawer" id="cmd-drawer">
           <nav className="cmd-views" aria-label="Páginas do B3Lab">{views.map(view => {
             const ready = !session || !view.ready || view.ready(session);
             return <Link key={view.href} href={view.href} onClick={() => setMenu(false)} aria-current={pathname === view.href ? "page" : undefined} aria-keyshortcuts={`${view.key} Alt+${view.key.slice(1)}`} title={`${view.label} (${view.key} ou Alt+${view.key.slice(1)})${ready ? "" : ` · ${view.requirement}`}`}>

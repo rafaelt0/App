@@ -37,6 +37,7 @@
 .monitor-start button { min-height: 44px; }
 .monitor.is-quick .row-btn { min-height: 36px; }
 .monitor .quick-action { color: var(--amber-2); font-size: 11px; }
+.quick-identity { display: none; }
 .pane-monitor .pane-body.is-flush > .pane-foot { margin: 0; }
 .r52 { position: relative; display: inline-block; width: 56px; height: 6px; border: 1px solid var(--line-3); vertical-align: middle; }
 .r52 span { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--amber); }
@@ -159,4 +160,18 @@ button.hm-head:disabled { border: 0; color: var(--text-3); }
   .pane-news .pane-body { position: static; min-height: 0; }
   .pane-news .load, .pane-news > .pane-body > .note, .pane-news .pane-foot { position: static; }
   .heads { position: relative; inset: auto; max-height: 440px; }
+}
+
+@media (max-width: 600px) {
+  .quick-cats { gap: 6px; }
+  .quick-cats button { height: 34px; }
+  .monitor.is-quick { table-layout: fixed; }
+  .monitor.is-quick .quick-detail { display: none; }
+  .monitor.is-quick thead th:first-child { width: 51%; }
+  .monitor.is-quick thead th:last-child { width: 21%; }
+  .monitor.is-quick tbody th { padding-bottom: 8px; }
+  .monitor.is-quick .row-btn { max-width: 100%; min-height: 44px; gap: 5px; white-space: normal; }
+  .monitor.is-quick .tk { min-width: 0; overflow-wrap: anywhere; }
+  .quick-identity { display: block; color: var(--text-3); font: 400 11px/1.35 var(--sans); white-space: normal; overflow-wrap: anywhere; }
+  .monitor.is-quick td.num { white-space: normal; overflow-wrap: anywhere; }
 }
