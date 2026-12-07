@@ -237,6 +237,23 @@ def _httpx_timeout(timeout: float | tuple[float, float]):
     return timeout
 
 
+def _merge_headers(
+    base: Mapping[str, str],
+    overrides: Mapping[str, str] | None,
+) -> dict[str, str]:
+    merged = dict(base)
+    if not overrides:
+        return merged
+    lower_to_key = {key.lower(): key for key in merged}
+    for key, value in overrides.items():
+        existing = lower_to_key.get(key.lower())
+        if existing is not None and existing != key:
+            del merged[existing]
+        merged[key] = value
+        lower_to_key[key.lower()] = key
+    return merged
+
+
 def http_get(
     url: str,
     *,
@@ -249,27 +266,31 @@ def http_get(
 
     Non-streaming calls use the shared HTTP/2 multiplexed ``httpx.Client`` when
     available (and when ``get_session`` has not been monkeypatched in tests),
-    raising ``requests.HTTPError`` on HTTP 4xx/5xx so every caller's error
-    handling stays uniform. Streaming calls and test overrides use the
-    thread-local ``requests.Session``.
+    raising ``requests`` exceptions so every caller's error handling stays
+    uniform. Streaming calls and test overrides use the thread-local
+    ``requests.Session``.
     """
-    merged_headers = dict(DEFAULT_HEADERS)
-    if headers:
-        merged_headers.update(headers)
+    merged_headers = _merge_headers(DEFAULT_HEADERS, headers)
 
     if not stream and HTTP2_AVAILABLE and get_session is _DEFAULT_GET_SESSION:
         client = get_h2_client()
         if client is not None:
-            response = client.get(
-                url,
-                params=params,
-                headers=merged_headers,
-                timeout=_httpx_timeout(timeout),
-            )
             try:
+                response = client.get(
+                    url,
+                    params=params,
+                    headers=merged_headers,
+                    timeout=_httpx_timeout(timeout),
+                )
                 response.raise_for_status()
             except _httpx.HTTPStatusError as exc:
                 raise requests.HTTPError(str(exc), response=exc.response) from exc
+            except _httpx.TimeoutException as exc:
+                raise requests.Timeout(str(exc)) from exc
+            except _httpx.ConnectError as exc:
+                raise requests.ConnectionError(str(exc)) from exc
+            except _httpx.RequestError as exc:
+                raise requests.RequestException(str(exc)) from exc
             return response
 
     response = get_session().get(

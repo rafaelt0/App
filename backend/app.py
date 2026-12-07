@@ -160,7 +160,13 @@ async def owned_requests(request: Request, call_next):
             return JSONResponse({"detail": "Origem da solicitação não autorizada."}, status_code=403,
                                 headers={"Cache-Control": "no-store"})
     if (request.method, request.url.path) in PUBLIC_ROUTES:
-        response = await call_next(request)
+        with _live_requests_lock:
+            _live_requests_active += 1
+        try:
+            response = await call_next(request)
+        finally:
+            with _live_requests_lock:
+                _live_requests_active = max(0, _live_requests_active - 1)
         # Only a successful shared read (or 304 validation) may leave the browser's private cache.
         if request.method == "GET" and response.status_code in {200, 304}:
             response.headers["Cache-Control"] = public_cache_control(request.url.path)

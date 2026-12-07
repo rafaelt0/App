@@ -88,25 +88,10 @@ def test_legacy_migration_preserves_concurrent_blob_write(tmp_path, monkeypatch)
                 "INSERT INTO ohlcv_daily (symbol, trade_date, close, adj_close) VALUES (?, ?, ?, ?)",
                 ("PETR4.SA", d1.isoformat(), 30.0, 30.0),
             )
-
-    # Simulate a concurrent writer persisting Jan 3 into ohlcv_blobs after
-    # migration starts reading legacy rows.
-    original_read = l2_cache._read_blob_full
-    injected = {"done": False}
-
-    def _racy_read(conn, symbol):
-        result = original_read(conn, symbol)
-        if not injected["done"] and symbol == "PETR4.SA":
-            injected["done"] = True
-            with l2_cache._connection() as other:
-                assert other is not None
-                with other:
-                    day_idx = np.array([(d2 - l2_cache._EPOCH_DATE).days], dtype="<i8")
-                    vals = np.array([31.5], dtype="<f8")
-                    l2_cache._write_blob(other, "PETR4.SA", day_idx, vals, vals)
-        return result
-
-    monkeypatch.setattr(l2_cache, "_read_blob_full", _racy_read)
+            # A concurrent refresh writes Jan 3 into ohlcv_blobs before migration finishes.
+            day_idx = np.array([(d2 - l2_cache._EPOCH_DATE).days], dtype="<i8")
+            vals = np.array([31.5], dtype="<f8")
+            l2_cache._write_blob(conn, "PETR4.SA", day_idx, vals, vals)
 
     with l2_cache._connection() as conn:
         assert conn is not None
@@ -114,8 +99,12 @@ def test_legacy_migration_preserves_concurrent_blob_write(tmp_path, monkeypatch)
 
     with l2_cache._connection() as conn:
         assert conn is not None
-        days, closes, _ = original_read(conn, "PETR4.SA")
+        days, closes, _ = l2_cache._read_blob_full(conn, "PETR4.SA")
+        remaining_legacy = conn.execute(
+            "SELECT COUNT(*) FROM ohlcv_daily WHERE symbol = ?", ("PETR4.SA",)
+        ).fetchone()[0]
     stored_dates = [l2_cache._EPOCH_DATE + datetime.timedelta(days=int(d)) for d in days]
+    assert remaining_legacy == 0
     assert d2 in stored_dates
     assert d1 in stored_dates
     assert closes[stored_dates.index(d2)] == pytest.approx(31.5)

@@ -12,7 +12,13 @@ from pydantic import Field
 from backend.hot_cache import HotJsonCache
 from backend.serialization import StrictModel, clean_json
 from utils import l2_cache, market_strip as strip_module
-from utils.assets import is_valid_asset_ticker, normalize_ticker, provider_symbol
+from utils.assets import (
+    TREASURY_TITLES,
+    is_synthetic_fixed_income,
+    is_valid_asset_ticker,
+    normalize_ticker,
+    provider_symbol,
+)
 from utils.market_data import get_listed_stocks, monitor_quotes
 from utils.market_strip import market_strip
 
@@ -80,6 +86,8 @@ class PrefetchPricesRequest(StrictModel):
 def _run_prefetch(yahoo_symbols: tuple[str, ...], start_date: datetime.date, end_date: datetime.date) -> None:
     global _prefetch_in_flight
     try:
+        if l2_cache.database_path() is None:
+            return
         l2_cache.get_ohlcv_incremental(
             yahoo_symbols,
             start_date=start_date,
@@ -91,6 +99,9 @@ def _run_prefetch(yahoo_symbols: tuple[str, ...], start_date: datetime.date, end
     finally:
         with _prefetch_lock:
             _prefetch_in_flight = max(0, _prefetch_in_flight - 1)
+
+
+_DEFAULT_RUN_PREFETCH = _run_prefetch
 
 
 def reset_prefetch_state() -> None:
@@ -112,6 +123,12 @@ def prefetch_prices(body: PrefetchPricesRequest):
         if ticker not in normalized:
             normalized.append(ticker)
 
+    if _run_prefetch is _DEFAULT_RUN_PREFETCH and l2_cache.database_path() is None:
+        return JSONResponse(
+            {"accepted": [], "skipped": normalized, "queued": False},
+            status_code=202,
+        )
+
     now = time.monotonic()
     to_fetch: list[str] = []
     yahoo_symbols: list[str] = []
@@ -131,6 +148,9 @@ def prefetch_prices(body: PrefetchPricesRequest):
             )
 
         for ticker in normalized:
+            if ticker in TREASURY_TITLES or is_synthetic_fixed_income(ticker):
+                skipped.append(ticker)
+                continue
             symbol = provider_symbol(ticker)
             if not symbol:
                 skipped.append(ticker)

@@ -230,7 +230,9 @@ def _liquid_seed_symbols() -> list[str]:
     try:
         fiis = get_fii_market_data()
         if fiis is not None and not fiis.empty:
-            if "Liquidez" in fiis.columns:
+            if "liq2m" in fiis.columns:
+                fii_ranked = fiis.sort_values("liq2m", ascending=False)
+            elif "Liquidez" in fiis.columns:
                 fii_ranked = fiis.sort_values("Liquidez", ascending=False)
             else:
                 fii_ranked = fiis

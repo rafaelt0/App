@@ -59,6 +59,7 @@ class HotJsonCache:
         self._body: bytes = b""
         self._etag: str = ""
         self._expires_at: float = 0.0
+        self._build_seq: int = 0
 
     def _compute_fingerprint(self, providers: Iterable[object], extra_key: object = None) -> tuple | None:
         parts = [extra_key]
@@ -77,6 +78,7 @@ class HotJsonCache:
             self._body = b""
             self._etag = ""
             self._expires_at = 0.0
+            self._build_seq += 1
 
     def respond(
         self,
@@ -90,28 +92,31 @@ class HotJsonCache:
         now = time.monotonic()
         fp = self._compute_fingerprint(providers, extra_key=extra_key)
 
-        if fp is not None:
-            with self._lock:
-                if self._fingerprint == fp and now < self._expires_at and self._body:
-                    body = self._body
-                    etag = self._etag
-                    if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
-                        return Response(status_code=304, headers={"ETag": etag})
-                    return Response(content=body, media_type="application/json", headers={"ETag": etag})
+        with self._lock:
+            if fp is not None and self._fingerprint == fp and now < self._expires_at and self._body:
+                body = self._body
+                etag = self._etag
+                if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
+                    return Response(status_code=304, headers={"ETag": etag})
+                return Response(content=body, media_type="application/json", headers={"ETag": etag})
+            seq_before = self._build_seq
 
         payload = build()
         body = encode_json_bytes(payload)
         etag = _weak_etag(body)
 
         # Re-read fingerprint AFTER build() because build() may have populated
-        # or hydrated L1 entries, advancing provider.version().
+        # or hydrated L1 entries, advancing provider.version(). Only commit if
+        # no newer build or clear() landed while we were building.
         fp_after = self._compute_fingerprint(providers, extra_key=extra_key)
         if fp_after is not None:
             with self._lock:
-                self._fingerprint = fp_after
-                self._body = body
-                self._etag = etag
-                self._expires_at = time.monotonic() + self._max_age
+                if self._build_seq == seq_before:
+                    self._fingerprint = fp_after
+                    self._body = body
+                    self._etag = etag
+                    self._expires_at = time.monotonic() + self._max_age
+                    self._build_seq += 1
 
         if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers={"ETag": etag})
@@ -129,14 +134,14 @@ class HotJsonCache:
         now = time.monotonic()
         fp = self._compute_fingerprint(providers, extra_key=extra_key)
 
-        if fp is not None:
-            with self._lock:
-                if self._fingerprint == fp and now < self._expires_at and self._body:
-                    body = self._body
-                    etag = self._etag
-                    if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
-                        return Response(status_code=304, headers={"ETag": etag})
-                    return Response(content=body, media_type="application/json", headers={"ETag": etag})
+        with self._lock:
+            if fp is not None and self._fingerprint == fp and now < self._expires_at and self._body:
+                body = self._body
+                etag = self._etag
+                if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
+                    return Response(status_code=304, headers={"ETag": etag})
+                return Response(content=body, media_type="application/json", headers={"ETag": etag})
+            seq_before = self._build_seq
 
         payload = await asyncio.to_thread(build)
         body = encode_json_bytes(payload)
@@ -145,10 +150,12 @@ class HotJsonCache:
         fp_after = self._compute_fingerprint(providers, extra_key=extra_key)
         if fp_after is not None:
             with self._lock:
-                self._fingerprint = fp_after
-                self._body = body
-                self._etag = etag
-                self._expires_at = time.monotonic() + self._max_age
+                if self._build_seq == seq_before:
+                    self._fingerprint = fp_after
+                    self._body = body
+                    self._etag = etag
+                    self._expires_at = time.monotonic() + self._max_age
+                    self._build_seq += 1
 
         if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers={"ETag": etag})

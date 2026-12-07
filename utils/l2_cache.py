@@ -679,6 +679,8 @@ def _migrate_legacy_symbols(conn: sqlite3.Connection, symbols: list[str]) -> Non
     """Migrate any symbols still living in legacy ``ohlcv_daily`` into ``ohlcv_blobs``."""
     if not symbols:
         return
+    import numpy as np
+
     placeholders = ", ".join("?" for _ in symbols)
     has_legacy = conn.execute(
         f"SELECT DISTINCT symbol FROM ohlcv_daily WHERE symbol IN ({placeholders})",
@@ -686,12 +688,43 @@ def _migrate_legacy_symbols(conn: sqlite3.Connection, symbols: list[str]) -> Non
     ).fetchall()
     if not has_legacy:
         return
-    with conn:
-        for (symbol,) in has_legacy:
-            migrated = _read_blob_full(conn, symbol)
-            if migrated is not None:
-                _write_blob(conn, symbol, *migrated)
-            conn.execute("DELETE FROM ohlcv_daily WHERE symbol = ?", (symbol,))
+    for (symbol,) in has_legacy:
+        with _symbol_lock(symbol):
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                legacy = conn.execute(
+                    "SELECT trade_date, close, adj_close FROM ohlcv_daily "
+                    "WHERE symbol = ? ORDER BY trade_date ASC",
+                    (symbol,),
+                ).fetchall()
+                if legacy:
+                    count = len(legacy)
+                    days = np.empty(count, dtype="<i8")
+                    closes = np.empty(count, dtype="<f8")
+                    adjs = np.empty(count, dtype="<f8")
+                    for idx, (trade_date, close_val, adj_val) in enumerate(legacy):
+                        days[idx] = (_parse_stored_date(trade_date) - _EPOCH_DATE).days
+                        closes[idx] = np.nan if close_val is None else float(close_val)
+                        adjs[idx] = np.nan if adj_val is None else float(adj_val)
+                    existing = conn.execute(
+                        "SELECT dates_blob, close_blob, adj_close_blob FROM ohlcv_blobs WHERE symbol = ?",
+                        (symbol,),
+                    ).fetchone()
+                    if existing is not None:
+                        days, closes, adjs = _merge_blobs(
+                            days,
+                            closes,
+                            adjs,
+                            np.frombuffer(existing[0], dtype="<i8"),
+                            np.frombuffer(existing[1], dtype="<f8"),
+                            np.frombuffer(existing[2], dtype="<f8"),
+                        )
+                    _write_blob(conn, symbol, days, closes, adjs)
+                    conn.execute("DELETE FROM ohlcv_daily WHERE symbol = ?", (symbol,))
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
 
 
 def _merge_blobs(old_days, old_close, old_adj, new_days, new_close, new_adj):
