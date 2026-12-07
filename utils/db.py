@@ -59,17 +59,25 @@ def _conn():
         conn.close()
 
 
+_SCHEMA_EPOCHS: dict[str, int] = {}
+
+
 def _file_signature(path: str) -> tuple | None:
     """Identity of the database file, so a removed or recreated file re-runs its DDL.
 
-    Only the device and inode are used: SQLite touches the file's metadata on
-    every checkpoint, while a recreated database gets a new inode.
+    Linux filesystems (e.g. ext4) frequently reuse an unlinked file's inode on
+    immediate recreation. A freshly created SQLite file is 0 bytes before its
+    first DDL, so treating 0-byte files as uninitialized and bumping a per-path
+    epoch on each initialization guarantees both ``utils.db`` and callers like
+    ``backend.state`` re-initialize even when ``st_ino`` is reused.
     """
     try:
         info = os.stat(path)
     except OSError:
         return None
-    return (info.st_dev, info.st_ino)
+    if info.st_size == 0:
+        return None
+    return (info.st_dev, info.st_ino, _SCHEMA_EPOCHS.get(os.path.abspath(path), 0))
 
 
 def database_identity() -> tuple[str, tuple | None]:
@@ -124,6 +132,7 @@ def _ensure_schema(conn):
         except sqlite3.Error:
             pass
         _create_schema(conn)
+        _SCHEMA_EPOCHS[path] = _SCHEMA_EPOCHS.get(path, 0) + 1
         _SCHEMA_SIGNATURES[path] = database_identity()[1]
 
 
