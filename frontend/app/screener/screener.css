@@ -38,5 +38,29 @@
 .scr-ticker { font-family: var(--mono); font-weight: 600; letter-spacing: .02em; }
 @media (max-width: 900px) {
   .scr-scroll { height: auto; max-height: 70vh; }
-  .scr-analyze { height: 36px; min-height: 36px; }
+  .scr-analyze { height: 44px; min-height: 44px; }
+}
+@media (pointer: coarse) {
+  .scr-analyze { height: 44px; min-height: 44px; }
+}
+/* Phones: each result becomes a scannable card instead of a horizontally scrolling row. */
+@media (max-width: 640px) {
+  .scr-scroll { max-height: none; overflow: visible; }
+  .scr-grid { display: block; width: 100%; }
+  .scr-grid thead { display: none; }
+  .scr-grid tbody { display: grid; gap: 8px; }
+  .scr-grid tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--pane); content-visibility: auto; contain-intrinsic-size: auto 180px; }
+  .scr-grid tbody tr th { position: static; left: auto; z-index: auto; grid-column: 1 / -1; height: auto; padding: 0 0 8px; border: 0; border-bottom: 1px solid var(--border-subtle); background: transparent; white-space: normal; }
+  .scr-stock { gap: 8px; }
+  .scr-row-select { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+  .scr-analyze { flex: none; height: 44px; min-height: 44px; padding: 0 12px; border: 1px solid var(--border-default); background: var(--surface-muted); color: var(--brand-primary); }
+  .scr-analyze:hover:not(:disabled) { border-color: var(--brand-line); background: var(--brand-tint); }
+  .scr-grid tbody tr td { display: grid; gap: 2px; height: auto; padding: 0; border: 0; background: transparent; text-align: left; white-space: normal; }
+  .scr-grid tbody tr td::before { content: attr(data-label); color: var(--text-3); font: 500 11px/1.3 var(--sans); letter-spacing: 0; }
+  .scr-grid tbody tr td.num { text-align: left; }
+  .scr-grid .ell { max-width: none; white-space: normal; }
+  .scr-grid tbody tr.selected-row { border-color: var(--brand-line); background: var(--brand-tint); }
+  .scr-grid tbody tr.selected-row > * { background: transparent; }
+  .scr-grid tbody tr.selected-row th { box-shadow: none; }
+  .scr-grid tbody tr:hover > * { background: transparent; }
 }

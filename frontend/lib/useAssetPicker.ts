@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { MAX_SELECTION, useApp, type Stock } from "../components/AppProvider";
 import { searchUniverse } from "./home";
 import {
@@ -26,6 +26,7 @@ export type AssetPickerState = {
   setFilter: (next: PickerFilter) => void;
   watchlist: readonly string[];
   searching: boolean;
+  settling: boolean;
   items: Stock[];
   total: number;
   page: number;
@@ -87,9 +88,10 @@ export function useAssetPicker({ selection, pageSize = 10, enabled = true }: Opt
     };
   }, [query, effectiveFilter, enabled, batch, upsertStocks]);
 
+  const deferredQuery = useDeferredValue(query);
   const allMatches = useMemo(
-    () => filterAndRankStocks(ordered, query, effectiveFilter, watchlist, remote),
-    [ordered, query, effectiveFilter, watchlist, remote],
+    () => filterAndRankStocks(ordered, deferredQuery, effectiveFilter, watchlist, remote),
+    [ordered, deferredQuery, effectiveFilter, watchlist, remote],
   );
 
   const slice = useMemo(
@@ -132,6 +134,7 @@ export function useAssetPicker({ selection, pageSize = 10, enabled = true }: Opt
     setFilter,
     watchlist,
     searching,
+    settling: query !== deferredQuery,
     items: slice.items,
     total: slice.total,
     page: slice.page,

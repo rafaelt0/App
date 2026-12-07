@@ -138,11 +138,48 @@ only to prose and task forms (`.workspace-start` 960, `.welcome` 720), which
 stay readable on wide monitors. The document owns vertical scrolling.
 Navigation is collapsed behind an explicit Menu control on narrow screens. At
 375px, cards and columns reflow without horizontal page scrolling. Wide tables
-may scroll inside their own container.
+may scroll inside their own container; on phones, dense key-value tables become
+stacked cards instead.
 
 Keep the page sequence clear: page identity, task controls, key metrics, then
 evidence and next steps. Use spacing and dividers to group analytical tasks.
 Avoid enclosing forms, metrics, charts, or article lists in cards.
+
+### Breakpoints, containers, and adaptive tables
+
+One breakpoint scale drives every layout: `640px` (phone), `900px` (tablet and
+compact), `1200px` (medium and split-screen), and `1800px` (ultrawide). `.pane`
+and `.board` are inline-size containers named `pane` and `board`, so inner
+panels respond to their own width, not only the viewport: `.kv-grid` settles on
+two columns inside a 420px pane and spreads to 180px tiles above 720px;
+`.hurdle-toolbar` drops to two columns below 760px and one below 460px;
+`.split` stacks below a 620px pane and `.param-pairs` below 260px. Viewport
+rules stay as fallbacks for browsers without container queries.
+
+On mobile (`<= 900px`) the 44px command bar is the only sticky chrome: the
+market strip, the result section links, and the parameter run bar scroll in
+normal document flow, and anchored sections reserve just
+`calc(var(--cmd-h) + 8px)` of scroll margin. The menu drawer and command
+dropdown contain their own overscroll and respect
+`env(safe-area-inset-bottom)`. Between `901px` and `1200px` the selection count
+stays visible as a compact pill even while the ticker chips collapse, and the
+split desk keeps a 270px parameter rail.
+
+Below `640px`, dense key-value tables — the shared `Table` and the Screener
+results — become one card per row: the first cell is the card header and the
+remaining cells sit in a two-column grid with their `data-label` printed in
+11px muted text above the tabular value. Rows keep hairline borders, panel
+surfaces, tabular numerals, and 44px actions. True matrices such as the
+Portfólio monthly returns heatmap keep their horizontal scroll inside
+`.grid-scroll` and are never stacked. The Home sector pane swaps its 2D
+treemap for a ranked sector list: sector name, stock count, signed aggregate
+change with glyph, a proportional share bar, and 44px tap actions.
+
+At `1800px` and above the desk scales instead of stretching: the Home rail
+grows to `minmax(340px, 440px)`, the split parameter pane to
+`clamp(300px, 21vw, 400px)`, and standard board panes settle into a three-up
+rhythm while explicit `.span-3`, `.span-4`, `.span-8`, `.span-9`, and
+`.span-12` keep their weight.
 
 The shell is a sticky top command bar, not a sidebar. The 40px bar (44px at
 900px and below) holds the brand, the global search, the five views, the
@@ -151,9 +188,9 @@ Menu drawer sheet on narrow screens. A 24px market strip sticks directly
 under it, and a 2px indigo activity line runs along the command bar's bottom
 edge while any API request is in flight. A compact 44px page header (40px at
 900px and below) follows in the document flow — it never sticks — with the
-20px title, a rule-separated subtitle (hidden below 1024px), and the page
+20px title, a rule-separated subtitle (hidden below 900px), and the page
 action. Together they take 108px above the first pane on every route. At
-1120px and below all board spans become `span 12` so no pane is crushed.
+1200px and below all board spans become `span 12` so no pane is crushed.
 Each page uses the same shell:
 
 - Fundamentos opens on a landing state while the selection is empty: a compact
@@ -201,9 +238,10 @@ free-standing containers inside a pane.
 
 One inline row, 44px tall (40px at 900px and below): the page title in 20px/600
 Sans (17px mobile), a 13px muted subtitle separated by a vertical rule and
-hidden below 1024px, and the page action aligned to the right. The row ends in
+hidden below 900px, and the page action aligned to the right. The row ends in
 a subtle bottom rule and does not stick; only the command bar and the market
-strip do. Home keeps its larger landing headline while the selection is empty
+strip do (on phones, only the 44px command bar sticks). Home keeps its larger
+landing headline while the selection is empty
 and returns to the compact header once anything is selected. The active
 navigation item uses a raised tint, primary text, an indigo icon, a 3px indigo
 edge marker, and `aria-current`. Decorative SVGs remain hidden from assistive
@@ -370,7 +408,8 @@ on the canvas.
 - Every interactive control has visible keyboard focus.
 - Status never relies on color alone.
 - Primary controls use a minimum 44px target.
-- Check 375, 768, 1024, and 1440px widths.
+- Check 375, 768, 1024, 1440, 1920, and 2560px widths. Phones must show no
+  horizontal document overflow; matrices scroll only inside their container.
 - Honor `prefers-reduced-motion`.
 - Run `scripts/check_ui_layout.js` in the browser console on each loaded page.
   It checks document overflow, canvas-only containers, blurred shadows,

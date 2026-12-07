@@ -50,13 +50,13 @@ function InstitutionalTargetsTable({ items, single, color }: { items: Institutio
     <tbody>{items.map((item, idx) => <tr key={`${item.ticker}-${item.institution}-${item.published_at}-${idx}`}>
       {!single && <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(item.ticker) ?? "#9aa2b4" }} aria-hidden="true" />{item.ticker}</span></th>}
       <th scope={single ? "row" : undefined} title={item.headline ?? undefined}>{item.institution}</th>
-      <td className="num">{item.target_price !== null ? <ValueText value={item.target_price} unit="money" currency={item.currency} /> : <span className="muted">—</span>}</td>
-      {hasPrior && <td className="num">{item.prior_target !== null ? <ValueText value={item.prior_target} unit="money" currency={item.currency} /> : <span className="muted">—</span>}</td>}
-      {hasUpside && <td className="num"><UpsideCell value={item.upside} /></td>}
-      {hasRec && <td>{item.recommendation ?? <span className="muted">—</span>}</td>}
-      {hasAction && <td>{item.action ?? <span className="muted">—</span>}</td>}
-      <td className="num">{brDate(item.published_at)}</td>
-      <td className="ell">{item.source_url ? <a href={item.source_url} target="_blank" rel="noopener noreferrer" title={item.headline ?? item.source}>{item.source}</a> : item.source}</td>
+      <td className="num" data-label="Preço-alvo">{item.target_price !== null ? <ValueText value={item.target_price} unit="money" currency={item.currency} /> : <span className="muted">—</span>}</td>
+      {hasPrior && <td className="num" data-label="Alvo anterior">{item.prior_target !== null ? <ValueText value={item.prior_target} unit="money" currency={item.currency} /> : <span className="muted">—</span>}</td>}
+      {hasUpside && <td className="num" data-label="Potencial"><UpsideCell value={item.upside} /></td>}
+      {hasRec && <td data-label="Recomendação">{item.recommendation ?? <span className="muted">—</span>}</td>}
+      {hasAction && <td data-label="Revisão">{item.action ?? <span className="muted">—</span>}</td>}
+      <td className="num" data-label="Data">{brDate(item.published_at)}</td>
+      <td className="ell" data-label="Fonte">{item.source_url ? <a href={item.source_url} target="_blank" rel="noopener noreferrer" title={item.headline ?? item.source}>{item.source}</a> : item.source}</td>
     </tr>)}</tbody>
   </table></ScrollX>;
 }
@@ -118,10 +118,10 @@ function OverviewTargets({ ready, single, color, onOpenTab }: { ready: HomeResul
         const top = (byTicker.get(ticker) ?? []).slice(0, 3);
         return <tr key={ticker}>
           <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(ticker) ?? "#9aa2b4" }} aria-hidden="true" />{ticker}</span></th>
-          <td className="num">{price !== null ? <ValueText value={price} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
-          <td className="num">{mean !== null ? <ValueText value={mean} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
-          <td className="num"><UpsideCell value={upside} /></td>
-          <td className="ell">{top.length ? top.map(item => item.target_price !== null ? `${item.institution} ${formatValue(item.target_price, "money", 2, item.currency)}` : `${item.institution}${item.recommendation ? ` (${item.recommendation})` : item.action ? ` (${item.action})` : ""}`).join(" · ") : <span className="muted">—</span>}</td>
+          <td className="num" data-label="Cotação">{price !== null ? <ValueText value={price} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
+          <td className="num" data-label="Alvo médio">{mean !== null ? <ValueText value={mean} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
+          <td className="num" data-label="Potencial"><UpsideCell value={upside} /></td>
+          <td className="ell" data-label="Instituições em destaque">{top.length ? top.map(item => item.target_price !== null ? `${item.institution} ${formatValue(item.target_price, "money", 2, item.currency)}` : `${item.institution}${item.recommendation ? ` (${item.recommendation})` : item.action ? ` (${item.action})` : ""}`).join(" · ") : <span className="muted">—</span>}</td>
         </tr>;
       })}</tbody>
     </table></ScrollX>
@@ -329,15 +329,15 @@ const resultTabs: ResultTab[] = [
         <thead><tr><th scope="col">Ativo</th><th scope="col">Setor</th><th scope="col" className="num">Áreas fav.</th>{categories.map(category => <th scope="col" key={category} title={`Mediana dos percentis dos indicadores de ${name(category)}`}>{name(category)}</th>)}</tr></thead>
         <tbody>{companies.map(company => <tr key={company.ticker}>
           <th scope="row">{company.ticker}</th>
-          <td className="ell">{company.synthesis.sector ?? "Setor indisponível"}</td>
-          <td className="num">{company.synthesis.favorable_categories}/{company.synthesis.categorias_validas}</td>
+          <td className="ell" data-label="Setor">{company.synthesis.sector ?? "Setor indisponível"}</td>
+          <td className="num" data-label="Áreas fav.">{company.synthesis.favorable_categories}/{company.synthesis.categorias_validas}</td>
           {categories.map(category => {
             const entry = company.synthesis.categorias[category];
-            if (!entry) return <td key={category} className="muted">—</td>;
+            if (!entry) return <td key={category} data-label={name(category)} className="muted">—</td>;
             const exact = entry.percentil_exato ?? entry.percentil;
             const formatted = formatSynthesisPercentile(exact);
             const tone = entry.veredicto === "Favorável" ? "fav" : entry.veredicto === "Desfavorável" ? "unfav" : "neutral";
-            return <td key={category}><span className={`pctl is-${tone}`} role="meter" aria-label={`Mediana dos percentis de ${name(category)}: ${formatted} (${entry.veredicto})`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number(exact.toFixed(2))} title={`Mediana dos percentis de ${entry.indicadores_validos} ${entry.indicadores_validos === 1 ? "indicador" : "indicadores"} em ${name(category)}: ${formatted} (${entry.veredicto})`}><span className="pctl-track"><span style={{ width: `${Math.max(0, Math.min(100, exact))}%` }} /></span><span className="pctl-text">{formatted}</span><span className="pctl-verdict">{tone === "fav" ? "fav." : tone === "unfav" ? "desf." : "neutro"}</span></span></td>;
+            return <td key={category} data-label={name(category)}><span className={`pctl is-${tone}`} role="meter" aria-label={`Mediana dos percentis de ${name(category)}: ${formatted} (${entry.veredicto})`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number(exact.toFixed(2))} title={`Mediana dos percentis de ${entry.indicadores_validos} ${entry.indicadores_validos === 1 ? "indicador" : "indicadores"} em ${name(category)}: ${formatted} (${entry.veredicto})`}><span className="pctl-track"><span style={{ width: `${Math.max(0, Math.min(100, exact))}%` }} /></span><span className="pctl-text">{formatted}</span><span className="pctl-verdict">{tone === "fav" ? "fav." : tone === "unfav" ? "desf." : "neutro"}</span></span></td>;
           })}
         </tr>)}</tbody>
       </table></ScrollX>

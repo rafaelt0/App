@@ -23,10 +23,13 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
   const list = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(-1);
+  const [favoriteError, setFavoriteError] = useState<string | null>(null);
 
   const picker = useAssetPicker({ selection, pageSize: 10, enabled: open && !disabled });
+  const items = picker.items;
+  const settling = picker.settling;
   const hasBatch = Boolean(picker.batch && picker.batch.addable.length > 0 && onChooseMany);
-  const optionCount = (hasBatch ? 1 : 0) + picker.items.length;
+  const optionCount = (hasBatch ? 1 : 0) + items.length;
   const active = clampActiveIndex(index, optionCount);
   const expanded = open && optionCount > 0;
 
@@ -143,11 +146,12 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
               picker.prevPage();
             } else if (event.key === "Enter" && expanded && (active >= 0 || picker.query.trim())) {
               event.preventDefault();
+              if (settling) return;
               const target = Math.max(0, active);
               if (hasBatch && target === 0) {
                 chooseBatch(true);
               } else {
-                const stock = picker.items[hasBatch ? target - 1 : target];
+                const stock = items[hasBatch ? target - 1 : target];
                 if (stock) chooseStock(stock, true);
               }
             }
@@ -187,6 +191,11 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
             ))}
           </div>
 
+          {favoriteError && (
+            <p className="picker-full-note" role="alert">
+              {favoriteError}
+            </p>
+          )}
           {picker.isFull && (
             <p className="picker-full-note" role="status">
               Seleção cheia ({MAX_SELECTION}/{MAX_SELECTION}) — desmarque um ativo (✓) para adicionar outro.
@@ -194,7 +203,7 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
           )}
 
           {expanded ? (
-            <ul ref={list} className="stock-picker-options" id={`${id}-matches`} role="listbox" aria-label="Ativos encontrados">
+            <ul ref={list} className="stock-picker-options" id={`${id}-matches`} role="listbox" aria-label="Ativos encontrados" aria-busy={settling || undefined}>
               {hasBatch && picker.batch && (
                 <li
                   key="__batch__"
@@ -220,7 +229,7 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
                 </li>
               )}
 
-              {picker.items.map((stock, idx) => {
+              {items.map((stock, idx) => {
                 const position = (hasBatch ? 1 : 0) + idx;
                 const selected = selection.includes(stock.ticker);
                 const favorite = picker.watchlist.includes(stock.ticker);
@@ -259,7 +268,10 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
                         onMouseDown={event => event.preventDefault()}
                         onClick={event => {
                           event.stopPropagation();
-                          void toggleFavorite(stock.ticker).catch(() => {});
+                          setFavoriteError(null);
+                          void toggleFavorite(stock.ticker).catch(reason => {
+                            setFavoriteError(reason instanceof Error ? reason.message : "Não foi possível atualizar favoritos.");
+                          });
                         }}
                       >
                         {favorite ? "★" : "☆"}
@@ -271,7 +283,7 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
             </ul>
           ) : (
             <p className="stock-picker-options stock-picker-empty" role="status">
-              {picker.searching ? "Buscando ativos…" : "Nenhum ativo disponível para essa busca."}
+              {picker.searching || settling ? "Buscando ativos…" : "Nenhum ativo disponível para essa busca."}
             </p>
           )}
 

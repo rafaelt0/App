@@ -8,7 +8,7 @@ import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp } from "../../components/
 import { ExportButton, formatCompactValue, formatValue, Idle, Loading, Notice, Pane, ScrollX } from "../../components/ui";
 import { invalidateCache } from "../../lib/clientCache";
 import { refreshFundamentus } from "../../lib/home";
-import { activeCriteria, applyPreset, canonicalCriteria, criterionDefs, defaults, editControl, peekScreenerCache, queryScreener, screenerConfig, sortKey } from "../../lib/screener";
+import { activeCriteria, applyPreset, canonicalCriteria, criterionDefs, defaults, editControl, peekScreenerCache, peekScreenerConfig, queryScreener, screenerConfig, sortKey } from "../../lib/screener";
 import type { Config, Controls, CriterionDef, CriterionKey, Result, ScreenerAssetClass, Sort } from "../../lib/screener";
 import ScreenerTable from "./ScreenerTable";
 
@@ -19,16 +19,24 @@ const unfiltered = {...defaults,preset:"Personalizado",liq2m_enabled:false};
 const resultPageSize = 25;
 /** Only continuous inputs wait for the reader to stop; a click applies at once. */
 const inputDelayMs = 200;
+/** First mount query, and the cache key that lets a warm visit paint results on frame one. */
+const initialAssetClass: ScreenerAssetClass = "b3";
+const initialSort: Sort = {field:"liq2m",direction:"desc"};
 
 export default function ScreenerPage() {
   const {session,stocks,loading,error:appError,setSelection,toggleFavorite,refreshSession} = useApp();
   const router=useRouter();
-  const [config,setConfig]=useState<Config|null>(null);
-  const [assetClass,setAssetClass]=useState<ScreenerAssetClass>("b3");
+  /** One synchronous cache read feeds every hydrated state, so config, rows and columns stay consistent. */
+  const [initial]=useState(()=>{
+    const preview=peekScreenerCache(canonicalCriteria(defaults),initialSort,initialAssetClass);
+    return {config:peekScreenerConfig() ?? null,result:preview ?? null,visible:preview?.default_columns ?? null};
+  });
+  const [config,setConfig]=useState<Config|null>(initial.config);
+  const [assetClass,setAssetClass]=useState<ScreenerAssetClass>(initialAssetClass);
   const [controls,setControls]=useState<Controls>(defaults);
-  const [sort,setSort]=useState<Sort>({field:"liq2m",direction:"desc"});
-  const [result,setResult]=useState<Result|null>(null);
-  const [visible,setVisible]=useState<string[]|null>(null);
+  const [sort,setSort]=useState<Sort>(initialSort);
+  const [result,setResult]=useState<Result|null>(initial.result);
+  const [visible,setVisible]=useState<string[]|null>(initial.visible);
   const [selected,setSelected]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
   const [actionBusy,setActionBusy]=useState(false);
@@ -41,9 +49,10 @@ export default function ScreenerPage() {
   const [visibleCount,setVisibleCount]=useState(resultPageSize);
   const barRef=useRef<HTMLDivElement>(null);
   const generation=useRef(0);
-  /** Delay before the next query: 0 after a discrete click, the input debounce while typing or dragging. */
-  const queryDelay=useRef(inputDelayMs);
+  /** Delay before the next query: 0 on the first mount and after a discrete click, the input debounce while typing or dragging. */
+  const queryDelay=useRef(0);
   const orderedTickers=useRef("");
+  const lastQueriedKey=useRef("");
   const revision=useRef(session?.revision);
   revision.current=session?.revision;
   useEffect(()=>{setVisibleCount(resultPageSize);},[result?.id,sort.field,sort.direction,assetClass]);
@@ -54,15 +63,21 @@ export default function ScreenerPage() {
   },[reload]);
   useEffect(()=>{
     if(!session || !config)return;
-    const gen=++generation.current;
-    const rev=session.revision;
-    setBusy(true);setError(null);
-    if(controls.liq2m_enabled && (!Number.isFinite(controls.liq2m_min) || controls.liq2m_min<0 || controls.liq2m_min>liquidityMax)) {setResult(null);setError("A liquidez mínima deve estar entre 0 e 100 milhões na moeda do ativo.");setBusy(false);return;}
-    if(controls.pl_enabled && controls.pl_min>controls.pl_max) {setResult(null);setError("O P/L mínimo não pode ser maior que o P/L máximo.");setBusy(false);return;}
+    if(controls.liq2m_enabled && (!Number.isFinite(controls.liq2m_min) || controls.liq2m_min<0 || controls.liq2m_min>liquidityMax)) {lastQueriedKey.current="";setResult(null);setError("A liquidez mínima deve estar entre 0 e 100 milhões na moeda do ativo.");setBusy(false);return;}
+    if(controls.pl_enabled && controls.pl_min>controls.pl_max) {lastQueriedKey.current="";setResult(null);setError("O P/L mínimo não pode ser maior que o P/L máximo.");setBusy(false);return;}
     const criteria=canonicalCriteria(controls);
     if(Object.values(criteria).some(value=>typeof value==="number" && !Number.isFinite(value))) {
-      setResult(null);setError("Preencha todos os limites dos critérios ativos com números válidos.");setBusy(false);return;
+      lastQueriedKey.current="";setResult(null);setError("Preencha todos os limites dos critérios ativos com números válidos.");setBusy(false);return;
     }
+    const rev=session.revision;
+    const reqKey=JSON.stringify([assetClass,sort.field,sort.direction,criteria,rev,reload]);
+    // Stale-config revalidation must not schedule a duplicate query for identical inputs.
+    if(reqKey===lastQueriedKey.current) return;
+    lastQueriedKey.current=reqKey;
+    const gen=++generation.current;
+    const delay=queryDelay.current;
+    queryDelay.current=inputDelayMs;
+    setBusy(true);setError(null);
     const preview = peekScreenerCache(criteria, sort, assetClass);
     if (preview) {
       setResult(preview);
@@ -76,12 +91,10 @@ export default function ScreenerPage() {
         orderedTickers.current=identity;
         setResult(value);
         setVisible(current=>current===null ? value.default_columns:current.filter(key=>value.available_columns.some(column=>column.key===key)));
-      }).catch(exc=>{if(gen===generation.current && revision.current===rev){setResult(null);setError(exc.message);}}).finally(()=>{if(gen===generation.current)setBusy(false);});
-    },queryDelay.current);
+      }).catch(exc=>{if(gen===generation.current && revision.current===rev){lastQueriedKey.current="";setResult(null);setError(exc.message);}}).finally(()=>{if(gen===generation.current)setBusy(false);});
+    },delay);
     return ()=>{clearTimeout(timer);generation.current++;};
   },[config,controls,sort,assetClass,reload,session?.revision]);
-  /** A zero delay only covers the commit it was set in; every later change falls back to the input debounce. */
-  useEffect(()=>{queryDelay.current=inputDelayMs;});
   async function sourceRefresh() {
     generation.current++;invalidateCache("screener:");setResult(null);setSelected(null);setActionBusy(true);setError(null);
     try {const response=await refreshFundamentus();setNotice(`Cache Fundamentus atualizado (${response.removed} entradas removidas). ${response.scope}.`);queryDelay.current=0;setReload(value=>value+1);}
@@ -230,7 +243,7 @@ export default function ScreenerPage() {
       {undoSelection && undoSelection.revision === session.revision && <Notice tone="positive"><span className="scr-undo">{undoSelection.mode==="only" ? `Seleção substituída por ${undoSelection.ticker} (eram ${undoSelection.before.length} ativos).` : `${undoSelection.ticker} adicionada à seleção (${undoSelection.before.length+1}/${MAX_SELECTION}).`}</span><button disabled={actionBusy} onClick={()=>void undoOnly()}>Desfazer</button><Link className="button-link" href={`/?${new URLSearchParams({ analisar: session.selection.join(",") })}`}>Analisar seleção →</Link></Notice>}
       {actionError && <Notice tone="negative">{actionError}</Notice>}
       {navigating && <Loading>Abrindo a análise de ativos…</Loading>}
-      {((busy && !result) || !config || (actionBusy && !result)) && !error && <Loading>Carregando dados do screener…</Loading>}
+      {((busy || !config || actionBusy) && !result) && !error && <Loading>Carregando dados do screener…</Loading>}
       {error && <Notice tone="negative"><strong>Não foi possível exibir os resultados.</strong> {error}{!invalidCriteria && <button disabled={actionBusy} onClick={()=>{queryDelay.current=0;setReload(value=>value+1);}}>Tentar novamente</button>}</Notice>}
       {!busy && !!result?.unavailable_indicators?.length && <Notice tone="warning">Indicadores indisponíveis nesta coleta do Yahoo Finance ({result.unavailable_indicators.join(", ")}). Sem esses dados, os filtros correspondentes retornam zero ativos.</Notice>}
       {!busy && !!result?.degraded_sources?.length && <Notice tone="warning">Fontes indisponíveis nesta coleta: {result.degraded_sources.join(", ")}. Ativos dessas fontes podem faltar na lista.</Notice>}

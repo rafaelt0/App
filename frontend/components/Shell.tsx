@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { subscribeActivity } from "../lib/api";
 import { comparisonColors } from "../lib/home";
+import { screenerConfig } from "../lib/screener";
 import { ASSET_CLASS_FILTERS, assetBadge, clampActiveIndex, type PickerFilter } from "../lib/tickerSearch";
 import { useAssetPicker } from "../lib/useAssetPicker";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp, type Session, type Stock } from "./AppProvider";
+import { preloadPlotly } from "./Chart";
 import { formatBrasilia, formatCompactValue, formatValue, type Unit } from "./ui";
 
 export type StripItem = { key: string; group: "macro" | "market" | "stock"; label: string; symbol: string | null; value: number; unit: Unit; currency: string | null; digits: number; change: number | null; change_unit: ChangeUnit | null; change_note: string | null; note: string | null; as_of: string; source: string };
@@ -129,13 +131,16 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
   const selection = session?.selection ?? [];
 
   const picker = useAssetPicker({ selection, pageSize: 10, enabled: open });
+  // `useAssetPicker` defers the query before ranking so typing stays synchronous in the input.
+  const deferredQuery = useDeferredValue(picker.query);
+  const settling = picker.settling || deferredQuery !== picker.query;
 
   const options = useMemo<Option[]>(() => {
     const head: Option[] = [];
     if (picker.page === 1 && picker.batch && picker.batch.addable.length > 0) {
       head.push({ kind: "batch", stocks: picker.batch.addable, truncatedCount: picker.batch.truncatedCount });
     }
-    const needle = picker.query.trim().toLocaleLowerCase("pt-BR");
+    const needle = deferredQuery.trim().toLocaleLowerCase("pt-BR");
     if (picker.page === 1 && needle && !picker.filter) {
       for (const view of views) {
         if (view.key.toLowerCase() === needle || view.label.toLocaleLowerCase("pt-BR").startsWith(needle)) {
@@ -144,7 +149,7 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
       }
     }
     return [...head, ...picker.items.map(stock => ({ kind: "stock" as const, stock }))];
-  }, [picker.page, picker.batch, picker.query, picker.filter, picker.items]);
+  }, [picker.page, picker.batch, deferredQuery, picker.items, picker.filter]);
 
   useEffect(() => {
     const focus = () => { input.current?.focus(); input.current?.select(); setOpen(true); };
@@ -243,7 +248,7 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
         else if (event.key === "ArrowUp" && options.length) { event.preventDefault(); move(Math.max(current - 1, 0)); }
         else if (event.key === "PageDown" && open && picker.page < picker.totalPages) { event.preventDefault(); picker.nextPage(); }
         else if (event.key === "PageUp" && open && picker.page > 1) { event.preventDefault(); picker.prevPage(); }
-        else if (event.key === "Enter" && expanded && current >= 0) { event.preventDefault(); void choose(options[current], true); }
+        else if (event.key === "Enter" && expanded && current >= 0) { event.preventDefault(); if (!settling) void choose(options[current], true); }
         else if (event.key === "Escape") { event.preventDefault(); if (open) setOpen(false); else if (picker.query) picker.clearQuery(); else input.current?.blur(); }
       }} />
     {picker.query && <button type="button" className="cmd-clear" aria-label="Limpar busca" onMouseDown={event => event.preventDefault()} onClick={() => { picker.clearQuery(); setActive(0); input.current?.focus(); }}>×</button>}
@@ -254,7 +259,7 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
           onMouseDown={event => event.preventDefault()} onClick={() => { picker.setFilter(item.key); setActive(0); input.current?.focus(); }}>{item.label}</button>)}
       </div>
       {picker.isFull && <p className="picker-full-note" role="status">Seleção cheia ({MAX_SELECTION}/{MAX_SELECTION}) — desmarque um ativo (✓) para abrir espaço.</p>}
-      {expanded ? <ul ref={list} className="cmd-results" id={`${id}-list`} role="listbox" aria-label="Resultados da busca">
+      {expanded ? <ul ref={list} className="cmd-results" id={`${id}-list`} role="listbox" aria-label="Resultados da busca" aria-busy={settling || undefined}>
         {options.map((option, index) => {
           const selected = option.kind === "stock" && selection.includes(option.stock.ticker);
           const favorite = option.kind === "stock" && picker.watchlist.includes(option.stock.ticker);
@@ -531,7 +536,41 @@ export default function Shell({ children }: { children: ReactNode }) {
   const menuButton = useRef<HTMLButtonElement>(null);
   const [compact, setCompact] = useState(false);
   const [flash, setFlash] = useState<Flash | null>(null);
+  // The destination tab highlights on pointer-down, before the route chunk and data resolve.
+  const [pendingHref, setPendingHref] = useState<string | null>(null);
+  const [isNavigating, startTransition] = useTransition();
+  const warmedRoutes = useRef(false);
   const view = views.find(item => item.href === pathname);
+  const go = useCallback((href: string) => {
+    if (href === pathname) { setPendingHref(null); return; }
+    setPendingHref(href);
+    startTransition(() => router.push(href));
+  }, [pathname, router]);
+  /** Hover/focus intent: fetch the route chunk and warm read-only data, never server state. */
+  const warmIntent = useCallback((href: string) => {
+    router.prefetch(href);
+    if (href === "/screener") void screenerConfig().catch(() => {});
+    if (href === "/portfolio" || href === "/simulacao") preloadPlotly();
+  }, [router]);
+  useEffect(() => { if (!isNavigating) setPendingHref(null); }, [isNavigating, pathname]);
+  // After the session settles, spend idle time on the five route chunks and the Plotly bundle.
+  useEffect(() => {
+    if (loading || !session || warmedRoutes.current) return;
+    let idle = 0;
+    let timer = 0;
+    const warm = () => {
+      if (warmedRoutes.current) return;
+      warmedRoutes.current = true;
+      for (const item of views) router.prefetch(item.href);
+      preloadPlotly();
+    };
+    if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(warm, { timeout: 2000 });
+    else timer = window.setTimeout(warm, 600);
+    return () => {
+      if (idle && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(idle);
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [loading, session, router]);
   useEffect(() => subscribeActivity(setBusy), []);
   useEffect(() => {
     if (busy) {
@@ -575,11 +614,11 @@ export default function Shell({ children }: { children: ReactNode }) {
       const viewIndex = /^F[1-5]$/.test(event.key) ? Number(event.key.slice(1)) - 1 : event.altKey && !event.ctrlKey && !event.metaKey && /^Digit[1-5]$/.test(event.code) ? Number(event.code.slice(5)) - 1 : -1;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); focusCommandSearch(); }
       else if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) { event.preventDefault(); focusStockSearch(); }
-      else if (viewIndex >= 0 && !event.shiftKey) { event.preventDefault(); router.push(views[viewIndex].href); }
+      else if (viewIndex >= 0 && !event.shiftKey) { event.preventDefault(); go(views[viewIndex].href); }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [router]);
+  }, [go]);
   useEffect(() => { setMenu(false); }, [pathname]);
   useEffect(() => {
     const closeMenu = () => setMenu(false);
@@ -612,13 +651,24 @@ export default function Shell({ children }: { children: ReactNode }) {
         setMenu(false);
         menuButton.current?.focus();
       }}>
-        <Link href="/" className="cmd-brand" aria-label="B3Lab, Início"><BrandMark /><span className="cmd-word"><b>B3</b>Lab</span></Link>
+        <Link href="/" className="cmd-brand" aria-label="B3Lab, Início" onClick={() => setPendingHref(null)}><BrandMark /><span className="cmd-word"><b>B3</b>Lab</span></Link>
         <CommandSearch onFlash={showFlash} compact={compact} />
         <button ref={menuButton} type="button" className="cmd-menu" aria-expanded={menu} aria-controls="cmd-drawer" onClick={() => setMenu(value => !value)}>{menu ? "Fechar" : "Menu"}</button>
         <div className="cmd-drawer" id="cmd-drawer">
           <nav className="cmd-views" aria-label="Páginas do B3Lab">{views.map(view => {
             const ready = !session || !view.ready || view.ready(session);
-            return <Link key={view.href} href={view.href} onClick={() => setMenu(false)} aria-current={pathname === view.href ? "page" : undefined} aria-keyshortcuts={`${view.key} Alt+${view.key.slice(1)}`} title={`${view.label} (${view.key} ou Alt+${view.key.slice(1)})${ready ? "" : ` · ${view.requirement}`}`}>
+            const pending = pendingHref === view.href && pathname !== view.href;
+            return <Link key={view.href} href={view.href}
+              data-pending={pending ? "true" : undefined}
+              onClick={event => {
+                setMenu(false);
+                // Modified clicks stay native: new tab, download, and context menus keep working.
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                go(view.href);
+              }}
+              onPointerEnter={() => warmIntent(view.href)} onFocus={() => warmIntent(view.href)}
+              aria-current={pathname === view.href ? "page" : undefined} aria-keyshortcuts={`${view.key} Alt+${view.key.slice(1)}`} title={`${view.label} (${view.key} ou Alt+${view.key.slice(1)})${ready ? "" : ` · ${view.requirement}`}`}>
               <kbd aria-hidden="true">{view.key}</kbd>{view.label}{view.ready && <span className={`cmd-ready${ready ? " is-ready" : ""}`} aria-hidden="true" />}
               {!ready && <small className="cmd-req">{view.requirement}</small>}
             </Link>;

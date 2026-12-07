@@ -60,10 +60,16 @@ export const screenerConfig = () => {
   if (hit?.fresh) return Promise.resolve(hit.value);
   return api<Config>("/api/screener/config").then(value=>{setTtlCache(configKey,value);return value;});
 };
+/** Synchronous catalog read for first render: paints the filter panel with zero blank frames, stale included. */
+export const peekScreenerConfig = ():Config | undefined => getTtlCache<Config>(configKey,configTtlMs)?.value;
+/** Cached result with its freshness, so first paint can show a stale frame while the live query revalidates. */
+export const peekScreenerCacheFresh = (criteria:Criteria,sort:Sort,assetClass:ScreenerAssetClass="b3"):{value:Result;fresh:boolean} | undefined => {
+  const hit = getTtlCache<Result>(resultKey(criteria,sort,assetClass),resultTtlMs);
+  return hit ? {value:hit.value,fresh:hit.fresh} : undefined;
+};
 /** Instant cached preview for SWR painting while the live query refreshes the server export_id. */
 export const peekScreenerCache = (criteria:Criteria,sort:Sort,assetClass:ScreenerAssetClass="b3"):Result | undefined => {
-  const hit = getTtlCache<Result>(resultKey(criteria,sort,assetClass),resultTtlMs);
-  return hit?.value;
+  return peekScreenerCacheFresh(criteria,sort,assetClass)?.value;
 };
 /** Always queries the backend so export_id stays valid, while keeping the TTL cache warm for instant SWR previews. */
 export const queryScreener = (criteria:Criteria,sort:Sort,assetClass:ScreenerAssetClass="b3") => {
