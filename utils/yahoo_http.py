@@ -75,12 +75,13 @@ _SAO_PAULO_FIXED_EPOCH = 1550372400.0
 class _InFlight:
     """Single-flight coordination slot for one in-progress Yahoo chart request."""
 
-    __slots__ = ("event", "result", "error")
+    __slots__ = ("event", "result", "error", "timeout")
 
-    def __init__(self) -> None:
+    def __init__(self, timeout: float) -> None:
         self.event = threading.Event()
         self.result: ChartSeries | None = None
         self.error: BaseException | None = None
+        self.timeout = float(timeout)
 
 
 class YahooChartError(RuntimeError):
@@ -488,16 +489,18 @@ def fetch_chart_series(
 
     with _inflight_lock:
         existing = _inflight.get(flight_key)
-        if existing is None:
-            slot = _InFlight()
-            _inflight[flight_key] = slot
+        if existing is None or existing.timeout < timeout:
+            slot = _InFlight(timeout)
+            if existing is None:
+                _inflight[flight_key] = slot
             leader = True
         else:
             slot = existing
             leader = False
 
     if not leader:
-        slot.event.wait()
+        if not slot.event.wait(timeout=timeout):
+            raise YahooChartError(f"Yahoo chart request timed out for {symbol}")
         if slot.error is not None:
             raise slot.error
         assert slot.result is not None

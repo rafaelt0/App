@@ -580,7 +580,7 @@ async def universe_changes(request: Request):
 
     return await _UNIVERSE_CHANGES_HOT_CACHE.respond_async(
         request,
-        providers=(get_universe_changes,),
+        providers=(get_universe_changes, get_listed_stocks),
         build=_build,
         extra_key=id(get_listed_stocks),
     )
