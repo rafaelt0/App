@@ -4,7 +4,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type Context = { params: Promise<{ path: string[] }> };
-const domains: Record<string, true> = { session: true, universe: true, watchlist: true, home: true, screener: true, portfolio: true, simulation: true, news: true, fundamentus: true, market: true, rebalance: true, income: true, stress: true };
+const domains: Record<string, true> = { session: true, universe: true, watchlist: true, home: true, screener: true, portfolio: true, simulation: true, news: true, fundamentus: true, market: true, prefetch: true, rebalance: true, income: true, stress: true };
 const forwarded = ["content-type", "content-disposition", "cache-control", "etag", "retry-after"];
 
 const PUBLIC_GET_PATHS = new Set([
@@ -26,7 +26,7 @@ async function forward(request: NextRequest, context: Context) {
   const upstream = new URL(`/api/${path.map(encodeURIComponent).join("/")}`, process.env.B3LAB_API_URL ?? "http://127.0.0.1:8000");
   upstream.search = request.nextUrl.search;
   const headers = new Headers();
-  for (const name of ["content-type", "cookie", "origin", "x-b3lab-request", "accept"]) {
+  for (const name of ["content-type", "cookie", "origin", "x-b3lab-request", "accept", "if-none-match"]) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
@@ -48,12 +48,12 @@ async function forward(request: NextRequest, context: Context) {
       const value = response.headers.get(name);
       if (value) outgoing.set(name, value);
     }
-    // Owned routes and non-200 answers always enforce no-store; only public GET 200 may retain shared cache headers.
-    if (!isPublicGet || response.status !== 200 || !outgoing.has("cache-control")) {
+    // Owned routes and non-200/304 answers always enforce no-store; only public GET 200/304 may retain shared cache headers.
+    if (!isPublicGet || (response.status !== 200 && response.status !== 304) || !outgoing.has("cache-control")) {
       outgoing.set("Cache-Control", "no-store");
     }
     for (const value of response.headers.getSetCookie()) outgoing.append("set-cookie", value);
-    return new Response(response.body, { status: response.status, headers: outgoing });
+    return new Response(response.status === 304 ? null : response.body, { status: response.status, headers: outgoing });
   } catch (error) {
     if (request.signal.aborted) return new Response(null, { status: 499, headers: { "Cache-Control": "no-store" } });
     console.error("B3Lab API request failed", error);

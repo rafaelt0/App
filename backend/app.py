@@ -120,7 +120,15 @@ _capacity = asyncio.Semaphore(2)
 # so a first visit's parallel requests do not each mint their own cookie.
 PUBLIC_ROUTES = {("GET", "/api/universe"), ("GET", "/api/universe/search"), ("GET", "/api/universe/liquidity"),
                  ("GET", "/api/universe/changes"), ("GET", "/api/market/strip"), ("GET", "/api/market/quotes"),
-                 ("GET", "/api/stress/presets"), ("GET", "/api/screener/config"), ("POST", "/api/news/market")}
+                 ("GET", "/api/stress/presets"), ("GET", "/api/screener/config"), ("POST", "/api/news/market"),
+                 ("POST", "/api/prefetch/prices")}
+_live_requests_lock = threading.Lock()
+_live_requests_active = 0
+
+
+def live_request_active() -> bool:
+    """True while any live user API request is executing (background seeders yield)."""
+    return _live_requests_active > 0
 PUBLIC_SHORT_CACHE = "public, max-age=30, stale-while-revalidate=120"
 PUBLIC_LONG_CACHE = "public, max-age=300, stale-while-revalidate=600"
 _PUBLIC_LONG_CACHE_PATHS = {"/api/universe", "/api/screener/config"}
@@ -144,6 +152,7 @@ def allowed_origin(origin: str | None) -> bool:
 
 @app.middleware("http")
 async def owned_requests(request: Request, call_next):
+    global _live_requests_active
     if not request.url.path.startswith("/api/"):
         return await call_next(request)
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
@@ -152,12 +161,14 @@ async def owned_requests(request: Request, call_next):
                                 headers={"Cache-Control": "no-store"})
     if (request.method, request.url.path) in PUBLIC_ROUTES:
         response = await call_next(request)
-        # Only a successful shared read may leave the browser's private cache.
-        if request.method == "GET" and response.status_code == 200:
+        # Only a successful shared read (or 304 validation) may leave the browser's private cache.
+        if request.method == "GET" and response.status_code in {200, 304}:
             response.headers["Cache-Control"] = public_cache_control(request.url.path)
         else:
             response.headers["Cache-Control"] = "no-store"
         return response
+    with _live_requests_lock:
+        _live_requests_active += 1
     acquired = False
     ctx = None
     try:
@@ -201,6 +212,8 @@ async def owned_requests(request: Request, call_next):
             _capacity.release()
         if ctx is not None:
             release_session(ctx)
+        with _live_requests_lock:
+            _live_requests_active = max(0, _live_requests_active - 1)
 
 
 VALIDATION_MESSAGES = {
@@ -360,3 +373,4 @@ app.include_router(stress.router)
 app.include_router(simulation.router)
 app.include_router(news.router)
 app.include_router(market.router)
+app.include_router(market.prefetch_router)

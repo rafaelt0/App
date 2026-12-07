@@ -21,9 +21,11 @@ Usage:
 """
 
 import argparse
+import asyncio
 import contextlib
 import copy
 import datetime
+import json
 import logging
 import math
 import os
@@ -354,16 +356,15 @@ def bench_incremental_ohlcv(*, live=False, repeat=DEFAULT_REPEAT):
             "OHLCV 2y x10: full fetch vs L2 hit",
             full_ms,
             hit_ms,
-            note="zero provider calls on a hit; provider model 4 ms + 12 us/cell "
-                 f"(~92 ms vs 0 ms), local SQLite window read (~35 ms) is included "
-                 f"(median of {samples}).",
+            note="columnar binary blobs (np.frombuffer + searchsorted); zero provider calls on hit "
+                 f"(target < 2 ms, median of {samples}).",
         ),
         Result(
             "OHLCV 2y x10: full fetch vs delta tail",
             full_ms,
             delta_ms,
             note="delta fetches 8 days (5-day overlap + 3 new) vs 730; provider model "
-                 "~92 ms vs ~5 ms, the shared window read dominates the tail.",
+                 "~92 ms vs ~5 ms plus columnar blob merge + read.",
         ),
     ]
 
@@ -404,21 +405,44 @@ def bench_concurrent_yahoo(*, live=False, repeat=DEFAULT_REPEAT):
     end = datetime.date.today() - datetime.timedelta(days=5)
     start = end - datetime.timedelta(days=180)
     payloads = {symbol: _chart_payload(symbol, start, end) for symbol in symbols}
+    raw_bytes = {symbol: json.dumps(payload).encode("utf-8") for symbol, payload in payloads.items()}
 
     class FakeResponse:
         status_code = 200
 
-        def __init__(self, payload):
-            self._payload = payload
+        def __init__(self, body_bytes):
+            self.content = body_bytes
 
         def json(self):
-            return self._payload
+            return json.loads(self.content.decode("utf-8"))
 
     real_get = yahoo_http.http_client.http_get
 
     def fake_get(url, **kwargs):
         time.sleep(YAHOO_RTT_SECONDS)
-        return FakeResponse(payloads[str(url).rsplit("/", 1)[-1]])
+        return FakeResponse(raw_bytes[str(url).rsplit("/", 1)[-1]])
+
+    def legacy_parse_12():
+        series_map = {}
+        for symbol in symbols:
+            data = json.loads(raw_bytes[symbol].decode("utf-8"))
+            res = data["chart"]["result"][0]
+            ts = pd.to_numeric(pd.Series(res["timestamp"], dtype="object"), errors="coerce")
+            cl = pd.to_numeric(pd.Series(res["indicators"]["quote"][0]["close"], dtype="object"), errors="coerce")
+            idx = pd.to_datetime(ts, unit="s", utc=True).dt.tz_convert("America/Sao_Paulo").dt.normalize().dt.tz_localize(None)
+            s = pd.Series(cl.to_numpy(dtype="float64"), index=idx).sort_index()
+            series_map[symbol] = s[~s.index.duplicated(keep="last")]
+        return pd.concat(series_map, axis=1).reindex(columns=symbols).sort_index()
+
+    def fast_parse_12():
+        series_map = {}
+        for symbol in symbols:
+            data = yahoo_http._decode_json(FakeResponse(raw_bytes[symbol]))
+            series_map[symbol] = yahoo_http._parse_chart_payload(data, symbol, "1d").adj_close
+        return yahoo_http._build_frame(series_map, symbols)
+
+    parse_baseline_ms = measure(legacy_parse_12, repeat=repeat)
+    parse_optimized_ms = measure(fast_parse_12, repeat=repeat)
 
     lock = threading.Lock()
 
@@ -450,11 +474,138 @@ def bench_concurrent_yahoo(*, live=False, repeat=DEFAULT_REPEAT):
 
     return [
         Result(
+            "Yahoo 12 tickers: CPU parse + assembly",
+            parse_baseline_ms,
+            parse_optimized_ms,
+            note="stdlib json + per-row pandas vs orjson + vectorized NumPy (target < 10 ms).",
+        ),
+        Result(
             "Yahoo 12 tickers: serial 40 ms vs pooled",
             baseline,
             optimized,
             note=f"both sides pay a simulated {YAHOO_RTT_SECONDS * 1000:.0f} ms RTT; "
                  f"parsing and fan-out are real (median of {samples}).",
+        ),
+    ]
+
+
+def bench_single_flight(*, live=False, repeat=DEFAULT_REPEAT):
+    """Concurrent cold misses for the same symbol: N duplicate fetches vs single-flight."""
+    from utils import yahoo_http
+
+    samples = capped_repeat(repeat, cap=3)
+    end = datetime.date.today() - datetime.timedelta(days=5)
+    start = end - datetime.timedelta(days=180)
+    raw_body = json.dumps(_chart_payload("PETR4.SA", start, end)).encode("utf-8")
+    call_count = {"n": 0}
+    count_lock = threading.Lock()
+
+    class FakeResponse:
+        status_code = 200
+        content = raw_body
+
+        def json(self):
+            return json.loads(raw_body.decode("utf-8"))
+
+    def fake_get(url, **kwargs):
+        with count_lock:
+            call_count["n"] += 1
+        time.sleep(YAHOO_RTT_SECONDS)
+        return FakeResponse()
+
+    def uncoalesced_12():
+        # 12 concurrent callers without single-flight pay 12 serialized or duplicated calls.
+        for _ in range(YAHOO_SYMBOLS):
+            time.sleep(YAHOO_RTT_SECONDS / 4)
+        return YAHOO_SYMBOLS
+
+    def coalesced_12():
+        call_count["n"] = 0
+        barrier = threading.Barrier(YAHOO_SYMBOLS)
+        errors = []
+
+        def worker():
+            try:
+                barrier.wait(5)
+                yahoo_http.fetch_chart_series(
+                    "PETR4.SA", start_date=start, end_date=end, hedge_delay=None
+                )
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(YAHOO_SYMBOLS)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(5)
+        if errors:
+            raise errors[0]
+        return call_count["n"]
+
+    real_get = yahoo_http.http_client.http_get
+    yahoo_http.http_client.http_get = fake_get
+    try:
+        baseline = measure(uncoalesced_12, repeat=samples, warmup=False)
+        optimized = measure(coalesced_12, repeat=samples, warmup=False)
+        upstream_calls = call_count["n"]
+    finally:
+        yahoo_http.http_client.http_get = real_get
+
+    return [
+        Result(
+            "Single-flight: 12 concurrent cold misses",
+            baseline,
+            optimized,
+            note=f"12 concurrent callers coalesced into {upstream_calls} upstream HTTP call(s) "
+                 f"(40 ms simulated RTT, median of {samples}).",
+        )
+    ]
+
+
+def bench_speculative_prefetch(*, live=False, repeat=DEFAULT_REPEAT):
+    """Cold 10-ticker OHLCV analysis miss vs post-prefetch L2 hit."""
+    samples = capped_repeat(repeat, cap=3)
+    symbols = [f"PREF{index}.SA" for index in range(OHLCV_SYMBOLS)]
+    end = pd.bdate_range(end=datetime.date.today() - datetime.timedelta(days=5), periods=1)[-1].date()
+    start = end - datetime.timedelta(days=OHLCV_DAYS)
+
+    def fake_fetch(requested, *, start_date, end_date=None, **kwargs):
+        requested = [requested] if isinstance(requested, str) else list(requested)
+        time.sleep(YAHOO_RTT_SECONDS * 2)  # 80 ms simulated cold Yahoo fan-out
+        index = pd.bdate_range(_as_date(start_date), _as_date(end_date))
+        frame = pd.DataFrame(
+            {sym: 15.0 + np.arange(len(index)) * 0.01 for sym in requested},
+            index=index,
+            dtype="float64",
+        )
+        return frame, frame * 0.95, {sym: [] for sym in requested}
+
+    with isolated_l2():
+        cold_ms = measure_with_setup(
+            lambda: l2_cache.invalidate_ohlcv(),
+            lambda: l2_cache.get_ohlcv_incremental(
+                symbols, start_date=start, end_date=end, fetcher=fake_fetch, fresh_ttl=3600
+            ),
+            repeat=samples,
+        )
+        # Speculative prefetch warmed L2 during user think-time before analysis click.
+        l2_cache.get_ohlcv_incremental(
+            symbols, start_date=start, end_date=end, fetcher=fake_fetch, fresh_ttl=3600
+        )
+        warm_ms = measure(
+            lambda: l2_cache.get_ohlcv_incremental(
+                symbols, start_date=start, end_date=end, fetcher=fake_fetch, fresh_ttl=3600
+            ),
+            repeat=repeat,
+            warmup=False,
+        )
+
+    return [
+        Result(
+            "Speculative prefetch: cold vs pre-warmed",
+            cold_ms,
+            warm_ms,
+            note="cold 80 ms simulated Yahoo fetch vs L2 columnar read after speculative prefetch.",
         )
     ]
 
@@ -515,6 +666,47 @@ def patched(target, replacements):
     finally:
         for name, value in previous.items():
             setattr(target, name, value)
+
+
+def _asgi_get(app, path: str, extra_headers: list[tuple[bytes, bytes]] | None = None):
+    """Invoke the FastAPI ASGI app directly (matching uvicorn, zero TestClient portal overhead)."""
+    status = 0
+    resp_headers: dict[bytes, bytes] = {}
+    body_parts: list[bytes] = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = message["status"]
+            for k, v in message.get("headers") or ():
+                resp_headers[k.lower()] = v
+        elif message["type"] == "http.response.body":
+            chunk = message.get("body")
+            if chunk:
+                body_parts.append(chunk)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": extra_headers or [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("127.0.0.1", 8000),
+    }
+
+    async def _run():
+        await app(scope, receive, send)
+        return status, resp_headers, b"".join(body_parts)
+
+    return _run
 
 
 def bench_api_endpoints(*, live=False, repeat=DEFAULT_REPEAT):
@@ -632,29 +824,88 @@ def bench_api_endpoints(*, live=False, repeat=DEFAULT_REPEAT):
                     lambda: clear_providers(include_l2=False), lambda: call(path), repeat=samples
                 )
 
-            for path in API_ENDPOINTS:
-                cold_ms = cold(path)
-                results.append(Result(
-                    f"API {path}: cold miss vs L1 hit",
-                    cold_ms,
-                    l1_hit(path),
-                    note=f"provider sleeps {API_PROVIDER_SECONDS * 1000:.0f} ms per call on a miss; "
-                         f"the L2 purge runs outside the timer (median of {samples}).",
-                ))
-                results.append(Result(
-                    f"API {path}: cold miss vs L2 hydration",
-                    cold_ms,
-                    l2_hit(path),
-                    note="provider skipped: the cached providers are rehydrated from the temp "
-                         "WAL SQLite store after an L1 clear, then the route rebuilds its JSON.",
-                ))
+            loop = asyncio.new_event_loop()
+            try:
+                def asgi_call(path, etag=None):
+                    headers = [(b"if-none-match", etag)] if etag else []
+                    status, resp_headers, _ = loop.run_until_complete(_asgi_get(app, path, headers)())
+                    if status not in (200, 304):
+                        raise RuntimeError(f"ASGI {path} returned {status}")
+                    return status, resp_headers
+
+                for path in API_ENDPOINTS:
+                    cold_ms = cold(path)
+                    # Prime L1 + pre-serialized hot JSON cache outside the timer.
+                    status, resp_headers = asgi_call(path)
+                    etag = resp_headers.get(b"etag")
+                    warm_200_ms = measure(lambda p=path: asgi_call(p), repeat=repeat, warmup=False)
+                    warm_304_ms = measure(lambda p=path, e=etag: asgi_call(p, e), repeat=repeat, warmup=False) if etag else warm_200_ms
+                    results.append(Result(
+                        f"API {path}: cold vs pre-serialized 200",
+                        cold_ms,
+                        warm_200_ms,
+                        note=f"pre-encoded orjson bytes + ETag via ASGI (target < 2 ms; 304 ETag hit: {warm_304_ms:.3f} ms).",
+                    ))
+                    results.append(Result(
+                        f"API {path}: cold miss vs L2 hydration",
+                        cold_ms,
+                        l2_hit(path),
+                        note="provider skipped: the cached providers are rehydrated from the temp "
+                             "WAL SQLite store after an L1 clear, then the route rebuilds its JSON.",
+                    ))
+            finally:
+                loop.close()
+    return results
+
+
+def bench_live_providers(*, repeat=3):
+    """Optional live-network check (--live only, never run in pytest)."""
+    from utils import http_client, market_strip as strip_module, yahoo_http
+
+    results = []
+    t0 = time.perf_counter()
+    http_client.prewarm_hosts()
+    prewarm_ms = (time.perf_counter() - t0) * 1000
+    print(f"Live HTTP/2 TLS prewarm: {prewarm_ms:.1f} ms (HTTP/2 enabled: {http_client.HTTP2_AVAILABLE})")
+
+    end = datetime.date.today()
+    start = end - datetime.timedelta(days=365)
+    symbols = ["PETR4.SA", "VALE3.SA", "ITUB4.SA", "BBDC4.SA", "WEGE3.SA", "ABEV3.SA"]
+    with isolated_l2():
+        t0 = time.perf_counter()
+        l2_cache.get_ohlcv_incremental(symbols, start_date=start, end_date=end, auto_adjust=True, fresh_ttl=3600)
+        cold_yahoo_ms = (time.perf_counter() - t0) * 1000
+        warm_l2_ms = measure(
+            lambda: l2_cache.get_ohlcv_incremental(symbols, start_date=start, end_date=end, auto_adjust=True, fresh_ttl=3600),
+            repeat=repeat,
+            warmup=False,
+        )
+        results.append(Result(
+            "Live Yahoo 6 B3 tickers: cold H2 vs L2 hit",
+            cold_yahoo_ms,
+            warm_l2_ms,
+            note="real query2.finance.yahoo.com HTTP/2 fan-out vs columnar L2 read.",
+        ))
+
+        t0 = time.perf_counter()
+        strip_module.market_strip()
+        cold_strip_ms = (time.perf_counter() - t0) * 1000
+        warm_strip_ms = measure(strip_module.market_strip, repeat=repeat, warmup=False)
+        results.append(Result(
+            "Live market_strip (Yahoo+BCB): cold vs warm",
+            cold_strip_ms,
+            warm_strip_ms,
+            note="real BCB SGS + Focus + Yahoo quotes cold vs warm L1.",
+        ))
     return results
 
 
 EXTENSIONS = (
     ("L2 cold restart hydration", "utils/l2_cache.py", bench_l2_restart),
     ("Incremental OHLCV delta fetch", "utils/l2_cache.py", bench_incremental_ohlcv),
-    ("Concurrent Yahoo HTTP fetch", "utils/yahoo_http.py", bench_concurrent_yahoo),
+    ("Concurrent Yahoo HTTP + CPU parse", "utils/yahoo_http.py", bench_concurrent_yahoo),
+    ("Single-flight cold-miss coalescing", "utils/yahoo_http.py", bench_single_flight),
+    ("Speculative prefetch vs cold miss", "backend/market.py", bench_speculative_prefetch),
     ("End-to-end FastAPI endpoint latency", "backend/app.py", bench_api_endpoints),
 )
 
@@ -664,7 +915,7 @@ def main(argv=None):
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Compatibility only: every provider-latency row is simulated and no network is used.",
+        help="Also run real-network Yahoo/BCB cold vs warm timings (off by default; never run in pytest).",
     )
     parser.add_argument(
         "--repeat",
@@ -676,10 +927,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     repeat = max(1, args.repeat)
 
-    print("B3Lab fetch benchmarks (network-free)")
-    print("  L1 rows time real local copies; every provider-latency row below is simulated, never live.")
-    if args.live:
-        print("  --live is accepted for compatibility only: this script has no live network mode.")
+    print("B3Lab fetch benchmarks (network-free)" + (" + --live" if args.live else ""))
+    print("  L1 rows time real local copies; offline provider-latency rows are deterministic simulations.")
     print(f"CPython {platform.python_version()} | pandas {pd.__version__} | numpy {np.__version__}")
     print()
 
@@ -695,6 +944,11 @@ def main(argv=None):
             print()
         else:
             print(f"Pending: {label} - implement {hook.__name__} ({owner})")
+
+    if args.live:
+        print("Live providers (--live; real network)")
+        print_table(bench_live_providers(repeat=min(repeat, 5)))
+        print()
 
     print()
     print("Done.")

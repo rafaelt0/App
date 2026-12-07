@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from backend import snapshot
 from backend.news import _market_headlines
+from utils import http_client, l2_cache, yahoo_http
 from utils.home_data import get_sector_peers
 from utils.market_data import (
     get_fii_market_data,
@@ -37,6 +38,14 @@ INTERVAL_SECONDS = 240
 SESSION_HOURS = (datetime.time(9, 45), datetime.time(18, 30))
 # Default Portfolio lookback, so the first analysis finds a primed IBOVESPA series.
 BENCHMARK_LOOKBACK_DAYS = 730
+# Low-priority liquid B3 universe seeder parameters.
+SEED_EQUITY_LIMIT = 120
+SEED_FII_LIMIT = 20
+SEED_BATCH_SIZE = 6
+SEED_BATCH_PAUSE_SECONDS = 1.5
+SEED_YIELD_PAUSE_SECONDS = 0.5
+SEED_FRESH_TTL_SECONDS = 18 * 3600
+POST_CLOSE_TIME = datetime.time(18, 35)
 
 
 def _warm_market_strip() -> None:
@@ -177,16 +186,176 @@ def _persist_snapshot() -> None:
                 len(summary.get("exported", ())), summary.get("size_bytes", 0) / 1024)
 
 
+def _is_live_request_active() -> bool:
+    try:
+        from backend import app as app_module
+
+        return bool(app_module.live_request_active())
+    except Exception:
+        return False
+
+
+def _liquid_seed_symbols() -> list[str]:
+    """Return Yahoo symbols for the top liquid B3 equities and major FIIs."""
+    symbols: list[str] = []
+    seen: set[str] = set()
+
+    def _add(ticker: object) -> None:
+        text = str(ticker or "").strip().upper()
+        if not text:
+            return
+        sym = text if text.endswith(".SA") else f"{text}.SA"
+        if sym not in seen:
+            seen.add(sym)
+            symbols.append(sym)
+
+    try:
+        liquidity = get_liquidity_by_ticker()
+        if liquidity is not None and len(liquidity):
+            ranked = liquidity.dropna().sort_values(ascending=False)
+            for ticker in ranked.index[:SEED_EQUITY_LIMIT]:
+                _add(ticker)
+    except Exception:
+        logger.debug("Liquid seeder could not read Fundamentus liquidity; falling back to listed stocks", exc_info=True)
+
+    if not symbols:
+        try:
+            listed = get_listed_stocks()
+            if listed is not None and "Ticker" in listed:
+                for ticker in listed["Ticker"].head(SEED_EQUITY_LIMIT):
+                    _add(ticker)
+        except Exception:
+            logger.debug("Liquid seeder could not read listed stocks", exc_info=True)
+
+    try:
+        fiis = get_fii_market_data()
+        if fiis is not None and not fiis.empty:
+            if "Liquidez" in fiis.columns:
+                fii_ranked = fiis.sort_values("Liquidez", ascending=False)
+            else:
+                fii_ranked = fiis
+            tickers = fii_ranked["Ticker"] if "Ticker" in fii_ranked.columns else fii_ranked.index
+            for ticker in list(tickers)[:SEED_FII_LIMIT]:
+                _add(ticker)
+    except Exception:
+        logger.debug("Liquid seeder could not read FII catalog", exc_info=True)
+
+    return symbols
+
+
+def seed_liquid_universe(
+    stopping: threading.Event,
+    *,
+    symbols: list[str] | None = None,
+    batch_size: int = SEED_BATCH_SIZE,
+    batch_pause: float = SEED_BATCH_PAUSE_SECONDS,
+    yield_check=None,
+    fetcher=None,
+) -> dict[str, int]:
+    """Trickle-seed liquid B3 OHLCV history into L2 in small, yield-friendly batches.
+
+    Skips symbols already fresh in ``b3_cache.db``, yields immediately whenever
+    a live user request is active, and stops cleanly on ``stopping`` or Yahoo
+    429 rate-limiting.
+    """
+    if l2_cache.database_path() is None:
+        return {"seeded": 0, "skipped": 0, "batches": 0}
+
+    targets = list(symbols) if symbols is not None else _liquid_seed_symbols()
+    if not targets:
+        return {"seeded": 0, "skipped": 0, "batches": 0}
+
+    is_busy = yield_check if yield_check is not None else _is_live_request_active
+    end_date = datetime.date.today()
+    start_date = end_date - datetime.timedelta(days=BENCHMARK_LOOKBACK_DAYS)
+    now = time.time()
+
+    try:
+        metas = l2_cache._read_metas(targets)
+    except Exception:
+        metas = {}
+
+    pending: list[str] = []
+    skipped = 0
+    for sym in targets:
+        meta = metas.get(sym)
+        if meta is not None:
+            try:
+                last_synced = float(meta[3])
+                stored_min = datetime.date.fromisoformat(str(meta[1])[:10])
+                if stored_min <= start_date and (now - last_synced) < SEED_FRESH_TTL_SECONDS:
+                    skipped += 1
+                    continue
+            except (TypeError, ValueError):
+                pass
+        pending.append(sym)
+
+    seeded = 0
+    batches = 0
+    size = max(1, int(batch_size))
+    for offset in range(0, len(pending), size):
+        if stopping.is_set() or yahoo_http._is_rate_limited():
+            break
+        # Yield immediately while any live user request is running.
+        while is_busy():
+            if stopping.wait(SEED_YIELD_PAUSE_SECONDS):
+                return {"seeded": seeded, "skipped": skipped, "batches": batches}
+        batch = pending[offset : offset + size]
+        try:
+            l2_cache.get_ohlcv_incremental(
+                batch,
+                start_date=start_date,
+                end_date=end_date,
+                auto_adjust=True,
+                fresh_ttl=SEED_FRESH_TTL_SECONDS,
+                fetcher=fetcher,
+            )
+            seeded += len(batch)
+            batches += 1
+        except Exception:
+            logger.debug("Liquid seeder batch failed for %s", ", ".join(batch), exc_info=True)
+        if offset + size < len(pending) and batch_pause > 0:
+            if stopping.wait(batch_pause):
+                break
+
+    logger.info(
+        "Liquid B3 universe seeder finished (%d seeded in %d batches, %d already warm)",
+        seeded, batches, skipped,
+    )
+    return {"seeded": seeded, "skipped": skipped, "batches": batches}
+
+
+def _after_b3_close(now: datetime.datetime) -> bool:
+    local = now.astimezone(BRASILIA)
+    return local.weekday() < 5 and local.time() >= POST_CLOSE_TIME
+
+
 def run(stopping: threading.Event) -> None:
     started = time.monotonic()
+    http_client.prewarm_hosts()
     warm()
     _persist_snapshot()
     logger.info("Warm-up pass finished in %.1fs (shared caches primed, snapshot persisted)",
                 time.monotonic() - started)
+    # Kick off low-priority liquid universe seeding in its own daemon thread so
+    # periodic in-session warmups are never delayed.
+    threading.Thread(
+        target=seed_liquid_universe,
+        args=(stopping,),
+        name="universe-seeder",
+        daemon=True,
+    ).start()
+    last_post_close_seed: datetime.date | None = None
     while not stopping.wait(INTERVAL_SECONDS):
-        if in_session(datetime.datetime.now(datetime.timezone.utc)):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if in_session(now):
             warm()
             _persist_snapshot()
+        elif _after_b3_close(now):
+            local_day = now.astimezone(BRASILIA).date()
+            if last_post_close_seed != local_day:
+                last_post_close_seed = local_day
+                seed_liquid_universe(stopping)
 
 
 def start() -> threading.Event:

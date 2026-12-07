@@ -99,6 +99,37 @@ export function download(path: string): Promise<void> {
   return track(save(path));
 }
 
+const PREFETCH_COOLDOWN_MS = 60_000;
+const PREFETCH_MAX_TICKERS = 10;
+const prefetchedAt = new Map<string, number>();
+
+/**
+ * Fire-and-forget speculative price warmup triggered on user intent (ticker add
+ * or favorite). Never blocks UI, never flips the activity bar, and never throws.
+ */
+export function prefetchPrices(tickers: readonly string[], lookbackDays = 730): void {
+  if (typeof fetch !== "function" || !tickers.length) return;
+  const now = Date.now();
+  const fresh: string[] = [];
+  for (const raw of tickers) {
+    const ticker = raw.trim().toUpperCase();
+    if (!ticker || fresh.includes(ticker)) continue;
+    const last = prefetchedAt.get(ticker);
+    if (last !== undefined && now - last < PREFETCH_COOLDOWN_MS) continue;
+    prefetchedAt.set(ticker, now);
+    fresh.push(ticker);
+    if (fresh.length >= PREFETCH_MAX_TICKERS) break;
+  }
+  if (!fresh.length) return;
+  void fetch("/api/prefetch/prices", {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-B3Lab-Request": "1" },
+    body: JSON.stringify({ tickers: fresh, lookback_days: lookbackDays }),
+  }).catch(() => {});
+}
+
 async function save(path: string): Promise<void> {
   const response = await fetch(path, { credentials: "same-origin", cache: "no-store" });
   if (!response.ok) {

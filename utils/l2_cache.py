@@ -64,6 +64,13 @@ CREATE TABLE IF NOT EXISTS ohlcv_daily (
     adj_close  REAL,
     PRIMARY KEY (symbol, trade_date)
 );
+CREATE TABLE IF NOT EXISTS ohlcv_blobs (
+    symbol         TEXT PRIMARY KEY,
+    dates_blob     BLOB NOT NULL,
+    close_blob     BLOB NOT NULL,
+    adj_close_blob BLOB NOT NULL,
+    row_count      INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ohlcv_meta (
     symbol            TEXT PRIMARY KEY,
     min_date          TEXT NOT NULL,
@@ -581,24 +588,132 @@ def _upsert_meta(
     )
 
 
-def _insert_rows(conn: sqlite3.Connection, rows: list[tuple]) -> None:
-    conn.executemany(
+_EPOCH_DATE = datetime.date(1970, 1, 1)
+
+
+def _date_to_epoch_day(day: datetime.date) -> int:
+    return (day - _EPOCH_DATE).days
+
+
+def _epoch_day_to_date(epoch_day: int) -> datetime.date:
+    return _EPOCH_DATE + datetime.timedelta(days=int(epoch_day))
+
+
+def _points_to_arrays(points: dict[datetime.date, tuple[float | None, float | None]]):
+    """Pack sorted ``{day: (close, adj_close)}`` into contiguous little-endian NumPy arrays."""
+    import numpy as np
+
+    ordered = sorted(points.items())
+    count = len(ordered)
+    days = np.empty(count, dtype="<i8")
+    closes = np.empty(count, dtype="<f8")
+    adjs = np.empty(count, dtype="<f8")
+    for idx, (day, (close_val, adj_val)) in enumerate(ordered):
+        days[idx] = (day - _EPOCH_DATE).days
+        closes[idx] = np.nan if close_val is None else float(close_val)
+        adjs[idx] = np.nan if adj_val is None else float(adj_val)
+    return days, closes, adjs
+
+
+def _write_blob(conn: sqlite3.Connection, symbol: str, days, closes, adjs) -> None:
+    """Persist one symbol's columnar binary OHLCV arrays in a single row."""
+    import numpy as np
+
+    days_arr = np.ascontiguousarray(days, dtype="<i8")
+    close_arr = np.ascontiguousarray(closes, dtype="<f8")
+    adj_arr = np.ascontiguousarray(adjs, dtype="<f8")
+    conn.execute(
         """
-        INSERT INTO ohlcv_daily (symbol, trade_date, close, adj_close)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(symbol, trade_date) DO UPDATE SET
-            close = COALESCE(excluded.close, ohlcv_daily.close),
-            adj_close = COALESCE(excluded.adj_close, ohlcv_daily.adj_close)
+        INSERT INTO ohlcv_blobs (symbol, dates_blob, close_blob, adj_close_blob, row_count)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(symbol) DO UPDATE SET
+            dates_blob = excluded.dates_blob,
+            close_blob = excluded.close_blob,
+            adj_close_blob = excluded.adj_close_blob,
+            row_count = excluded.row_count
         """,
-        rows,
+        (
+            symbol,
+            sqlite3.Binary(days_arr.tobytes()),
+            sqlite3.Binary(close_arr.tobytes()),
+            sqlite3.Binary(adj_arr.tobytes()),
+            int(len(days_arr)),
+        ),
     )
 
 
-def _rows_for(symbol: str, points: dict[datetime.date, tuple[float, float]]) -> list[tuple]:
-    return [
-        (symbol, day.isoformat(), close, adj)
-        for day, (close, adj) in sorted(points.items())
-    ]
+def _read_blob_full(conn: sqlite3.Connection, symbol: str):
+    """Return ``(days, closes, adjs)`` NumPy arrays for ``symbol``, migrating legacy rows if needed."""
+    import numpy as np
+
+    row = conn.execute(
+        "SELECT dates_blob, close_blob, adj_close_blob FROM ohlcv_blobs WHERE symbol = ?",
+        (symbol,),
+    ).fetchone()
+    if row is not None:
+        return (
+            np.frombuffer(row[0], dtype="<i8"),
+            np.frombuffer(row[1], dtype="<f8"),
+            np.frombuffer(row[2], dtype="<f8"),
+        )
+    # Automatic one-time migration from legacy row-based ohlcv_daily.
+    legacy = conn.execute(
+        "SELECT trade_date, close, adj_close FROM ohlcv_daily "
+        "WHERE symbol = ? ORDER BY trade_date ASC",
+        (symbol,),
+    ).fetchall()
+    if not legacy:
+        return None
+    count = len(legacy)
+    days = np.empty(count, dtype="<i8")
+    closes = np.empty(count, dtype="<f8")
+    adjs = np.empty(count, dtype="<f8")
+    for idx, (trade_date, close_val, adj_val) in enumerate(legacy):
+        days[idx] = (_parse_stored_date(trade_date) - _EPOCH_DATE).days
+        closes[idx] = np.nan if close_val is None else float(close_val)
+        adjs[idx] = np.nan if adj_val is None else float(adj_val)
+    return days, closes, adjs
+
+
+def _migrate_legacy_symbols(conn: sqlite3.Connection, symbols: list[str]) -> None:
+    """Migrate any symbols still living in legacy ``ohlcv_daily`` into ``ohlcv_blobs``."""
+    if not symbols:
+        return
+    placeholders = ", ".join("?" for _ in symbols)
+    has_legacy = conn.execute(
+        f"SELECT DISTINCT symbol FROM ohlcv_daily WHERE symbol IN ({placeholders})",
+        symbols,
+    ).fetchall()
+    if not has_legacy:
+        return
+    with conn:
+        for (symbol,) in has_legacy:
+            migrated = _read_blob_full(conn, symbol)
+            if migrated is not None:
+                _write_blob(conn, symbol, *migrated)
+            conn.execute("DELETE FROM ohlcv_daily WHERE symbol = ?", (symbol,))
+
+
+def _merge_blobs(old_days, old_close, old_adj, new_days, new_close, new_adj):
+    """Merge delta arrays into existing columnar arrays with COALESCE semantics."""
+    import numpy as np
+
+    merged_days = np.union1d(old_days, new_days)
+    merged_close = np.full(len(merged_days), np.nan, dtype="<f8")
+    merged_adj = np.full(len(merged_days), np.nan, dtype="<f8")
+
+    old_pos = np.searchsorted(merged_days, old_days)
+    merged_close[old_pos] = old_close
+    merged_adj[old_pos] = old_adj
+
+    new_pos = np.searchsorted(merged_days, new_days)
+    valid_close = ~np.isnan(new_close)
+    if valid_close.any():
+        merged_close[new_pos[valid_close]] = new_close[valid_close]
+    valid_adj = ~np.isnan(new_adj)
+    if valid_adj.any():
+        merged_adj[new_pos[valid_adj]] = new_adj[valid_adj]
+    return merged_days, merged_close, merged_adj
 
 
 def _contiguous(
@@ -652,20 +767,30 @@ def _store_delta(
     stored window; a disjoint response is kept but never merges two ranges into
     a fake ``[min_date, max_date]`` claim.
     """
-    rows = _rows_for(symbol, points)
-    if not rows:
+    if not points:
         return
-    _insert_rows(conn, rows)
+    new_days, new_close, new_adj = _points_to_arrays(points)
+    first_iso = _epoch_day_to_date(int(new_days[0])).isoformat()
+    last_iso = _epoch_day_to_date(int(new_days[-1])).isoformat()
+
+    existing_blob = _read_blob_full(conn, symbol)
+    if existing_blob is None:
+        _write_blob(conn, symbol, new_days, new_close, new_adj)
+    else:
+        merged = _merge_blobs(*existing_blob, new_days, new_close, new_adj)
+        _write_blob(conn, symbol, *merged)
+    conn.execute("DELETE FROM ohlcv_daily WHERE symbol = ?", (symbol,))
+
     existing = _read_meta(conn, symbol)
     if existing is None:
-        _upsert_meta(conn, symbol, rows[0][1], rows[-1][1], synced_at, synced_at)
+        _upsert_meta(conn, symbol, first_iso, last_iso, synced_at, synced_at)
         return
     minimum, maximum, prev_synced, last_full = existing
     if _contiguous(minimum, maximum, window_start, window_end, tolerance_days) and _data_contiguous(
-        minimum, maximum, rows[0][1], rows[-1][1], tolerance_days
+        minimum, maximum, first_iso, last_iso, tolerance_days
     ):
-        new_min = min(minimum, rows[0][1])
-        new_max = max(maximum, rows[-1][1])
+        new_min = min(minimum, first_iso)
+        new_max = max(maximum, last_iso)
         new_synced = synced_at
     else:
         # Disjoint bars are stored without merging coverage or advancing
@@ -684,32 +809,32 @@ def _store_full(
     synced_at: float,
     tolerance_days: int = 14,
 ) -> bool:
-    """Replace every stored row for ``symbol`` inside the caller's transaction.
+    """Replace every stored bar for ``symbol`` inside the caller's transaction.
 
-    The delete, the inserts and the coverage metadata commit together, so a
-    reader can never observe a mix of old and new adjustment bases. If an
-    overlapping resync omits retained history on either end (starts later than
+    The blob replacement and coverage metadata commit together, so a reader can
+    never observe a mix of old and new adjustment bases. If an overlapping
+    resync omits retained history on either end (starts later than
     ``existing_min`` or ends earlier than ``min(existing_max, cover_end)``),
-    refuse to wipe earlier rows and return ``False``.
+    refuse to wipe earlier bars and return ``False``.
     """
-    rows = _rows_for(symbol, points)
-    if not rows:
+    import numpy as np
+
+    if not points:
         return False
-    first_day = _parse_stored_date(rows[0][1])
-    last_day = _parse_stored_date(rows[-1][1])
+    new_days, new_close, new_adj = _points_to_arrays(points)
+    first_day = _epoch_day_to_date(int(new_days[0]))
+    last_day = _epoch_day_to_date(int(new_days[-1]))
+    first_iso = first_day.isoformat()
+    last_iso = last_day.isoformat()
+
     existing = _read_meta(conn, symbol)
     if existing is not None:
         existing_min = _parse_stored_date(existing[0])
         existing_max = _parse_stored_date(existing[1])
         overlapping = cover_end >= existing_min
-        bounds = conn.execute(
-            "SELECT MIN(trade_date), MAX(trade_date), "
-            "EXISTS(SELECT 1 FROM ohlcv_daily WHERE symbol = ? AND adj_close IS NOT NULL) "
-            "FROM ohlcv_daily WHERE symbol = ?",
-            (symbol, symbol),
-        ).fetchone()
-        had_adj = bool(bounds[2]) if bounds else False
-        has_adj = any(row[3] is not None for row in rows)
+        existing_blob = _read_blob_full(conn, symbol)
+        had_adj = bool(existing_blob is not None and len(existing_blob[2]) and (~np.isnan(existing_blob[2])).any())
+        has_adj = bool((~np.isnan(new_adj)).any())
         if had_adj and not has_adj:
             logger.warning(
                 "Skipping full resync for %s with no adjusted close values (preserving stored adjusted history)",
@@ -717,33 +842,37 @@ def _store_full(
             )
             return False
         if overlapping:
-            stored_first = _parse_stored_date(bounds[0]) if bounds and bounds[0] else existing_min
-            stored_last = _parse_stored_date(bounds[1]) if bounds and bounds[1] else existing_max
+            if existing_blob is not None and len(existing_blob[0]):
+                stored_first = _epoch_day_to_date(int(existing_blob[0][0]))
+                stored_last = _epoch_day_to_date(int(existing_blob[0][-1]))
+            else:
+                stored_first = existing_min
+                stored_last = existing_max
             if first_day > stored_first or last_day < min(stored_last, cover_end):
                 logger.warning(
                     "Skipping truncated full resync for %s (received %s..%s vs stored %s..%s)",
                     symbol,
-                    rows[0][1],
-                    rows[-1][1],
+                    first_iso,
+                    last_iso,
                     stored_first.isoformat(),
                     stored_last.isoformat(),
                 )
                 return False
+    _write_blob(conn, symbol, new_days, new_close, new_adj)
     conn.execute("DELETE FROM ohlcv_daily WHERE symbol = ?", (symbol,))
-    _insert_rows(conn, rows)
     # Never claim coverage earlier than the first real bar unless the first bar
     # already reaches ``cover_start`` (e.g., weekend/holiday padding at start).
     claimed_min = (
         cover_start.isoformat()
         if first_day <= cover_start + datetime.timedelta(days=4)
-        else rows[0][1]
+        else first_iso
     )
-    _upsert_meta(conn, symbol, claimed_min, rows[-1][1], synced_at, synced_at)
+    _upsert_meta(conn, symbol, claimed_min, last_iso, synced_at, synced_at)
     return True
 
 
 def _prune_ohlcv(conn: sqlite3.Connection, protected: Iterable[str] = ()) -> None:
-    """Bound ``ohlcv_meta`` and delete the daily rows of evicted symbols."""
+    """Bound ``ohlcv_meta`` and delete the stored bars of evicted symbols."""
     cap = int(MAX_OHLCV_SYMBOLS)
     if cap <= 0:
         return
@@ -758,6 +887,7 @@ def _prune_ohlcv(conn: sqlite3.Connection, protected: Iterable[str] = ()) -> Non
     if not victims:
         return
     placeholders = ", ".join("?" for _ in victims)
+    conn.execute(f"DELETE FROM ohlcv_blobs WHERE symbol IN ({placeholders})", victims)
     conn.execute(f"DELETE FROM ohlcv_daily WHERE symbol IN ({placeholders})", victims)
     conn.execute(f"DELETE FROM ohlcv_meta WHERE symbol IN ({placeholders})", victims)
 
@@ -801,77 +931,92 @@ def _load_ohlcv(
     end: datetime.date,
     auto_adjust: bool,
 ):
-    """Read one price column into a float64 frame in requested symbol order.
+    """Read one price column from columnar binary blobs into a float64 frame.
 
-    Only the requested column is selected. Each symbol is fetched on its own so
-    the symbol name is never materialized per row; the distinct dates are then
-    sorted once (ISO strings sort chronologically) and every symbol is filled
-    into a preallocated NumPy array. The result is a ``DatetimeIndex`` built
-    directly from NumPy's C-level date parser, with no per-cell ``Timestamp``
-    conversion.
+    All requested symbols are fetched in one SQLite primary-key query, decoded
+    zero-copy via ``np.frombuffer``, and sliced with ``np.searchsorted``. When
+    every symbol shares the same trading-day axis (the normal case for B3
+    portfolios), the DataFrame is built directly without index alignment.
+    Legacy ``ohlcv_daily`` rows are migrated automatically on first access.
     """
     import numpy as np
     import pandas as pd
 
     if not symbols:
-        empty = pd.DataFrame(index=pd.DatetimeIndex([]), columns=[], dtype="float64")
-        return empty
+        return pd.DataFrame(index=pd.DatetimeIndex([]), columns=[], dtype="float64")
 
-    column = "adj_close" if auto_adjust else "close"
-    low, high = start.isoformat(), end.isoformat()
-    per_symbol: dict[str, list[tuple]] = {}
-    single = len(symbols) == 1
-    dates: set[str] = set()
+    blob_col = "adj_close_blob" if auto_adjust else "close_blob"
+    start_day = _date_to_epoch_day(start)
+    end_day = _date_to_epoch_day(end)
+    placeholders = ", ".join("?" for _ in symbols)
+
     with _connection() as conn:
         if conn is None:
             return pd.DataFrame(
                 index=pd.DatetimeIndex([]), columns=list(symbols), dtype="float64"
             )
-        for symbol in symbols:
-            rows = conn.execute(
-                f"SELECT trade_date, {column} FROM ohlcv_daily "
-                "WHERE symbol = ? AND trade_date >= ? AND trade_date <= ?",
-                (symbol, low, high),
+        rows = conn.execute(
+            f"SELECT symbol, dates_blob, {blob_col} FROM ohlcv_blobs "
+            f"WHERE symbol IN ({placeholders})",
+            symbols,
+        ).fetchall()
+        found_map = {row[0]: (row[1], row[2]) for row in rows}
+        missing = [s for s in symbols if s not in found_map]
+        if missing:
+            _migrate_legacy_symbols(conn, missing)
+            m_placeholders = ", ".join("?" for _ in missing)
+            migrated_rows = conn.execute(
+                f"SELECT symbol, dates_blob, {blob_col} FROM ohlcv_blobs "
+                f"WHERE symbol IN ({m_placeholders})",
+                missing,
             ).fetchall()
-            per_symbol[symbol] = rows
-            if not single:
-                dates.update(row[0] for row in rows)
+            for row in migrated_rows:
+                found_map[row[0]] = (row[1], row[2])
 
-    if single:
-        rows = per_symbol[symbols[0]]
-        if not rows:
-            return pd.DataFrame(
-                index=pd.DatetimeIndex([]), columns=list(symbols), dtype="float64"
-            )
-        # One symbol needs no union: its primary key guarantees unique dates, so
-        # the rows only need a sort check before becoming the index and array.
-        if any(previous[0] > current[0] for previous, current in zip(rows, rows[1:])):
-            rows.sort(key=lambda row: row[0])
-        ordered = [row[0] for row in rows]
-        values_by_symbol = {
-            symbols[0]: np.fromiter(
-                (value if value is not None else np.nan for _, value in rows),
-                dtype="float64",
-                count=len(rows),
-            )
-        }
+    sliced: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for symbol in symbols:
+        pair = found_map.get(symbol)
+        if pair is None:
+            continue
+        days = np.frombuffer(pair[0], dtype="<i8")
+        vals = np.frombuffer(pair[1], dtype="<f8")
+        if not len(days):
+            continue
+        lo = int(np.searchsorted(days, start_day, side="left"))
+        hi = int(np.searchsorted(days, end_day, side="right"))
+        if lo < hi:
+            sliced[symbol] = (days[lo:hi], vals[lo:hi])
+
+    if not sliced:
+        return pd.DataFrame(
+            index=pd.DatetimeIndex([]), columns=list(symbols), dtype="float64"
+        )
+
+    present = [s for s in symbols if s in sliced]
+    first_days = sliced[present[0]][0]
+    same_axis = all(
+        len(sliced[s][0]) == len(first_days) and np.array_equal(sliced[s][0], first_days)
+        for s in present[1:]
+    )
+
+    if same_axis:
+        all_days = first_days
+        matrix = np.full((len(all_days), len(symbols)), np.nan, dtype="float64")
+        for col_idx, symbol in enumerate(symbols):
+            pair = sliced.get(symbol)
+            if pair is not None:
+                matrix[:, col_idx] = pair[1]
     else:
-        if not dates:
-            return pd.DataFrame(
-                index=pd.DatetimeIndex([]), columns=list(symbols), dtype="float64"
-            )
-        ordered = sorted(dates)
-        positions = {day: index for index, day in enumerate(ordered)}
-        values_by_symbol = {}
-        for symbol in symbols:
-            values = np.full(len(ordered), np.nan, dtype="float64")
-            for trade_date, value in per_symbol[symbol]:
-                if value is not None:
-                    values[positions[trade_date]] = value
-            values_by_symbol[symbol] = values
+        all_days = np.unique(np.concatenate([sliced[s][0] for s in present]))
+        matrix = np.full((len(all_days), len(symbols)), np.nan, dtype="float64")
+        for col_idx, symbol in enumerate(symbols):
+            pair = sliced.get(symbol)
+            if pair is not None:
+                pos = np.searchsorted(all_days, pair[0])
+                matrix[pos, col_idx] = pair[1]
 
-    index = pd.DatetimeIndex(np.array(ordered, dtype="datetime64[ns]"))
-    return pd.DataFrame(values_by_symbol, index=index)
+    index = pd.DatetimeIndex(all_days.astype("datetime64[D]").astype("datetime64[ns]"))
+    return pd.DataFrame(matrix, index=index, columns=list(symbols), copy=False)
 
 
 def _event_date(value: object) -> datetime.date | None:
@@ -1216,12 +1361,22 @@ def get_ohlcv_incremental(
     # (due to a concurrent ``invalidate_ohlcv`` or retention pruning in another
     # batch), retry once so the caller gets fresh data instead of an all-NaN column.
     if _allow_eviction_retry:
-        vanished = [
-            s for s in symbol_list
-            if s not in fetched_symbols
-            and s not in fallbacks
-            and (s not in frame.columns or frame[s].isna().all())
-        ]
+        import numpy as np
+
+        if frame.empty:
+            vanished = [
+                s for s in symbol_list
+                if s not in fetched_symbols and s not in fallbacks
+            ]
+        else:
+            all_nan = np.isnan(frame.to_numpy(dtype="float64", copy=False)).all(axis=0)
+            col_pos = {col: idx for idx, col in enumerate(frame.columns)}
+            vanished = [
+                s for s in symbol_list
+                if s not in fetched_symbols
+                and s not in fallbacks
+                and (s not in col_pos or bool(all_nan[col_pos[s]]))
+            ]
         if vanished:
             try:
                 remaining_meta = _read_metas(vanished)
@@ -1279,10 +1434,14 @@ def _delete_ohlcv(symbols: list[str] | None) -> None:
                 return
             with conn:
                 if symbols is None:
+                    conn.execute("DELETE FROM ohlcv_blobs")
                     conn.execute("DELETE FROM ohlcv_daily")
                     conn.execute("DELETE FROM ohlcv_meta")
                     return
                 placeholders = ", ".join("?" for _ in symbols)
+                conn.execute(
+                    f"DELETE FROM ohlcv_blobs WHERE symbol IN ({placeholders})", symbols
+                )
                 conn.execute(
                     f"DELETE FROM ohlcv_daily WHERE symbol IN ({placeholders})", symbols
                 )

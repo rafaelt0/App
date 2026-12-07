@@ -307,14 +307,9 @@ def test_ohlcv_cold_fetch_persists_both_columns_and_repeats_with_zero_network(
     pd.testing.assert_series_equal(raw, close["PETR4"].rename("Close"))
     assert len(fake.calls) == 1
 
-    with sqlite3.connect(tmp_path / "cache.db") as conn:
-        rows = conn.execute(
-            "SELECT trade_date, close, adj_close FROM ohlcv_daily "
-            "WHERE symbol = ? ORDER BY trade_date",
-            ("PETR4",),
-        ).fetchall()
-    assert rows[0] == (D1.isoformat(), 10.0, 7.0)
-    assert rows[-1][0] == D2.isoformat()
+    rows = _rows(tmp_path / "cache.db", "PETR4")
+    assert rows[0] == ("PETR4", D1.isoformat(), 10.0, 7.0)
+    assert rows[-1][1] == D2.isoformat()
 
     repeat = l2_cache.get_ohlcv_incremental(
         "PETR4", start_date=D1, end_date=D2, fetcher=fake
@@ -430,14 +425,27 @@ def test_ohlcv_recent_sync_is_fresh_even_when_the_last_bar_lags_today(
 
 
 def _rows(path, symbol=None):
-    query = "SELECT symbol, trade_date, close, adj_close FROM ohlcv_daily"
+    query = "SELECT symbol, dates_blob, close_blob, adj_close_blob FROM ohlcv_blobs"
     params = ()
     if symbol is not None:
         query += " WHERE symbol = ?"
         params = (symbol,)
-    query += " ORDER BY symbol, trade_date"
+    query += " ORDER BY symbol"
+    out = []
     with sqlite3.connect(path) as conn:
-        return conn.execute(query, params).fetchall()
+        for sym, d_blob, c_blob, a_blob in conn.execute(query, params).fetchall():
+            days = np.frombuffer(d_blob, dtype="<i8")
+            closes = np.frombuffer(c_blob, dtype="<f8")
+            adjs = np.frombuffer(a_blob, dtype="<f8")
+            for day, c, a in zip(days, closes, adjs):
+                iso = (datetime.date(1970, 1, 1) + datetime.timedelta(days=int(day))).isoformat()
+                out.append((
+                    sym,
+                    iso,
+                    None if np.isnan(c) else float(c),
+                    None if np.isnan(a) else float(a),
+                ))
+    return out
 
 
 def _meta(path, symbol):

@@ -312,6 +312,7 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
         # before ``clear(include_l2=True)`` can never repopulate the store.
         l2_lock = threading.Lock()
         generation = 0
+        version_counter = 0
 
         # entry = (monotonic fetched_at, wall fetched_at, value, serve window, error window, seeded)
         def key_for(args, kwargs):
@@ -321,9 +322,11 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
             return hashlib.sha256(pickle.dumps(values, protocol=5)).digest()
 
         def put(key, entry):
+            nonlocal version_counter
             entries[key] = entry
             entries.move_to_end(key)
             served.pop(key, None)
+            version_counter += 1
             while len(entries) > max_entries:
                 dropped, _ = entries.popitem(last=False)
                 served.pop(dropped, None)
@@ -579,8 +582,9 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
             key = key_for(args, kwargs) if (args or kwargs) else None
 
             def _clear_l1():
-                nonlocal generation
+                nonlocal generation, version_counter
                 generation += 1
+                version_counter += 1
                 if key is not None:
                     entries.pop(key, None)
                     served.pop(key, None)
@@ -603,10 +607,15 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                 with lock:
                     _clear_l1()
 
+        def version():
+            """Monotonic (generation, writes, size) token for downstream response caches."""
+            return (generation, version_counter, len(entries))
+
         cached.clear = clear
         cached.freshness = freshness
         cached.seed = seed
         cached.peek = peek
+        cached.version = version
         _caches.append(clear)
         return cached
     return decorate
