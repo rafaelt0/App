@@ -317,7 +317,7 @@ export function SearchScene({
   return (
     <div className="tut-mini-app">
       <div className="tut-mini-cmd">
-        <span className="tut-mini-brand"><span>B3</span>LAB</span>
+        <span className="tut-mini-brand"><span>B3</span>Lab</span>
         <div className={`tut-mini-search${dropdownOpen ? " is-open" : ""}`} {...demoProps("search-input", hoverTarget, pressTarget)}>
           <span className="tut-mini-prompt" aria-hidden="true">&gt;</span>
           <input
@@ -651,7 +651,7 @@ export function AnalyzeScene({
                     );
                   })}
                 </ul>
-                <p className="tut-mini-note">Barras ordenadas do maior para o menor · tracejado âmbar indica a mediana.</p>
+                <p className="tut-mini-note">Barras ordenadas do maior para o menor · tracejado em ciano indica a mediana.</p>
               </div>
             )}
 
@@ -673,7 +673,7 @@ export function AnalyzeScene({
                     </span>
                   </div>
                 ))}
-                <p className="tut-mini-note">Faixa mínima a máxima, alvo médio em âmbar e cotação de referência em branco.</p>
+                <p className="tut-mini-note">Faixa mínima a máxima, alvo médio em índigo e cotação de referência em branco.</p>
               </div>
             )}
           </div>
@@ -1141,11 +1141,11 @@ export function PortfolioScene({
               <line x1="0" x2="300" y1="36" y2="36" stroke="#1d2229" />
               <line x1="0" x2="300" y1="72" y2="72" stroke="#8a929e" strokeDasharray="4 4" />
               <line x1="0" x2="300" y1="104" y2="104" stroke="#1d2229" />
-              <path d={fan.outer} fill="rgb(255 178 36 / .1)" />
-              <path d={fan.inner} fill="rgb(255 178 36 / .22)" />
-              <path d={fan.median} stroke="#ffb224" strokeWidth="1.75" fill="none" />
+              <path d={fan.outer} fill="rgb(139 147 255 / .1)" />
+              <path d={fan.inner} fill="rgb(139 147 255 / .22)" />
+              <path d={fan.median} stroke="#8b93ff" strokeWidth="1.75" fill="none" />
             </svg>
-            <p className="tut-mini-note">Faixa clara P5–P95 · escura P25–P75 · linha âmbar mediana · tracejado capital inicial.</p>
+            <p className="tut-mini-note">Faixa clara P5–P95 · escura P25–P75 · linha em índigo mediana · tracejado capital inicial.</p>
           </div>
         </div>
       )}

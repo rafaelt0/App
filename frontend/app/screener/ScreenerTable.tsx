@@ -9,6 +9,8 @@ const compactMoneyColumns = new Set(["liq2m", "patrliq"]);
 type Props = {
   columns: ScreenerColumn[];
   rows: Record<string, unknown>[];
+  /** How many rows the caller has revealed; the table never renders more than this. */
+  visibleCount: number;
   sort: Sort;
   onSort: (field: string) => void;
   selectedKey?: string;
@@ -18,10 +20,11 @@ type Props = {
   inSelection: Set<string>;
 };
 
-/** Arrow keys move through rows. The row action opens the analysis for the current selection. */
-export default function ScreenerTable({ columns, rows, sort, onSort, selectedKey, onSelect, onAnalyze, working, inSelection }: Props) {
+/** Arrow keys move through the revealed rows. The row action opens the analysis for the current selection. */
+export default function ScreenerTable({ columns, rows, visibleCount, sort, onSort, selectedKey, onSelect, onAnalyze, working, inSelection }: Props) {
   const body = useRef<HTMLTableSectionElement>(null);
-  const tickers = rows.map(row => String(row.ticker));
+  const shown = rows.slice(0, visibleCount);
+  const tickers = shown.map(row => String(row.ticker));
   const focusIndex = Math.max(0, selectedKey ? tickers.indexOf(selectedKey) : 0);
   function move(index: number) {
     const next = Math.max(0, Math.min(tickers.length - 1, index));
@@ -46,7 +49,7 @@ export default function ScreenerTable({ columns, rows, sort, onSort, selectedKey
     else if (event.key === "ArrowUp") { event.preventDefault(); move(index - 1); }
     else if (event.key === "Home") { event.preventDefault(); move(0); }
     else if (event.key === "End") { event.preventDefault(); move(tickers.length - 1); }
-  }}>{rows.map((row, index) => {
+  }}>{shown.map((row, index) => {
     const ticker = tickers[index];
     const selected = selectedKey === ticker;
     const comparing = inSelection.size > (inSelection.has(ticker) ? 1 : 0);

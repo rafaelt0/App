@@ -131,6 +131,72 @@ def test_min_volatility_solves_risk_not_equal_weight(market):
     assert require_portfolio(market.ctx, returns=True).id == result["id"]
 
 
+def test_upstream_price_outage_is_a_retryable_503_not_a_validation_422(market, monkeypatch):
+    class ProviderOutage(OSError):
+        pass
+
+    def unavailable(tickers, start):
+        raise ProviderOutage("Yahoo Finance não respondeu")
+
+    monkeypatch.setattr(api, "get_portfolio_prices", unavailable)
+    with pytest.raises(HTTPException) as error:
+        api.analyze(payload(market), request(market.ctx))
+    assert error.value.status_code == 503
+    assert "Yahoo Finance não respondeu" in error.value.detail
+    assert market.ctx.portfolio is None
+    assert market.saved == []
+    with pytest.raises(HTTPException) as direct:
+        api.history(["AAA3.SA", "BBB4.SA"], date.today() - timedelta(days=730))
+    assert direct.value.status_code == 503
+
+
+def test_invalid_selection_still_fails_as_validation_not_outage(market, monkeypatch):
+    monkeypatch.setattr(api, "get_portfolio_prices", lambda tickers, start: market.prices[["AAA3.SA"]])
+    with pytest.raises(HTTPException) as error:
+        api.history(["AAA3.SA", "BBB4.SA"], date.today() - timedelta(days=730))
+    assert error.value.status_code == 422 and "BBB4" in error.value.detail
+
+
+def test_independent_portfolio_providers_are_fetched_concurrently(market, monkeypatch):
+    import threading
+
+    barrier = threading.Barrier(4, timeout=15)
+    arrived, guard = set(), threading.Lock()
+
+    def once(name):
+        with guard:
+            first = name not in arrived
+            arrived.add(name)
+        if first:
+            barrier.wait()
+
+    def prices(tickers, start):
+        once("prices")
+        return market.prices.loc[:, list(tickers)]
+
+    def selic():
+        once("selic")
+        return .0001
+
+    def cdi(start):
+        once("cdi")
+        return pd.Series(.0001, index=market.prices.index)
+
+    def benchmark(start):
+        once("benchmark")
+        return market.benchmark
+
+    monkeypatch.setattr(api, "get_portfolio_prices", prices)
+    monkeypatch.setattr(api, "get_selic_rate", selic)
+    monkeypatch.setattr(api, "get_cdi_daily_rates", cdi)
+    monkeypatch.setattr(api, "get_benchmark_prices", benchmark)
+    result = api.analyze(payload(market), request(market.ctx))
+    assert result["benchmark_available"] is True
+    assert arrived == {"prices", "selic", "cdi", "benchmark"}
+    weights = list(market.ctx.portfolio.weights.values())
+    assert result["metrics"]["total_return"] == pytest.approx(((1 + market.returns.dot(weights)).prod() - 1) * 100)
+
+
 def test_hrp_preserves_library_allocation(market):
     expected = dict(api.HRPOpt(market.returns).optimize())
     api.analyze(payload(market, strategy="hrp"), request(market.ctx))

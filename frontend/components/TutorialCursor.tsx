@@ -93,7 +93,7 @@ export default function TutorialCursor({
           strokeWidth="1.8"
           strokeLinejoin="miter"
         />
-        <rect x="4.5" y="6.8" width="2.5" height="2.5" fill="#ffb224" />
+        <rect x="4.5" y="6.8" width="2.5" height="2.5" fill="#8b93ff" />
       </svg>
       {cursor.badge && <span className="tut-cursor-badge">{cursor.badge}</span>}
     </div>

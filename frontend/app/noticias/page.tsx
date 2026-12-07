@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Chart, { type PlotFigure } from "../../components/Chart";
 import { useApp } from "../../components/AppProvider";
 import { formatBrasilia, formatPercent, formatValue, Loading, Metrics, Notice, Pane, relativeAge, Table } from "../../components/ui";
@@ -9,20 +9,25 @@ import { tickerColor } from "../../components/Shell";
 import { ElapsedLoading, PortfolioRequired } from "../../components/PortfolioParts";
 import "./news.css";
 import { api } from "../../lib/api";
+import { getRevisionCache, setRevisionCache } from "../../lib/clientCache";
 import { filterArticles, initialFilters, intensityLevels, safeNewsLink, sortModes } from "../../lib/news";
 import type { NewsArticle, NewsFilters, NewsSnapshot } from "../../lib/news";
 
 /** Sample and article timestamps older than this ask the reader to refresh. */
 const staleAfterMs = 15 * 60000;
+/** Idle tabs re-read the clock this often so the age text and the stale notice stay accurate. */
+const clockTickMs = 60 * 1000;
+/** Session-scoped cache: one snapshot per revision, so leaving F4 and coming back paints the last sample. */
+const newsSnapshotKey = "news:snapshot";
 
-/* Sentiment is a reading of the text, not a price move: it gets words and amber for pessimism, never ▲▼ or red/green. */
-const sentimentColors: Record<string, string> = { Otimista: "#b4bac4", Neutro: "#3d4652", Pessimista: "#ffb224" };
+/* Sentiment is a reading of the text, not a price move: it gets words and the restrained data palette, never ▲▼ or red/green. */
+const sentimentColors: Record<string, string> = { Otimista: "#9AA2B4", Neutro: "#4CC9F0", Pessimista: "#F2757A" };
 /** Recolours the server's sentiment bars by series name; data and layout stay untouched. */
 function sentimentFigure(figure: PlotFigure): PlotFigure {
   return { ...figure, data: figure.data.map(trace => {
     const name = (trace as { name?: string }).name ?? "";
     const color = sentimentColors[name];
-    return color ? { ...trace, marker: { ...(trace as { marker?: object }).marker, color }, textfont: { color: name === "Neutro" ? "#e8eaed" : "#050607" } } as typeof trace : trace;
+    return color ? { ...trace, marker: { ...(trace as { marker?: object }).marker, color }, textfont: { color: "#0E1015" } } as typeof trace : trace;
   }) };
 }
 
@@ -100,6 +105,8 @@ export default function NewsPage() {
   const [filters, setFilters] = useState<NewsFilters>(initialFilters);
   const [limit, setLimit] = useState(15);
   const [restoreKey, setRestoreKey] = useState(0);
+  /** Clock read by the sample age and the 15-minute notice; a 60s tick keeps it right on idle tabs. */
+  const [now, setNow] = useState(() => Date.now());
   const generation = useRef(0);
   const current = useRef(session);
   const refresh = useRef(refreshSession);
@@ -107,12 +114,17 @@ export default function NewsPage() {
   refresh.current = refreshSession;
   const execute = useCallback(async (refresh = false) => {
     const context = current.current;
-    if (!context?.portfolio_ready) return;
+    if (!context?.portfolio_ready || !context.portfolio_id) return;
+    const cacheKey = `${newsSnapshotKey}:${context.portfolio_id}`;
     const request = ++generation.current;
     setBusy(true); setError(null);
     try {
       const result = await api<NewsSnapshot>(`/api/news/${refresh ? "refresh" : "analyze"}`, {revision: context.revision});
-      if (request === generation.current && current.current?.revision === context.revision && current.current.portfolio_ready) setSnapshot(result);
+      if (request === generation.current && current.current?.revision === context.revision && current.current.portfolio_id === context.portfolio_id && current.current.portfolio_ready) {
+        setSnapshot(result);
+        setNow(Date.now());
+        setRevisionCache(cacheKey, context.revision, result);
+      }
     } catch (cause) {
       if (request === generation.current) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -120,12 +132,26 @@ export default function NewsPage() {
     }
   }, []);
   useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), clockTickMs);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
     if (bootstrapLoading || !session) return;
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
-      setSnapshot(null); setError(null);
+      setError(null);
       setFilters(initialFilters); setLimit(15);
+      const cacheKey = session.portfolio_id ? `${newsSnapshotKey}:${session.portfolio_id}` : null;
+      const cached = session.portfolio_ready && cacheKey ? getRevisionCache<NewsSnapshot>(cacheKey, session.revision) : undefined;
+      if (cached) {
+        /* Same session revision and portfolio_id as the last visit: paint the cached sample at once; only “Atualizar notícias” asks the backend again. */
+        setSnapshot(cached);
+        setNow(Date.now());
+        setBusy(false);
+        return;
+      }
+      setSnapshot(null);
       if (session.portfolio_ready) { void execute(); }
       else if (session.restored) {
         const request = ++generation.current;
@@ -138,12 +164,14 @@ export default function NewsPage() {
       } else setBusy(false);
     });
     return () => { active = false; generation.current += 1; };
-  }, [bootstrapLoading, session?.revision, session?.portfolio_ready, session?.restored, execute, restoreKey]);
+  }, [bootstrapLoading, session?.revision, session?.portfolio_id, session?.portfolio_ready, session?.restored, execute, restoreKey]);
 
   const changeFilter = (key: keyof NewsFilters, value: string) => {
     setFilters(previous => ({...previous, [key]: value})); setLimit(15);
   };
   const clearFilters = () => { setFilters(initialFilters); setLimit(15); };
+  /** The server figure is recoloured once per snapshot, so filters and pagination never remount the chart. */
+  const chart = useMemo(() => snapshot ? sentimentFigure(snapshot.summary.chart) : null, [snapshot]);
   const articles = snapshot ? filterArticles(snapshot.articles, filters) : [];
   const visible = articles.slice(0, limit);
   const positive = articles.filter(article => article.sentiment === "Otimista").length;
@@ -152,8 +180,8 @@ export default function NewsPage() {
   const coveredFeeds = snapshot?.feeds.filter(feed => !feed.modeled).length ?? 0;
   const allFailed = coveredFeeds > 0 && failed.length === coveredFeeds;
   const retryAt = snapshot?.model.retry_after ? snapshot.model.retry_after * 1000 : 0;
-  const jevPaused = !!snapshot && snapshot.model.lexicon_count > 0 && retryAt > Date.now();
-  const stale = !!snapshot && Date.now() - Date.parse(snapshot.as_of) > staleAfterMs;
+  const jevPaused = !!snapshot && snapshot.model.lexicon_count > 0 && retryAt > now;
+  const stale = !!snapshot && now - Date.parse(snapshot.as_of) > staleAfterMs;
   const activeFilters = (["ticker", "sentiment", "intensity"] as const).filter(key => filters[key] !== initialFilters[key]);
   const examples = [["10:42", "Exemplo: manchete otimista sobre resultado trimestral", "positive"], ["09:15", "Exemplo: manchete neutra sobre agenda da empresa", "neutral"], ["08:03", "Exemplo: manchete pessimista sobre revisão de guidance", "negative"]] as const;
   if (bootstrapLoading || (busy && !session?.portfolio_ready)) return <div className="desk"><Loading>Recuperando a carteira…</Loading></div>;
@@ -175,7 +203,7 @@ export default function NewsPage() {
           <a href="#feed-noticias">Ler notícias ↓</a>
           <Link href="/portfolio">Editar carteira →</Link>
         </div>
-        <p className="param-hint">Amostra de {formatBrasilia(snapshot.as_of)} · {relativeAge(snapshot.as_of)}</p>
+        <p className="param-hint">Amostra de {formatBrasilia(snapshot.as_of)} · {relativeAge(snapshot.as_of, now)}</p>
         <p className={`engine ${!snapshot.articles.length ? "is-none" : snapshot.model.lexicon_count ? "is-fallback" : ""}`}><span aria-hidden="true">●</span>{snapshot.articles.length ? engineSplit(snapshot.model, snapshot.articles.length) : "Sem notícias classificadas"}</p>
         <details className="disclosure"><summary>Ativos e pesos</summary><div>
           <ul className="weights" aria-label="Carteira e pesos">{snapshot.tickers.map((ticker, index) => <li key={ticker}><i className="swatch" style={{ background: tickerColor(index) }} aria-hidden="true" /><b>{ticker}</b><span className="weights-track" aria-hidden="true"><span style={{ width: `${Math.min(1, snapshot.weights[ticker]) * 100}%` }} /></span><span className="weights-value">{formatPercent(snapshot.weights[ticker], 1)}</span></li>)}</ul>
@@ -209,7 +237,7 @@ export default function NewsPage() {
           <p className="pane-foot">Escala 0–100 do tom textual, não previsão de retorno ou risco. Cobertura é disponibilidade de peso, não confiança. Ativos sem notícias ficam fora; sem peso coberto a nota é —, não 50. Contagens de artigos únicos antes dos filtros.</p>
         </Pane>
         <Pane title="Observações por ativo" className="span-4">
-          <Chart figure={sentimentFigure(snapshot.summary.chart)} title="Observações artigo-ativo por ativo" height={220} />
+          {chart && <Chart figure={chart} title="Observações artigo-ativo por ativo" height={220} />}
           <details className="disclosure"><summary>Dados do gráfico</summary>
             <Table caption="Observações artigo-ativo por ativo" columns={[{key: "ticker", label: "Ativo"}, {key: "positive", label: "Otim.", unit: "integer"}, {key: "neutral", label: "Neutr.", unit: "integer"}, {key: "negative", label: "Pessim.", unit: "integer"}]} rows={snapshot.summary.distribution} />
           </details>

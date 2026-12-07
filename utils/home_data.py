@@ -8,8 +8,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import fundamentus
+import fundamentus.detalhes as fundamentus_detalhes
 import numpy as np
 import pandas as pd
+import requests
 from scipy.stats import trim_mean
 from utils.cache import cache_data
 
@@ -23,10 +25,29 @@ from utils.market_data import (
 
 logger = logging.getLogger(__name__)
 
+# The detail scraper calls requests.get() without a timeout, so a stalled
+# connection could hold FUNDAMENTUS_REQUEST_LOCK indefinitely. The scraper's
+# module-level client is swapped for a bounded proxy during the serialized call.
+FUNDAMENTUS_TIMEOUT_SECONDS = 20
+
+
+class _BoundedRequests:
+    """Proxy that gives the Fundamentus detail scraper's untimed GET an explicit timeout."""
+
+    def get(self, url, **kwargs):
+        kwargs.setdefault("timeout", FUNDAMENTUS_TIMEOUT_SECONDS)
+        return requests.get(url, **kwargs)
+
+
 def _fetch_one(ticker):
     try:
         with FUNDAMENTUS_REQUEST_LOCK:
-            return fundamentus.get_papel(ticker)
+            original = fundamentus_detalhes.requests
+            fundamentus_detalhes.requests = _BoundedRequests()
+            try:
+                return fundamentus.get_papel(ticker)
+            finally:
+                fundamentus_detalhes.requests = original
     except Exception:
         logger.warning("fundamentus fetch failed for ticker=%s", ticker, exc_info=True)
         return None

@@ -107,14 +107,27 @@ def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None, refer
     if refresh and hasattr(get_institutional_targets, "clear"):
         get_institutional_targets.clear()
 
-    def _fetch_one(ticker):
-        if refresh:
+    if refresh:
+        # Evict in selection order so a refresh is reproducible regardless of thread timing.
+        for ticker in eligible:
             get_market_target_data.clear(ticker)
             get_yahoo_info.clear(provider_symbol(ticker))
+
+    def _market_one(ticker):
         if not refresh and ticker in skip_yahoo:
-            market = {"_error": "Yahoo Finance indisponível"}
-        else:
-            market = get_market_target_data(ticker) or {}
+            return ticker, {"_error": "Yahoo Finance indisponível"}
+        return ticker, get_market_target_data(ticker) or {}
+
+    # Two waves instead of two serial calls per ticker: every Yahoo quote first,
+    # then every institutional-target lookup (which needs the quote) concurrently.
+    if len(eligible) > 1:
+        with ThreadPoolExecutor(max_workers=min(8, len(eligible))) as pool:
+            markets = dict(pool.map(_market_one, eligible))
+    else:
+        markets = dict(_market_one(ticker) for ticker in eligible)
+
+    def _fetch_one(ticker):
+        market = markets[ticker]
         asset_class = asset_classes[ticker] if asset_classes is not None else asset_metadata(ticker)["asset_class"]
         currency = str(market.get("currency") or asset_metadata(ticker)["currency"]).upper()
         ref_price = positive(market.get("price")) or positive(market.get("regular_price")) or positive(reference_prices.get(ticker))
@@ -584,6 +597,10 @@ def analyze(body: HomeRequest, request: Request):
     ctx = session(request)
     tickers = validate_selection(ctx, body)
     generation = begin(ctx, "home", body.revision)
+    # Independent stages share one pool: the peer table loads while Fundamentus answers,
+    # and the consensus (Yahoo + institutional targets) runs while missing price
+    # histories are fetched. The published values are identical to the serial order.
+    stages = ThreadPoolExecutor(max_workers=4, thread_name_prefix="home-stage")
     try:
         universe_frame = get_listed_stocks()
         b3_set = set(universe_frame["Ticker"])
@@ -592,6 +609,7 @@ def analyze(body: HomeRequest, request: Request):
         frames = []
         covered_b3 = set()
         non_b3_raw = pd.DataFrame()
+        peers_future = stages.submit(get_sector_peers) if b3_tickers else None
 
         def _load_b3_detail(batch):
             """Fetch B3 detail rows and record which tickers the response covers."""
@@ -628,10 +646,23 @@ def analyze(body: HomeRequest, request: Request):
         if raw is None or raw.empty:
             source = "A Fundamentus" if not non_b3_tickers and not missing_b3 else "A fonte de dados"
             raise HTTPException(503, f"{source} não retornou dados para os ativos selecionados. Tente novamente.")
-        peers = get_sector_peers() if b3_tickers else pd.DataFrame()
+        peers = peers_future.result() if peers_future is not None else pd.DataFrame()
         result = build_analysis(raw, peers, tickers, universe_frame)
         missing_history = [company["ticker"] for company in result["companies"]
                            if company["asset_class"] in EQUITY_CLASSES | {"reit"} and not company.get("history")]
+        skip_yahoo = {
+            company["ticker"]
+            for company in result["companies"]
+            if company["asset_class"] in EQUITY_CLASSES | {"reit"} and company["source"] == "Nasdaq"
+        }
+        consensus_future = stages.submit(
+            consensus,
+            tickers,
+            asset_classes={item["ticker"]: item["asset_class"] for item in result["companies"]},
+            skip_yahoo=skip_yahoo,
+            reference_prices={item["ticker"]: item["market"]["price"] for item in result["companies"]},
+            company_names={item["ticker"]: item["identity"]["company"] for item in result["companies"]},
+        )
         if missing_history:
             with ThreadPoolExecutor(max_workers=min(8, len(missing_history))) as pool:
                 histories = dict(zip(missing_history, pool.map(
@@ -641,18 +672,7 @@ def analyze(body: HomeRequest, request: Request):
                     company["history"] = histories[company["ticker"]]
         if set(b3_tickers) - covered_b3:
             clear_fundamentus_cache()
-        skip_yahoo = {
-            company["ticker"]
-            for company in result["companies"]
-            if company["asset_class"] in EQUITY_CLASSES | {"reit"} and company["source"] == "Nasdaq"
-        }
-        result["consensus"] = consensus(
-            tickers,
-            asset_classes={item["ticker"]: item["asset_class"] for item in result["companies"]},
-            skip_yahoo=skip_yahoo,
-            reference_prices={item["ticker"]: item["market"]["price"] for item in result["companies"]},
-            company_names={item["ticker"]: item["identity"]["company"] for item in result["companies"]},
-        )
+        result["consensus"] = consensus_future.result()
         result["id"] = uuid.uuid4().hex
         result["revision"] = body.revision
         export_fields = list(EXPORT_FIELDS)
@@ -677,13 +697,14 @@ def analyze(body: HomeRequest, request: Request):
     except HTTPException:
         raise
     except OSError as exc:
-        from utils.cache import clear_all
-        clear_all()
+        # One transient provider I/O error must never wipe every visitor's shared caches.
         logger.exception("Home I/O failure")
-        raise HTTPException(503, f"Erro de I/O ao buscar dados. O cache foi limpo automaticamente. Detalhe técnico: {exc}") from exc
+        raise HTTPException(503, f"Erro de leitura ao buscar dados. Tente novamente em instantes. Detalhe técnico: {exc}") from exc
     except Exception as exc:
         logger.exception("Home analysis failed")
         raise HTTPException(503, "Não foi possível concluir a análise agora. A fonte de dados pode estar temporariamente indisponível. Verifique a seleção e tente novamente.") from exc
+    finally:
+        stages.shutdown(wait=False, cancel_futures=True)
 
 
 @router.post("/consensus/refresh")

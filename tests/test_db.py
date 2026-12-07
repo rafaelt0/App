@@ -34,3 +34,39 @@ def test_cache_clear_prefix_treats_like_wildcards_literally(tmp_path, monkeypatc
 
     assert db.cache_get("fund_%_special") is None
     assert db.cache_get("fund_other") == {"value": 2}
+
+
+def _remove_database(path):
+    for suffix in ("", "-wal", "-shm"):
+        candidate = path.with_name(path.name + suffix)
+        if candidate.exists():
+            candidate.unlink()
+
+
+def test_schema_and_wal_run_once_per_database_file_and_rerun_after_recreation(tmp_path, monkeypatch):
+    path = tmp_path / "once.sqlite"
+    monkeypatch.setattr(db, "_DB", str(path))
+    monkeypatch.setattr(db, "_SCHEMA_SIGNATURES", {})
+    calls = []
+    original = db._create_schema
+    monkeypatch.setattr(db, "_create_schema", lambda connection: (calls.append(1), original(connection))[1])
+
+    assert db.cache_get("missing") is None
+    assert db.cache_get("missing") is None
+    assert calls == [1], "a warm database must not rerun its DDL on every connection"
+
+    _remove_database(path)
+    assert db.cache_get("missing") is None
+    assert calls == [1, 1], "a recreated database file must be initialized again"
+
+
+def test_database_file_uses_wal_and_keeps_the_owner_tables(tmp_path, monkeypatch):
+    path = tmp_path / "schema.sqlite"
+    monkeypatch.setattr(db, "_DB", str(path))
+
+    with db._conn() as connection:
+        mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+    assert mode == "wal"
+    assert {"cache", "watchlist", "portfolio"} <= tables

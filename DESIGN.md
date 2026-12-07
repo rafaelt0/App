@@ -9,9 +9,15 @@ surfaces, hairline borders, one vivid indigo accent, IBM Plex Sans with precise
 tabular numerals, and IBM Plex Mono for tickers. The result should read as a
 serious analysis tool with a recognizable identity, not a marketing page.
 
-The app shell is an inset frame: the sidebar sits on the darkest surface and
-the page content sits in a slightly lighter, rounded panel with a 1px border.
-Headline numbers, ticker cards, criteria, and article cards sit on tile
+The app shell is a top command bar over a full-bleed desk. A 40px command
+bar (44px at 900px and below) carries the brand, the global search, the five
+views, the current selection, and the clock; a 24px market strip follows it;
+a compact 44px page header (40px at 900px and below) holds the page title
+inline with a rule-separated subtitle and its one action. Chrome above the
+first pane is therefore 108px on every route, and the desk below it fills the
+rest of the viewport edge to edge. Panes are square tiles that abut on a 1px
+`--line` gap, so the desk reads as one terminal frame rather than a set of
+cards. Headline numbers, ticker cards, criteria, and article cards sit on tile
 surfaces; prose, tables, and the primary task form stay on the canvas. The
 brand color marks primary actions, active state, focus, selection, the first
 chart series, and the activity line. Financial semantics use their own
@@ -23,7 +29,7 @@ current financial behavior. Bundle fonts locally. Do not add gradients, glow,
 blur, drop shadows, decorative texture, remote font services, fake live data
 (invented quotes, flashing prices), or color-only status.
 
-The market strip under the workspace bar is the one scrolling element. It shows
+The market strip under the command bar is the one scrolling element. It shows
 only provider values from `/api/market/strip`, focused on B3 and the Brazilian
 market: delayed Yahoo Finance closes for B3 indices, the dollar, and liquid B3
 stocks with a signed daily change and a ▲ or ▼ glyph, then BCB SGS macro rates
@@ -41,10 +47,10 @@ surface.
 
 | Role | Token | Value | Use |
 |---|---|---|---|
-| App background | `--surface-app` | `#0A0B0F` | Shell and sidebar behind the inset frame |
-| Canvas | `--surface-canvas` | `#0F1116` | Inset content frame, tables, charts |
+| App background | `--surface-app` | `#0A0B0F` | Command bar and page behind the desk mosaic |
+| Canvas | `--surface-canvas` | `#0F1116` | Panes, tables, charts |
 | Input well | `--surface-input` | `#0B0C10` | Text inputs and selects |
-| Mobile navigation | `--sidebar-bg` | `#0A0B0F` | Sidebar and mobile header |
+| Mobile navigation | `--sidebar-bg` | `#0A0B0F` | Mobile menu drawer and command header |
 | Tile | `--surface-panel` | `#15171D` | Metric tiles, ticker cards, criteria, table headers |
 | Grouped surface | `--surface-muted` | `#1B1E25` | Buttons, chips, badges |
 | Raised surface | `--surface-raised` | `#23262F` | Menus, palette, tooltips, button hover, meter tracks |
@@ -107,6 +113,7 @@ for text or control outlines. Keep selection labels, borders, and
 | Role | Font | Size | Weight | Line height |
 |---|---|---|---:|---:|
 | Page title | IBM Plex Sans | `clamp(26px–32px)`, −0.024em | 600 | 1.15 |
+| Page title (compact header) | IBM Plex Sans | 20px desktop / 17px mobile, −0.012em | 600 | 1.2 |
 | Section heading | IBM Plex Sans | 17–19px, −0.012em | 550 | 1.3 |
 | Body | IBM Plex Sans | 14–16px | 400 | 1.5 |
 | Labels | IBM Plex Sans | 12.5–13px | 500 | 1.4 |
@@ -125,24 +132,28 @@ all-caps eyebrows.
 
 ## Spacing and layout
 
-Use a 4px base unit: 4, 8, 12, 16, 24, 32, and 40px. Keep desktop content
-within 1360px inside the inset frame (8px gutter, 12px radius, 1px border). The document owns vertical scrolling. Navigation is collapsed
-behind an explicit Menu control on narrow screens. At desktop widths, the
-sidebar reserves its own column instead of obscuring the page. At 375px,
-cards and columns reflow without horizontal page scrolling. Wide tables may
-scroll inside their own container.
+Use a 4px base unit: 4, 8, 12, 16, 24, 32, and 40px. The desk is full-bleed
+at every width, so dense panes use the whole viewport; the 1360px cap applies
+only to prose and task forms (`.workspace-start` 960, `.welcome` 720), which
+stay readable on wide monitors. The document owns vertical scrolling.
+Navigation is collapsed behind an explicit Menu control on narrow screens. At
+375px, cards and columns reflow without horizontal page scrolling. Wide tables
+may scroll inside their own container.
 
 Keep the page sequence clear: page identity, task controls, key metrics, then
 evidence and next steps. Use spacing and dividers to group analytical tasks.
 Avoid enclosing forms, metrics, charts, or article lists in cards.
 
-The desktop navigation reserves 232px, or 64px when collapsed. It holds the
-logo, a search trigger with its keyboard hint, the five pages, and the
-favorites rail. A sticky 48px workspace bar at the top of the frame shows the
-breadcrumb, the selection count, and the market badge; a 2px indigo activity
-line runs along its bottom edge while any API request is in flight. Hide this
-bar below 769px to bring the task controls into view sooner. Below 1024px the
-frame flattens into the full-width canvas.
+The shell is a sticky top command bar, not a sidebar. The 40px bar (44px at
+900px and below) holds the brand, the global search, the five views, the
+current ticker selection, and an `HH:MM` clock; the selection collapses into a
+Menu drawer sheet on narrow screens. A 24px market strip sticks directly
+under it, and a 2px indigo activity line runs along the command bar's bottom
+edge while any API request is in flight. A compact 44px page header (40px at
+900px and below) follows in the document flow — it never sticks — with the
+20px title, a rule-separated subtitle (hidden below 1024px), and the page
+action. Together they take 108px above the first pane on every route. At
+1120px and below all board spans become `span 12` so no pane is crushed.
 Each page uses the same shell:
 
 - Fundamentos opens on a landing state while the selection is empty: a compact
@@ -176,27 +187,37 @@ Each page uses the same shell:
 | `--radius-sm` | 6px | Chips, badges, status pills, code |
 | `--radius-md` | 8px | Buttons, inputs, nav items, notices |
 | `--radius-lg` | 10px | Tiles, tables, chart panels, criteria |
-| `--radius-xl` | 12px | Shell frame, ticker cards, palette, next step |
+| `--radius-xl` | 12px | Ticker cards, palette, next step, free-standing containers |
 | `--radius-pill` | 999px | Meters, removable filter chips, selection pill |
+
+Mosaic panes stay square. The desk draws its hairlines with a 1px `--line` gap
+over the line color, so panes never carry a radius or a `box-shadow`; rounding
+them would notch the frame. Radii belong to controls, chips, menus, and
+free-standing containers inside a pane.
 
 ## Components
 
 ### Page header
 
-One page-level heading with the page icon in a 44px tile (panel surface,
-hairline highlight, indigo icon), a short muted subtitle, and a subtle bottom
-rule. The active navigation item uses a raised tint, primary text, an indigo
-icon, a 3px indigo edge marker, and `aria-current`. Decorative SVGs remain
-hidden from assistive technology.
+One inline row, 44px tall (40px at 900px and below): the page title in 20px/600
+Sans (17px mobile), a 13px muted subtitle separated by a vertical rule and
+hidden below 1024px, and the page action aligned to the right. The row ends in
+a subtle bottom rule and does not stick; only the command bar and the market
+strip do. Home keeps its larger landing headline while the selection is empty
+and returns to the compact header once anything is selected. The active
+navigation item uses a raised tint, primary text, an indigo icon, a 3px indigo
+edge marker, and `aria-current`. Decorative SVGs remain hidden from assistive
+technology.
 
-### Command palette
+### Command search and shortcuts
 
-`Ctrl K` / `⌘K` or `/` opens a native `<dialog>` palette (640px, raised
-surface, no backdrop blur). Ativos rank by exact ticker, ticker prefix,
-company prefix, word start, then substring; choosing one adds it to the
-Fundamentos selection (never beyond 20) and opens Fundamentos. Páginas
-navigate. The input is a combobox with `aria-activedescendant`; arrows move,
-Enter runs, Escape closes. The sidebar favorites rail uses the same action.
+`Ctrl K` / `⌘K` always focuses the global command search in the top command bar
+(with a raised dropdown sheet on mobile, no backdrop blur); `/` focuses the
+in-page `StockPicker` when visible (expanding its pane if collapsed), falling
+back to the global search. Ativos rank by exact ticker, ticker prefix, company
+prefix, word start, then substring; choosing one adds it to the selection (never
+beyond 20). Páginas (`F1`–`F5`) navigate. The input is a combobox with
+`aria-activedescendant`; arrows move, Enter runs, Escape closes.
 
 ### Section headings
 
@@ -319,25 +340,26 @@ analyses. CSV exports come from the owned Python result, not visible table cells
 
 ## Motion and interaction
 
-Shared motion lives in `frontend/app/motion.css`. Page identity and task panels
-enter with an 8px translation over 480ms, with short staggered delays. Results
-fade in, allocation meters draw from the left, and disclosure arrows rotate
-when opened. The palette enters with a 6px drop and 98.5% scale over 200ms.
-The activity line slides only while a request is in flight and appears after
-180ms, so fast requests do not flash. Keep financial values at their actual values throughout; never
-count them up or animate chart series. Keep card hover stationary and animate
-only its border. Controls use 150ms color feedback and a small press response.
-Do not animate layout or add looping decorative movement; the market strip's
-slow linear scroll is the only loop. Focus shows a 2px
-indigo outline. Under `prefers-reduced-motion: reduce`, show everything in its
-final state and disable transitions, animations, and smooth scrolling.
+Shared transitions live in `frontend/app/globals.css`. The 2px indigo activity
+line along the bottom edge of the command bar slides only while a request is in
+flight, appears after 180ms (staying at least 320ms once shown) so fast requests
+do not flash, and renders as a static full-width bar under reduced motion. Keep
+financial values at their actual values throughout; never count them up or
+animate chart series. Keep card hover stationary and animate only its border or
+surface tint. Controls use 150ms color feedback. Do not animate layout or add
+blinking decorative movement; outside in-flight progress indicators, the market
+strip's slow linear scroll is the only ambient loop. Focus shows a 2px indigo
+outline. Under `prefers-reduced-motion: reduce`, show everything in its final
+state and disable transitions, animations, and smooth scrolling.
 
 ## Surface treatment
 
 Elevation comes from lightness steps and hairlines, never from shadows: tiles
 use `--surface-panel`, a translucent border, and the 1px top highlight;
 overlays use `--surface-raised` and `--highlight-strong`. Primary buttons add
-a subtle inner bevel (inset highlights only). Do not use drop shadows,
+a subtle inner bevel (inset highlights only). Mosaic panes are separated by a
+1px `--line` gap that exposes the desk background, so the terminal grid is
+drawn by the gap and no pane carries a `box-shadow`. Do not use drop shadows,
 gradients, glow, blur, or texture. Prose, tables, charts, and task forms stay
 on the canvas.
 

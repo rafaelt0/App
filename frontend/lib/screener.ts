@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { getTtlCache, setTtlCache } from "./clientCache";
 import { formatCompactValue, formatValue } from "../components/ui";
 import type { Column, Unit } from "../components/ui";
 export type Criteria = {pl_min?:number;pl_max?:number;pl_min_exclusive?:boolean;roe_min?:number;dy_min?:number;c5y_min?:number;liq2m_min?:number};
@@ -7,7 +8,9 @@ export type ScreenerColumn = Column & {help?:string|null};
 export type ScreenerAssetClass = "b3"|"all"|"fii"|"acao_us"|"reit"|"titulo"|"etf"|"outros";
 export type Config = {presets:{name:string;description:string;criteria:Criteria}[];sorts:Sort[];columns:ScreenerColumn[];default_columns:string[];asset_classes:{key:ScreenerAssetClass;label:string;fields:string[]}[]};
 export type Controls = {preset:string;pl_enabled:boolean;roe_enabled:boolean;dy_enabled:boolean;c5y_enabled:boolean;liq2m_enabled:boolean;pl_min:number;pl_max:number;pl_min_exclusive:boolean;roe_min:number;dy_min:number;c5y_min:number;liq2m_min:number};
-export type Result = {id:string;total_count:number;matched_count:number;active_filters:string[];source?:string;fetched_at:string|null;age_minutes:number|null;metrics:{mean_dy:number|null;mean_roe:number|null};available_columns:ScreenerColumn[];default_columns:string[];rows:Record<string,unknown>[];unavailable_indicators?:string[]};
+export type Result = {id:string;total_count:number;matched_count:number;active_filters:string[];source?:string;fetched_at:string|null;age_minutes:number|null;metrics:{mean_dy:number|null;mean_roe:number|null};available_columns:ScreenerColumn[];default_columns:string[];rows:Record<string,unknown>[];unavailable_indicators?:string[];degraded_sources?:string[]};
+/** Wire shape: the API may name a degraded provider either as text or as `{source, reason}`. */
+type RawResult = Omit<Result,"degraded_sources"> & {degraded_sources?: (string|{source?:string|null;reason?:string|null})[]};
 export const defaults:Controls = {preset:"Explorar B3",pl_enabled:false,roe_enabled:false,dy_enabled:false,c5y_enabled:false,liq2m_enabled:true,pl_min:0,pl_max:15,pl_min_exclusive:false,roe_min:12,dy_min:5,c5y_min:10,liq2m_min:1000000};
 export function applyPreset(current:Controls, name:string, criteria:Criteria):Controls {
   if(name === "Personalizado") return {...current,preset:name};
@@ -40,5 +43,31 @@ export const criterionDefs:CriterionDef[] = [
 ];
 export const activeCriteria = (c:Controls, nativeCurrency=false) => criterionDefs.filter(def=>c[def.enabled]).map(def=>({key:def.key,enabled:def.enabled,label:nativeCurrency && def.key === "liq2m" ? `Liquidez 2m ≥ ${amount(c.liq2m_min,"number",0)}` : def.chip(c),title:def.key === "liq2m" && Number.isFinite(c.liq2m_min) ? formatValue(c.liq2m_min,nativeCurrency ? "number" : "money",2):undefined}));
 export const sortKey = (sort:Pick<Sort,"field"|"direction">) => `${sort.field}:${sort.direction}`;
-export const screenerConfig = () => api<Config>("/api/screener/config");
-export const queryScreener = (criteria:Criteria,sort:Sort,assetClass:ScreenerAssetClass="b3") => api<Result>("/api/screener/query",{criteria,sort:{field:sort.field,direction:sort.direction},asset_class:assetClass});
+/** The catalog is stable for hours, the result frame for a minute; both survive leaving F5 and coming back. */
+const configTtlMs = 5 * 60 * 1000;
+const resultTtlMs = 60 * 1000;
+const configKey = "screener:config";
+const resultKey = (criteria:Criteria,sort:Sort,assetClass:ScreenerAssetClass) => `screener:query:${JSON.stringify([assetClass,sort.field,sort.direction,criteria])}`;
+const providerName = (item:string|{source?:string|null}) => typeof item === "string" ? item : item.source ?? "";
+/** Keeps only the provider names the UI shows, whichever shape the API used. */
+function normalizeResult(raw:RawResult):Result {
+  const sources = raw.degraded_sources?.map(providerName).filter(Boolean) ?? [];
+  return sources.length ? {...raw,degraded_sources:sources} : {...raw,degraded_sources:undefined};
+}
+/** Cached for a short while so switching to F5 paints the catalog immediately instead of a blank panel. */
+export const screenerConfig = () => {
+  const hit = getTtlCache<Config>(configKey,configTtlMs);
+  if (hit?.fresh) return Promise.resolve(hit.value);
+  return api<Config>("/api/screener/config").then(value=>{setTtlCache(configKey,value);return value;});
+};
+/** Instant cached preview for SWR painting while the live query refreshes the server export_id. */
+export const peekScreenerCache = (criteria:Criteria,sort:Sort,assetClass:ScreenerAssetClass="b3"):Result | undefined => {
+  const hit = getTtlCache<Result>(resultKey(criteria,sort,assetClass),resultTtlMs);
+  return hit?.value;
+};
+/** Always queries the backend so export_id stays valid, while keeping the TTL cache warm for instant SWR previews. */
+export const queryScreener = (criteria:Criteria,sort:Sort,assetClass:ScreenerAssetClass="b3") => {
+  const key = resultKey(criteria,sort,assetClass);
+  return api<RawResult>("/api/screener/query",{criteria,sort:{field:sort.field,direction:sort.direction},asset_class:assetClass})
+    .then(raw=>{const value = normalizeResult(raw);setTtlCache(key,value);return value;});
+};

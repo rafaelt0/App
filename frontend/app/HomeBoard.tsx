@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MAX_SELECTION, type AssetClass, type Stock } from "../components/AppProvider";
 import { Change, stripQuote, tickerColor, useMarket } from "../components/Shell";
 import StockLogo from "../components/StockLogo";
@@ -8,6 +8,19 @@ import { quickTickers, quickTickersByClass, universeChanges, type HomeResult, ty
 import { loadMarketNews, type MarketNews } from "../lib/marketNews";
 import { assetBadge } from "../lib/tickerSearch";
 import { nestedSquarify } from "../lib/treemap";
+import { getTtlCache, setTtlCache } from "../lib/clientCache";
+
+/** Public market data stays valid for a short window, so coming back to Home repaints instantly. */
+const QUOTES_TTL_MS = 60_000;
+const CHANGES_TTL_MS = 60_000;
+const NEWS_TTL_MS = 120_000;
+const QUOTES_CACHE_KEY = (tickers: string) => `home:quotes:${tickers}`;
+const CHANGES_CACHE_KEY = "home:universe-changes";
+const NEWS_CACHE_KEY = "home:market-news";
+/** Background refresh marker that lives in `.pane-meta`, never above the content. */
+function Revalidating() {
+  return <span className="is-revalidating" aria-live="polite"><span className="loading-ring" aria-hidden="true" />Atualizando…</span>;
+}
 
 const brasiliaTime = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" });
 const shortDate = (value: string) => value.split("-").reverse().slice(0, 2).join("/");
@@ -40,30 +53,50 @@ type MonitorQuote = {
   price: number; change: number | null; currency?: string | null; digits?: number; as_of?: string | null;
   source?: string; unit?: "money" | "percent"; change_unit?: "fraction" | "pp" | null; note?: string | null;
 };
+type QuotePayload = { quotes: Record<string, MonitorQuote>; unquoted: string[] };
 type QuoteBook = { kind: "loading" | "ready" | "error"; quotes: Record<string, MonitorQuote>; unquoted: Set<string>; pending: boolean };
+
+const emptyBook = (): QuoteBook => ({ kind: "loading", quotes: {}, unquoted: new Set(), pending: true });
+
+/** Keeps only quotes that carry a finite price, so a partial provider answer never renders an empty cell as a quote. */
+function normalizeQuotes(data: { quotes?: Record<string, MonitorQuote>; unquoted?: string[] }): QuotePayload {
+  const quotes: Record<string, MonitorQuote> = {};
+  for (const [ticker, quote] of Object.entries<MonitorQuote>(data.quotes ?? {})) {
+    if (!quote || typeof quote.price !== "number" || !Number.isFinite(quote.price)) continue;
+    quotes[ticker] = {
+      ...quote,
+      unit: quote.unit === "percent" ? "percent" : "money",
+      change: typeof quote.change === "number" && Number.isFinite(quote.change) ? quote.change : null,
+      change_unit: quote.change_unit === "pp" ? "pp" : quote.change_unit === "fraction" ? "fraction" : null,
+    };
+  }
+  return { quotes, unquoted: data.unquoted ?? [] };
+}
+
+const bookFrom = (payload: QuotePayload, pending: boolean): QuoteBook => ({ kind: "ready", quotes: payload.quotes, unquoted: new Set(payload.unquoted), pending });
 
 /** Delayed quotes, Tesouro PUs and modeled rates for the empty-selection quick list. */
 function useQuickQuotes(enabled: boolean, tickers: string): QuoteBook {
-  const [book, setBook] = useState<QuoteBook>({ kind: "loading", quotes: {}, unquoted: new Set(), pending: true });
+  const [book, setBook] = useState<QuoteBook>(() => {
+    if (!enabled || !tickers) return emptyBook();
+    const hit = getTtlCache<QuotePayload>(QUOTES_CACHE_KEY(tickers), QUOTES_TTL_MS);
+    return hit ? bookFrom(hit.value, !hit.fresh) : emptyBook();
+  });
   useEffect(() => {
     if (!enabled || !tickers) return;
+    const key = QUOTES_CACHE_KEY(tickers);
+    const hit = getTtlCache<QuotePayload>(key, QUOTES_TTL_MS);
+    if (hit) setBook(bookFrom(hit.value, !hit.fresh));
+    if (hit?.fresh) return;
     let live = true;
     setBook(current => ({ ...current, pending: true, kind: current.kind === "ready" ? "ready" : "loading" }));
     fetch(`/api/market/quotes?tickers=${encodeURIComponent(tickers)}`, { credentials: "same-origin", cache: "no-store" })
       .then(response => { if (!response.ok) throw new Error(String(response.status)); return response.json(); })
       .then(data => {
         if (!live) return;
-        const quotes: Record<string, MonitorQuote> = {};
-        for (const [ticker, quote] of Object.entries<MonitorQuote>(data.quotes ?? {})) {
-          if (!quote || typeof quote.price !== "number" || !Number.isFinite(quote.price)) continue;
-          quotes[ticker] = {
-            ...quote,
-            unit: quote.unit === "percent" ? "percent" : "money",
-            change: typeof quote.change === "number" && Number.isFinite(quote.change) ? quote.change : null,
-            change_unit: quote.change_unit === "pp" ? "pp" : quote.change_unit === "fraction" ? "fraction" : null,
-          };
-        }
-        setBook({ kind: "ready", quotes, unquoted: new Set<string>(data.unquoted ?? []), pending: false });
+        const payload = normalizeQuotes(data);
+        setTtlCache(key, payload);
+        setBook(bookFrom(payload, false));
       })
       .catch(() => { if (live) setBook(current => ({ ...current, kind: Object.keys(current.quotes).length ? "ready" : "error", pending: false })); });
     return () => { live = false; };
@@ -88,6 +121,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
     return ordered.slice(0, 100).sort().join(",");
   }, [liquidKey]);
   const quotes = useQuickQuotes(selection.length === 0, quoteKey);
+  const updatingQuotes = selection.length === 0 && quotes.kind === "ready" && quotes.pending;
   const classList = quickTickersByClass[starterClass]?.map(ticker => byTicker.get(ticker)).filter((stock): stock is Stock => !!stock) ?? [];
   const starters = starterClass === "acao_br" && liquid.length ? liquid.slice(0, 14) : classList.length ? classList : quickTickers.map(ticker => byTicker.get(ticker)).filter((stock): stock is Stock => !!stock);
   const [showAll, setShowAll] = useState(false);
@@ -98,7 +132,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
     if (item) return { value: item.value as number | null, change: item.change, source: `Yahoo Finance com atraso, ${shortDate(item.as_of)}` };
     return { value: company?.market.price ?? null, change: null, source: company?.market.last_quote_date ? `Cotação de referência, ${company.market.last_quote_date.split("-").reverse().join("/")}` : "Sem cotação no painel" };
   };
-  return <Pane id="selecao-de-acoes" title="Seleção de ativos" area="mon" className="pane-monitor" meta={selection.length ? `${selection.length} de ${MAX_SELECTION} ativos` : undefined} flush>
+  return <Pane id="selecao-de-acoes" title="Seleção de ativos" area="mon" className="pane-monitor" meta={selection.length ? `${selection.length} de ${MAX_SELECTION} ativos` : updatingQuotes ? <Revalidating /> : undefined} flush>
     <div className="monitor-start">{picker}</div>
     {notices}
     {selection.length >= MAX_SELECTION && <p className="picker-status">Remova um ativo para adicionar outro.</p>}
@@ -189,7 +223,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
 type SizeBy = "liquidity" | "equal";
 type ColorBy = "day" | "week";
 type Block = Stock & { value: number; change: number | null };
-type Changes = { kind: "loading" } | { kind: "ready"; data: UniverseChanges } | { kind: "error"; message: string };
+type Changes = { kind: "loading" } | { kind: "ready"; data: UniverseChanges; pending: boolean; staleError?: string | null } | { kind: "error"; message: string };
 const sizeOptions: Record<SizeBy, string> = { liquidity: "Liquidez 2m", equal: "Igual" };
 const colorOptions: Record<ColorBy, { label: string; short: string; step: number }> = {
   day: { label: "Variação do dia", short: "Var. dia", step: 0.01 },
@@ -206,29 +240,51 @@ function tone(change: number | null, step: number): number | null {
 
 /** Stock heatmap of the local B3 list, nested by sector: area is the size metric, colour the sign and size of the change. */
 export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh, note }: { stocks: Stock[]; selection: string[]; busy: boolean; onSector: (sector: string) => void; onAdd: (ticker: string) => void; onRefresh: () => void; note: ReactNode }) {
-  const map = useRef<HTMLDivElement>(null);
+  const [map, setMap] = useState<HTMLDivElement | null>(null);
   const [box, setBox] = useState({ w: 200, h: 100 });
   const [sizeBy, setSizeBy] = useState<SizeBy>("liquidity");
   const [colorBy, setColorBy] = useState<ColorBy>("day");
   const [only, setOnly] = useState("");
   const [focus, setFocus] = useState<string | null>(null);
-  const [changes, setChanges] = useState<Changes>({ kind: "loading" });
+  const [changes, setChanges] = useState<Changes>(() => {
+    const hit = getTtlCache<UniverseChanges>(CHANGES_CACHE_KEY, CHANGES_TTL_MS);
+    return hit ? { kind: "ready", data: hit.value, pending: !hit.fresh } : { kind: "loading" };
+  });
   useEffect(() => {
+    const hit = getTtlCache<UniverseChanges>(CHANGES_CACHE_KEY, CHANGES_TTL_MS);
+    if (hit?.fresh) { setChanges({ kind: "ready", data: hit.value, pending: false }); return; }
     let live = true;
-    universeChanges().then(data => { if (live) setChanges({ kind: "ready", data }); }, error => { if (live) setChanges({ kind: "error", message: error instanceof Error ? error.message : "Variações indisponíveis." }); });
+    setChanges(current => current.kind === "ready" ? { ...current, pending: true } : current);
+    universeChanges().then(
+      data => { if (!live) return; setTtlCache(CHANGES_CACHE_KEY, data); setChanges({ kind: "ready", data, pending: false, staleError: null }); },
+      error => {
+        if (!live) return;
+        const message = error instanceof Error ? error.message : "Variações indisponíveis.";
+        // A failed refresh keeps the last honest snapshot on screen and labels it as stale.
+        setChanges(current => current.kind === "ready" ? { ...current, pending: false, staleError: message } : { kind: "error", message });
+      },
+    );
     return () => { live = false; };
   }, []);
+  // The treemap needs the pane's real box. A collapsed mobile pane removes the box entirely, so the
+  // observer alone stays quiet at the 200×100 default; measuring on toggle keeps it exact.
+  const measure = useCallback(() => {
+    if (!map) return;
+    const rect = map.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    setBox(current => Math.abs(current.w - rect.width) < 2 && Math.abs(current.h - rect.height) < 2 ? current : { w: rect.width, h: rect.height });
+  }, [map]);
   useEffect(() => {
-    const element = map.current;
-    if (!element) return;
+    if (!map) return;
     // Lay blocks out in the pane's real aspect ratio so they stay close to square.
-    const observer = new ResizeObserver(([entry]) => {
-      const { width, height } = entry.contentRect;
-      if (width > 0 && height > 0) setBox(current => Math.abs(current.w - width) < 2 && Math.abs(current.h - height) < 2 ? current : { w: width, h: height });
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+    const observer = new ResizeObserver(measure);
+    observer.observe(map);
+    measure();
+    const pane = map.closest(".pane");
+    const mutations = pane ? new MutationObserver(measure) : null;
+    if (pane && mutations) mutations.observe(pane, { attributes: true, attributeFilter: ["data-open"] });
+    return () => { observer.disconnect(); mutations?.disconnect(); };
+  }, [map, measure]);
   const b3Stocks = stocks.filter(stock => !stock.asset_class || stock.asset_class === "acao_br");
   const color = colorOptions[colorBy];
   const changeOf = (ticker: string) => changes.kind === "ready" ? changes.data.changes[ticker]?.[colorBy] ?? null : null;
@@ -249,7 +305,8 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     `Liquidez 2m ${block.liquidity === null ? "indisponível" : formatCompactValue(block.liquidity, "money", 1)}`,
     `${color.short} ${changes.kind === "loading" ? "carregando" : block.change === null ? "sem dado" : formatValue(block.change, "fraction", 2, "BRL", true)}`].join(" · ");
   const full = selection.length >= MAX_SELECTION;
-  return <Pane title="Mapa de calor · B3" area="sec" className="pane-sectors" meta={`${b3Stocks.length} ações B3 · ${sectors.size} setores`}
+  return <Pane title="Mapa de calor · B3" area="sec" className="pane-sectors" narrowCollapsed
+    meta={<>{b3Stocks.length} ações B3 · {sectors.size} setores{changes.kind === "ready" && changes.pending ? <> <Revalidating /></> : changes.kind === "ready" && changes.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</>}
     actions={<button type="button" disabled={busy} onClick={onRefresh} title="Limpa o cache compartilhado da Fundamentus e busca novos dados">Atualizar Fundamentus</button>}>
     <div className="hm-controls">
       <label>Tamanho<select aria-label="Tamanho" value={sizeBy} onChange={event => setSizeBy(event.target.value as SizeBy)}>{Object.entries(sizeOptions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
@@ -262,7 +319,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
       {selection.length > 0 && <a href="#selecao-de-acoes">Ver seleção ↑</a>}
     </div>
     {note}
-    <div className="hmap" ref={map} role="group" aria-label={`Mapa de calor: área por ${sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}, cor por ${color.label.toLocaleLowerCase("pt-BR")}`}>
+    <div className="hmap" ref={setMap} role="group" aria-label={`Mapa de calor: área por ${sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}, cor por ${color.label.toLocaleLowerCase("pt-BR")}`}>
       {laid.map(sector => {
         const known = sector.key !== "Setor não informado";
         return <div key={sector.key} className="hm-sector" style={{ left: pct(sector.x), top: pctY(sector.y), width: pct(sector.w), height: pctY(sector.h) }}>
@@ -308,7 +365,8 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
 export function Macro() {
   const { strip, failed } = useMarket();
   const rows = strip ? [...strip.items.filter(item => item.group === "macro"), ...strip.items.filter(item => item.group === "market")] : [];
-  return <Pane title="Macro e índices" area="mac" className="pane-macro" meta={strip ? `atualizado ${formatBrasilia(strip.updated_at, false).replace(" (horário de Brasília)", "")}` : undefined} flush>
+  const updatedText = strip?.updated_at ? `atualizado ${formatBrasilia(strip.updated_at, false).replace(" (horário de Brasília)", "")}` : "sem horário de coleta";
+  return <Pane title="Macro e índices" area="mac" className="pane-macro" meta={strip ? <>{strip.stale ? <><span className="stale-chip">! Desatualizado</span> · </> : null}{updatedText}</> : undefined} flush>
     {!strip ? failed ? <Notice tone="warning">Indicadores indisponíveis no momento.</Notice> : <Loading>Carregando indicadores…</Loading> : <ScrollX label="Macro e índices"><table className="grid macro">
       <thead><tr><th scope="col">Série</th><th scope="col" className="num">Valor</th><th scope="col" className="num">Var.</th><th scope="col" className="num">Ref.</th></tr></thead>
       <tbody>{rows.map(item => <tr key={item.key} title={`${item.source}${item.note ? ` · ${item.note}` : ""}${item.change_note ? ` · variação ${item.change_note}` : ""}`}>
@@ -323,26 +381,43 @@ export function Macro() {
   </Pane>;
 }
 
-type Feed = { kind: "loading" } | { kind: "ready"; data: MarketNews } | { kind: "error"; message: string };
+type Feed = { kind: "loading" } | { kind: "ready"; data: MarketNews; pending: boolean; staleError?: string | null } | { kind: "error"; message: string };
 
 /** Market headlines ranked by keyword relevance; the list links out to the publisher. */
 export function Headlines() {
-  const [feed, setFeed] = useState<Feed>({ kind: "loading" });
+  const [feed, setFeed] = useState<Feed>(() => {
+    const hit = getTtlCache<MarketNews>(NEWS_CACHE_KEY, NEWS_TTL_MS);
+    return hit ? { kind: "ready", data: hit.value, pending: !hit.fresh, staleError: null } : { kind: "loading" };
+  });
   const request = useRef(0);
   async function load() {
     const current = ++request.current;
-    setFeed({ kind: "loading" });
-    try { const data = await loadMarketNews(); if (request.current === current) setFeed({ kind: "ready", data }); }
-    catch (error) { if (request.current === current) setFeed({ kind: "error", message: error instanceof Error ? error.message : "Não foi possível carregar as manchetes." }); }
+    // With a previous list on screen the bar keeps its data and only flags the refresh in the pane meta.
+    setFeed(state => state.kind === "ready" ? { ...state, pending: true } : { kind: "loading" });
+    try {
+      const data = await loadMarketNews();
+      if (request.current !== current) return;
+      setTtlCache(NEWS_CACHE_KEY, data);
+      setFeed({ kind: "ready", data, pending: false, staleError: null });
+    } catch (error) {
+      if (request.current !== current) return;
+      const message = error instanceof Error ? error.message : "Não foi possível carregar as manchetes.";
+      setFeed(state => state.kind === "ready" ? { ...state, pending: false, staleError: message } : { kind: "error", message });
+    }
   }
-  useEffect(() => { void load(); return () => { request.current++; }; }, []);
-  return <Pane title="Manchetes do mercado" area="news" className="pane-news" meta={feed.kind === "ready" ? `${feed.data.window_hours} h · relevância` : undefined}
+  useEffect(() => {
+    const hit = getTtlCache<MarketNews>(NEWS_CACHE_KEY, NEWS_TTL_MS);
+    if (!hit?.fresh) void load();
+    return () => { request.current++; };
+  }, []);
+  const stale = feed.kind === "ready" && feed.pending;
+  return <Pane title="Manchetes do mercado" area="news" className="pane-news" meta={feed.kind === "ready" ? <>{feed.data.window_hours} h · relevância{stale ? <> <Revalidating /></> : feed.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</> : undefined}
     actions={<button type="button" disabled={feed.kind === "loading"} onClick={() => void load()}>Atualizar</button>} flush>
     {feed.kind === "loading" && <Loading>Buscando manchetes…</Loading>}
     {feed.kind === "error" && <Notice tone="negative">{feed.message}</Notice>}
     {feed.kind === "ready" && (feed.data.articles.length ? <ol className="heads">{feed.data.articles.map(article => <li key={article.id}>
       <time dateTime={article.published} title={formatBrasilia(article.published)}>{brasiliaTime.format(new Date(article.published))}</time>
-      {article.importance_label === "Alta" ? <span className="flag" title="Importância alta por palavras-chave">Alta</span> : <span className="flag is-dim" title={`Importância ${article.importance_label.toLocaleLowerCase("pt-BR")}`}>{article.importance_label.slice(0, 5)}</span>}
+      {article.importance_label === "Alta" ? <span className="flag" title="Importância alta por palavras-chave">Alta</span> : <span className="flag is-dim" title={`Importância ${article.importance_label.toLocaleLowerCase("pt-BR")}`}>{article.importance_label}</span>}
       <span className="heads-title">{article.link ? <a href={article.link} target="_blank" rel="noopener noreferrer">{article.title}<span className="visually-hidden"> (abre em nova aba)</span></a> : article.title}<small>{article.provider} · {relativeAge(article.published)}</small></span>
     </li>)}</ol> : <p className="pane-lead">Nenhuma manchete nas últimas {feed.data.window_hours} horas.</p>)}
     <p className="pane-foot">Google News · fontes financeiras validadas · relevância por palavras-chave.</p>

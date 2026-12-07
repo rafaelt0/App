@@ -1,19 +1,23 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "./home.css";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp } from "../components/AppProvider";
 import type { SelectionUpdate } from "../components/AppProvider";
 import HomeResults from "../components/HomeResults";
 import StockPicker from "../components/StockPicker";
 import { Headlines, Macro, Monitor, SectorMap } from "./HomeBoard";
-import { Idle, Loading, Notice, Pane } from "../components/ui";
+import { Idle, Loading, Notice, Pane, StaleBar } from "../components/ui";
 import { analyzeHome, currentAnalysis, refreshFundamentus, suggestions } from "../lib/home";
 import type { HomeResult } from "../lib/home";
+import { getRevisionCache, invalidateCache, setRevisionCache } from "../lib/clientCache";
 
 type AnalysisAction = "analyze" | "source";
 type QuickAnalysis = "stay" | "scroll";
+
+/** Revision-scoped snapshot of the analysis on screen, so returning to Home renders it before any request. */
+const RESULT_CACHE_KEY = "home:result";
 
 export default function HomePage() {
   const { session, stocks, loading, error: appError, setSelection, toggleFavorite, refreshSession } = useApp();
@@ -32,6 +36,14 @@ export default function HomePage() {
   const results = useRef<HTMLDivElement>(null);
   const revision = useRef(session?.revision);
   revision.current = session?.revision;
+
+  // Returning to Home paints the last analysis of this revision before any request runs.
+  useLayoutEffect(() => {
+    if (!session) return;
+    const saved = getRevisionCache<HomeResult>(RESULT_CACHE_KEY, session.revision);
+    if (!saved) return;
+    setResult(current => current && current.revision === session.revision ? current : saved);
+  }, [session?.revision]);
 
   useEffect(() => {
     generation.current++;
@@ -66,8 +78,16 @@ export default function HomePage() {
         return;
       }
       if (quickAnalysis?.revision === session.revision) return;
+      // Always confirm with the server so an evicted server analysis never masquerades as current.
       currentAnalysis().then(saved => {
-        if (active && saved && request === generation.current && saved.revision === revision.current) setResult(saved);
+        if (!active || request !== generation.current) return;
+        if (saved && saved.revision === revision.current) {
+          setRevisionCache(RESULT_CACHE_KEY, saved.revision, saved);
+          setResult(saved);
+        } else if (!saved) {
+          invalidateCache(RESULT_CACHE_KEY);
+          setResult(null);
+        }
       }).catch(() => {});
     });
     return () => { active = false; };
@@ -145,7 +165,10 @@ export default function HomePage() {
       }
       if (tickers.length) {
         const value = await analyzeHome(tickers, rev);
-        if (isCurrent()) setResult(value);
+        if (isCurrent()) {
+          setRevisionCache(RESULT_CACHE_KEY, value.revision, value);
+          setResult(value);
+        }
       }
     } catch (cause) {
       if (isCurrent()) {
@@ -166,6 +189,8 @@ export default function HomePage() {
   if (loading || !session) return <div className="desk">{appError ? <Notice tone="negative">{appError}<button onClick={() => void refreshSession()}>Tentar novamente</button></Notice> : <Loading>Carregando sessão e lista de ações da B3…</Loading>}</div>;
   const selection = session.selection;
   const ready = result?.revision === session.revision && result.requested_tickers.join(",") === selection.join(",") ? result : null;
+  // A selection edit bumps the revision without discarding the analysis already on screen: it stays visible, dimmed, under the stale bar.
+  const previous = !ready && result && selection.length > 0 ? result : null;
   const disabled = busy || selecting;
   const analyzeLabel = busy ? "Analisando…" : ready ? "Atualizar análise" : selection.length === 1 ? `Analisar ${selection[0]}` : `Comparar ${selection.length} ativos`;
   const undo = sectorUndo?.revision === session.revision ? sectorUndo : null;
@@ -210,9 +235,17 @@ export default function HomePage() {
           <Link className="button-link" href="/portfolio">{selection.length === 1 ? "Montar carteira com esta ação" : "Montar carteira com estas ações"} <span aria-hidden="true">→</span></Link>
           <Link className="button-link" href="/screener">Encontrar mais ações <span aria-hidden="true">→</span></Link>
         </div>
+      </> : previous ? <>
+        <StaleBar
+          message="Seleção alterada · resultado anterior abaixo."
+          actionLabel="Analisar seleção"
+          onAction={() => void run("analyze")}
+          busy={busy}
+        />
+        <div className="is-stale" aria-busy={busy || undefined}><HomeResults ready={previous} selection={previous.requested_tickers} /></div>
       </> : <Pane title="Resultado da análise" className="pane-idle">
         {busy ? <Loading>Buscando indicadores, comparação setorial e preços-alvo para {selection.join(", ")}…</Loading>
-          : !analysisError && <Idle>{result ? "A seleção mudou. Faça uma nova análise para ver os indicadores atuais." : "Consulte os indicadores e os preços-alvo da seleção acima."}</Idle>}
+          : !analysisError && <Idle>Consulte os indicadores e os preços-alvo da seleção acima.</Idle>}
       </Pane>}
     </div>}
     <SectorMap stocks={stocks} selection={selection} busy={disabled} onSector={sector => void selectSector(sector)}
