@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { api, ApiError } from "../lib/api";
+import { api, ApiError, prefetchPrices } from "../lib/api";
 import { applyOptimisticSelection, applyOptimisticWatchlist, reconcileSession, replayPendingOps, type PendingOp } from "../lib/optimistic";
 import Shell from "./Shell";
 import Tutorial from "./Tutorial";
@@ -123,12 +123,15 @@ export default function AppProvider({ children }: { children: ReactNode }) {
   const setSelection = useCallback((update: SelectionUpdate): Promise<Session> => {
     const base = displayed();
     if (!base) return Promise.reject(new Error("A sessão ainda não foi carregada."));
+    let optimisticNext: string[];
     try {
       // Validate eagerly against the displayed selection so guards (such as full selection) throw synchronously.
-      applyOptimisticSelection(base.selection, update, MAX_SELECTION);
+      optimisticNext = applyOptimisticSelection(base.selection, update, MAX_SELECTION);
     } catch (cause) {
       return Promise.reject(cause);
     }
+    const added = optimisticNext.filter(ticker => !base.selection.includes(ticker));
+    if (added.length) prefetchPrices(added);
     const id = ++sequence.current;
     pendingOpsRef.current = [...pendingOpsRef.current, { id, kind: "selection", update }];
     syncDisplay();
@@ -165,6 +168,7 @@ export default function AppProvider({ children }: { children: ReactNode }) {
     } catch (cause) {
       return Promise.reject(cause);
     }
+    if (!base.watchlist.includes(ticker)) prefetchPrices([ticker]);
     const id = ++sequence.current;
     pendingOpsRef.current = [...pendingOpsRef.current, { id, kind: "watchlist", ticker }];
     syncDisplay();

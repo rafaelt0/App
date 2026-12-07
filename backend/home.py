@@ -9,6 +9,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
+from backend.hot_cache import HotJsonCache
 from backend.serialization import StrictModel, clean_json, csv_response
 from backend.state import artifact, begin, publish, session
 from utils.assets import (
@@ -29,6 +30,7 @@ from utils.institutional_targets import get_institutional_targets
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/home", tags=["home"])
 catalog_router = APIRouter(prefix="/api", tags=["catalog"])
+_UNIVERSE_CHANGES_HOT_CACHE = HotJsonCache(max_age=60.0)
 EXPORT_FIELDS = ["Empresa", "Setor", "Subsetor", "Classe", "Moeda", "Fonte",
                  "Cotacao", "Data_ult_cot", "Min_52_sem", "Max_52_sem", "Vol_med_2m", "Valor_de_mercado",
                  "Marg_Liquida", "Marg_EBIT", "ROE", "ROIC", "Div_Yield", "Cres_Rec_5a",
@@ -567,13 +569,21 @@ def universe_liquidity():
 
 
 @catalog_router.get("/universe/changes")
-def universe_changes():
-    tickers = tuple(get_listed_stocks()["Ticker"])
-    try:
-        result = get_universe_changes(tickers)
-    except Exception as exc:
-        raise HTTPException(503, f"Não foi possível carregar as variações do Yahoo Finance: {exc}") from exc
-    return clean_json({"source": "Yahoo Finance · fechamento ajustado, com atraso", "unit": "fraction", **result})
+async def universe_changes(request: Request):
+    def _build():
+        tickers = tuple(get_listed_stocks()["Ticker"])
+        try:
+            result = get_universe_changes(tickers)
+        except Exception as exc:
+            raise HTTPException(503, f"Não foi possível carregar as variações do Yahoo Finance: {exc}") from exc
+        return clean_json({"source": "Yahoo Finance · fechamento ajustado, com atraso", "unit": "fraction", **result})
+
+    return await _UNIVERSE_CHANGES_HOT_CACHE.respond_async(
+        request,
+        providers=(get_universe_changes,),
+        build=_build,
+        extra_key=id(get_listed_stocks),
+    )
 
 
 @catalog_router.post("/universe/suggestions")
