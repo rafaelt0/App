@@ -232,6 +232,59 @@ def test_strip_reports_each_failed_source_as_missing_without_placeholders(monkey
         assert label in result["missing"]
 
 
+def _strip_providers(monkeypatch, quotes, macro=None):
+    macro = macro or (lambda series, today, window: SELIC_ROWS if series == 432 else IPCA_ROWS)
+    monkeypatch.setattr(market_strip, "get_macro_series", macro)
+    monkeypatch.setattr(market_strip, "get_focus_annual", lambda indicator, year: FOCUS_IPCA_ROWS)
+    monkeypatch.setattr(market_strip, "get_focus_inflation_12m", lambda: FOCUS_12M_ROWS)
+    monkeypatch.setattr(market_strip, "get_tesouro_rates", lambda: TESOURO_CSV.splitlines()[:-1])
+    monkeypatch.setattr(market_strip, "get_market_quotes", quotes)
+
+
+def test_strip_reports_the_real_cached_fetch_time_and_staleness(monkeypatch):
+    def quotes():
+        return [], []
+
+    quotes.freshness = lambda: {"fetched_at": "2026-10-12T18:00:00+00:00", "age_seconds": 900.0,
+                                "stale": True, "error": None}
+    _strip_providers(monkeypatch, quotes)
+    result = market_strip.market_strip()
+
+    assert result["updated_at"] == "2026-10-12T18:00:00+00:00"
+    assert result["stale"] is True
+
+
+def test_strip_reports_fresh_quotes_as_not_stale(monkeypatch):
+    def quotes():
+        return [], []
+
+    quotes.freshness = lambda: {"fetched_at": "2026-10-12T20:00:00+00:00", "age_seconds": 12.0,
+                                "stale": False, "error": None}
+    _strip_providers(monkeypatch, quotes)
+    result = market_strip.market_strip()
+
+    assert result["updated_at"] == "2026-10-12T20:00:00+00:00"
+    assert result["stale"] is False
+
+
+def test_strip_never_invents_freshness_when_nothing_was_cached(monkeypatch):
+    def offline(*args):
+        raise TimeoutError("offline")
+
+    def quotes():
+        raise ValueError("Yahoo offline")
+
+    _strip_providers(monkeypatch, quotes, macro=offline)
+    monkeypatch.setattr(market_strip, "get_focus_annual", offline)
+    monkeypatch.setattr(market_strip, "get_focus_inflation_12m", offline)
+    monkeypatch.setattr(market_strip, "get_tesouro_rates", offline)
+    result = market_strip.market_strip()
+
+    assert result["items"] == []
+    assert result["stale"] is True
+    assert result["updated_at"] is None
+
+
 def test_market_strip_route_returns_clean_json(monkeypatch):
     monkeypatch.setattr(market, "market_strip", lambda: {"items": [{"key": "x", "value": float("nan")}], "missing": [], "updated_at": "2026-10-12T20:00:00+00:00"})
     app = FastAPI()

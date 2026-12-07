@@ -18,6 +18,9 @@ _ready_lock = threading.Lock()
 _ready_at = 0.0
 _ready_value = False
 _ready_key = None
+# Schema and WAL setup run once per database file instead of on every connection.
+_schema_lock = threading.Lock()
+_SCHEMA_SIGNATURES = {}
 
 
 def _migrate_legacy_watchlist(conn):
@@ -49,42 +52,79 @@ def _migrate_legacy_watchlist(conn):
 def _conn():
     conn = sqlite3.connect(_DB, check_same_thread=False, timeout=10)
     try:
-        if _DB != ":memory:":
-            try:
-                # Readers no longer block the writer, which matters because every
-                # cache read opens its own connection.
-                conn.execute("PRAGMA journal_mode=WAL")
-            except sqlite3.Error:
-                pass
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS cache (
-                key TEXT PRIMARY KEY,
-                data TEXT NOT NULL,
-                ts REAL NOT NULL
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS watchlist (
-                uid TEXT NOT NULL,
-                ticker TEXT NOT NULL,
-                added_at REAL NOT NULL,
-                PRIMARY KEY (uid, ticker)
-            )
-        """)
-        _migrate_legacy_watchlist(conn)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS portfolio (
-                uid TEXT PRIMARY KEY,
-                tickers TEXT NOT NULL,
-                weights TEXT,
-                updated_at REAL NOT NULL
-            )
-        """)
-        conn.commit()
+        _ensure_schema(conn)
         with conn:
             yield conn
     finally:
         conn.close()
+
+
+def _file_signature(path: str) -> tuple | None:
+    """Identity of the database file, so a removed or recreated file re-runs its DDL.
+
+    Only the device and inode are used: SQLite touches the file's metadata on
+    every checkpoint, while a recreated database gets a new inode.
+    """
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+def database_identity() -> tuple[str, tuple | None]:
+    """Current database path plus its file identity; in-memory databases have no file."""
+    path = os.fspath(_DB)
+    if path == ":memory:":
+        return path, None
+    return os.path.abspath(path), _file_signature(path)
+
+
+def _create_schema(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS cache (
+            key TEXT PRIMARY KEY,
+            data TEXT NOT NULL,
+            ts REAL NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS watchlist (
+            uid TEXT NOT NULL,
+            ticker TEXT NOT NULL,
+            added_at REAL NOT NULL,
+            PRIMARY KEY (uid, ticker)
+        )
+    """)
+    _migrate_legacy_watchlist(conn)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS portfolio (
+            uid TEXT PRIMARY KEY,
+            tickers TEXT NOT NULL,
+            weights TEXT,
+            updated_at REAL NOT NULL
+        )
+    """)
+    conn.commit()
+
+
+def _ensure_schema(conn):
+    path, signature = database_identity()
+    if path == ":memory:":
+        # Every in-memory connection opens a brand-new database.
+        _create_schema(conn)
+        return
+    with _schema_lock:
+        if signature is not None and _SCHEMA_SIGNATURES.get(path) == signature:
+            return
+        try:
+            # Readers no longer block the writer, which matters because every
+            # cache read opens its own connection.
+            conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.Error:
+            pass
+        _create_schema(conn)
+        _SCHEMA_SIGNATURES[path] = database_identity()[1]
 
 
 def ready() -> bool:

@@ -6,14 +6,19 @@ import { useRouter } from "next/navigation";
 import "./screener.css";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp } from "../../components/AppProvider";
 import { ExportButton, formatCompactValue, formatValue, Idle, Loading, Notice, Pane, ScrollX } from "../../components/ui";
+import { invalidateCache } from "../../lib/clientCache";
 import { refreshFundamentus } from "../../lib/home";
-import { activeCriteria, applyPreset, canonicalCriteria, criterionDefs, defaults, editControl, queryScreener, screenerConfig, sortKey } from "../../lib/screener";
+import { activeCriteria, applyPreset, canonicalCriteria, criterionDefs, defaults, editControl, peekScreenerCache, queryScreener, screenerConfig, sortKey } from "../../lib/screener";
 import type { Config, Controls, CriterionDef, CriterionKey, Result, ScreenerAssetClass, Sort } from "../../lib/screener";
 import ScreenerTable from "./ScreenerTable";
 
 const liquidityShortcuts = [1_000_000, 2_000_000, 5_000_000, 20_000_000];
 const liquidityMax = 100_000_000;
 const unfiltered = {...defaults,preset:"Personalizado",liq2m_enabled:false};
+/** Results grow a page at a time so a large universe still paints a short table. */
+const resultPageSize = 25;
+/** Only continuous inputs wait for the reader to stop; a click applies at once. */
+const inputDelayMs = 200;
 
 export default function ScreenerPage() {
   const {session,stocks,loading,error:appError,setSelection,toggleFavorite,refreshSession} = useApp();
@@ -33,11 +38,15 @@ export default function ScreenerPage() {
   const [notice,setNotice]=useState<string|null>(null);
   const [undoSelection,setUndoSelection]=useState<{before:string[];ticker:string;mode:"add"|"only";revision:number}|null>(null);
   const [reload,setReload]=useState(0);
+  const [visibleCount,setVisibleCount]=useState(resultPageSize);
   const barRef=useRef<HTMLDivElement>(null);
   const generation=useRef(0);
+  /** Delay before the next query: 0 after a discrete click, the input debounce while typing or dragging. */
+  const queryDelay=useRef(inputDelayMs);
   const orderedTickers=useRef("");
   const revision=useRef(session?.revision);
   revision.current=session?.revision;
+  useEffect(()=>{setVisibleCount(resultPageSize);},[result?.id,sort.field,sort.direction,assetClass]);
   useEffect(()=>{
     let active=true;
     screenerConfig().then(value=>{if(active)setConfig(value);}).catch(exc=>{if(active)setError(exc.message);});
@@ -54,6 +63,11 @@ export default function ScreenerPage() {
     if(Object.values(criteria).some(value=>typeof value==="number" && !Number.isFinite(value))) {
       setResult(null);setError("Preencha todos os limites dos critérios ativos com números válidos.");setBusy(false);return;
     }
+    const preview = peekScreenerCache(criteria, sort, assetClass);
+    if (preview) {
+      setResult(preview);
+      setVisible(current => current === null ? preview.default_columns : current.filter(key => preview.available_columns.some(column => column.key === key)));
+    }
     const timer=setTimeout(()=>{
       queryScreener(criteria,sort,assetClass).then(value=>{
         if(gen!==generation.current || revision.current!==rev)return;
@@ -63,12 +77,14 @@ export default function ScreenerPage() {
         setResult(value);
         setVisible(current=>current===null ? value.default_columns:current.filter(key=>value.available_columns.some(column=>column.key===key)));
       }).catch(exc=>{if(gen===generation.current && revision.current===rev){setResult(null);setError(exc.message);}}).finally(()=>{if(gen===generation.current)setBusy(false);});
-    },200);
+    },queryDelay.current);
     return ()=>{clearTimeout(timer);generation.current++;};
   },[config,controls,sort,assetClass,reload,session?.revision]);
+  /** A zero delay only covers the commit it was set in; every later change falls back to the input debounce. */
+  useEffect(()=>{queryDelay.current=inputDelayMs;});
   async function sourceRefresh() {
-    generation.current++;setResult(null);setSelected(null);setActionBusy(true);setError(null);
-    try {const response=await refreshFundamentus();setNotice(`Cache Fundamentus atualizado (${response.removed} entradas removidas). ${response.scope}.`);setReload(value=>value+1);}
+    generation.current++;invalidateCache("screener:");setResult(null);setSelected(null);setActionBusy(true);setError(null);
+    try {const response=await refreshFundamentus();setNotice(`Cache Fundamentus atualizado (${response.removed} entradas removidas). ${response.scope}.`);queryDelay.current=0;setReload(value=>value+1);}
     catch(exc){setError((exc as Error).message);}
     finally{setActionBusy(false);}
   }
@@ -107,6 +123,7 @@ export default function ScreenerPage() {
     finally { setActionBusy(false); }
   }
   function sortBy(field:string) {
+    queryDelay.current=0;
     setSort(current => current.field===field ? {field,direction:current.direction==="asc" ? "desc":"asc"} : {field,direction:"desc"});
   }
   function columnLabel(field:string) {
@@ -120,7 +137,7 @@ export default function ScreenerPage() {
     setActionBusy(true);setActionError(null);
     try{await toggleFavorite(selected);}catch(exc){setActionError((exc as Error).message);}finally{setActionBusy(false);}
   }
-  function removeCriterion(key:CriterionDef["enabled"]) {edit(key,false);barRef.current?.focus();}
+  function removeCriterion(key:CriterionDef["enabled"]) {queryDelay.current=0;edit(key,false);barRef.current?.focus();}
   function edit<K extends keyof Controls>(key:K,value:Controls[K]) {setControls(current=>editControl(current,key,value));}
   if(loading || !session)return <div className="desk">{appError ? <Notice tone="negative">{appError}<button onClick={()=>void refreshSession()}>Tentar novamente</button></Notice>:<Loading/>}</div>;
   const selectedCurrent=selected && result?.rows.some(row=>row.ticker===selected) ? selected:null;
@@ -128,7 +145,7 @@ export default function ScreenerPage() {
   const selectedQuote=typeof selectedRow?.quote_date==="string" ? selectedRow.quote_date.split("-").reverse().join("/") : "";
   const isB3=assetClass === "b3";
   const fields=config?.asset_classes.find(item=>item.key===assetClass)?.fields ?? [];
-  const clearFilters=()=>setControls(isB3 ? {...defaults} : {...unfiltered});
+  const clearFilters=()=>{queryDelay.current=0;setControls(isB3 ? {...defaults} : {...unfiltered});};
   const preset=config?.presets.find(item=>item.name===controls.preset);
   const plInvalid=controls.pl_enabled && controls.pl_min>controls.pl_max;
   const liquidityInvalid=controls.liq2m_enabled && (!Number.isFinite(controls.liq2m_min) || controls.liq2m_min<0 || controls.liq2m_min>liquidityMax);
@@ -153,32 +170,35 @@ export default function ScreenerPage() {
       <label htmlFor="scr-liquidity-amount">Valor mínimo ({isB3 ? "R$" : "na moeda do ativo"})<input id="scr-liquidity-amount" type="number" inputMode="decimal" min={0} max={liquidityMax} step="any" value={Number.isNaN(controls.liq2m_min) ? "":controls.liq2m_min} aria-invalid={liquidityInvalid} aria-describedby={liquidityInvalid ? "scr-liquidity-error":undefined} onChange={event=>edit("liq2m_min",event.currentTarget.valueAsNumber)}/></label>
       <output className="scr-liquidity-readout" title={liquidity}>{compactLiquidity}</output>
       {liquidityInvalid && <p className="scr-field-error" id="scr-liquidity-error">O valor deve estar entre 0 e 100 milhões na moeda do ativo.</p>}
-      <div className="scr-quick-amounts" role="group" aria-label="Valores rápidos de liquidez">{liquidityShortcuts.map(amount=><button type="button" key={amount} aria-pressed={controls.liq2m_min===amount} onClick={()=>edit("liq2m_min",amount)}>{isB3 ? "R$ " : ""}{amount/1_000_000} mi</button>)}</div>
+      <div className="scr-quick-amounts" role="group" aria-label="Valores rápidos de liquidez">{liquidityShortcuts.map(amount=><button type="button" key={amount} aria-pressed={controls.liq2m_min===amount} onClick={()=>{queryDelay.current=0;edit("liq2m_min",amount);}}>{isB3 ? "R$ " : ""}{amount/1_000_000} mi</button>)}</div>
     </>,
   };
   const chips=activeCriteria(controls,!isB3);
   const presetSortKeys=new Set((config?.sorts ?? []).map(sortKey));
   const sortOptions:Sort[]=config ? [...config.sorts.filter(option=>fields.includes(option.field)),...(presetSortKeys.has(sortKey(sort)) ? []:[sort])]:[];
   const columnCount=visible?.length ?? 0;
+  const revealedCount=result ? Math.min(visibleCount,result.rows.length) : 0;
+  const remainingRows=result ? result.rows.length-revealedCount : 0;
   const selectionSet=new Set(session.selection);
   return <div className="desk desk-split desk-screener">
     <Pane title="Filtrar ativos" className="pane-params" narrowCollapsed meta={chips.length ? `${chips.length} ${chips.length===1 ? "critério ativo":"critérios ativos"}` : "nenhum critério"}>
       <label>Classe de ativo<select value={assetClass} disabled={!config} onChange={event=>{
         const nextClass=event.target.value as ScreenerAssetClass;
+        queryDelay.current=0;
         setAssetClass(nextClass);
         setControls(nextClass === "b3" ? {...defaults} : {...unfiltered});
         setSort({field:"liq2m",direction:"desc"});
         setResult(null);setVisible(null);setSelected(null);
       }}>{(config?.asset_classes ?? [{key:"b3",label:"Ações B3 (Fundamentus)"}]).map(item=><option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
-      {isB3 && <><label>Conjunto de filtros<select value={config ? controls.preset:""} disabled={!config} onChange={event=>{const next=config?.presets.find(item=>item.name===event.target.value);if(next)setControls(current=>applyPreset(current,next.name,next.criteria));}}>{config ? config.presets.map(item=><option key={item.name}>{item.name}</option>):<option value="">Carregando…</option>}</select></label>
+      {isB3 && <><label>Conjunto de filtros<select value={config ? controls.preset:""} disabled={!config} onChange={event=>{queryDelay.current=0;const next=config?.presets.find(item=>item.name===event.target.value);if(next)setControls(current=>applyPreset(current,next.name,next.criteria));}}>{config ? config.presets.map(item=><option key={item.name}>{item.name}</option>):<option value="">Carregando…</option>}</select></label>
       {preset?.description && <p className="param-hint">{preset.description}</p>}</>}
-      <label>Ordenar resultados<select value={config ? sortKey(sort):""} disabled={!config} onChange={event=>{const [field,direction]=event.target.value.split(":");setSort({field,direction:direction as Sort["direction"]});}}>{config ? sortOptions.map(option=><option key={sortKey(option)} value={sortKey(option)}>{sortLabel(option)}</option>):<option value="">Carregando…</option>}</select></label>
+      <label>Ordenar resultados<select value={config ? sortKey(sort):""} disabled={!config} onChange={event=>{queryDelay.current=0;const [field,direction]=event.target.value.split(":");setSort({field,direction:direction as Sort["direction"]});}}>{config ? sortOptions.map(option=><option key={sortKey(option)} value={sortKey(option)}>{sortLabel(option)}</option>):<option value="">Carregando…</option>}</select></label>
       <h3 className="pane-sub">Critérios individuais</h3>
       <p className="param-hint">Marque um critério para ajustar seu limite. A lista se atualiza conforme você altera os filtros.</p>
       <ul className="criteria">{criterionDefs.filter(def=>fields.includes(def.key)).map(def=>{
         const enabled=controls[def.enabled];
         return <li key={def.key} data-active={enabled}>
-          <label><input type="checkbox" checked={enabled} onChange={event=>edit(def.enabled,event.target.checked)}/><span>{def.group}</span>{enabled && <small>{def.chip(controls)}</small>}<span className="visually-hidden">{def.toggle}</span></label>
+          <label><input type="checkbox" checked={enabled} onChange={event=>{queryDelay.current=0;edit(def.enabled,event.target.checked);}}/><span>{def.group}</span>{enabled && <small>{def.chip(controls)}</small>}<span className="visually-hidden">{def.toggle}</span></label>
           {enabled && <div className="criteria-fields">{inputs[def.key]}</div>}
         </li>;
       })}</ul>
@@ -197,8 +217,12 @@ export default function ScreenerPage() {
           : `${assetClass === "all" ? "Cotações por linha: B3 e FIIs na Fundamentus, ações EUA no Yahoo Finance e demais ativos com cotação do Yahoo quando disponível. " : "Cotação do Yahoo Finance quando disponível. "}Os demais indicadores vêm do catálogo de referência. Valores monetários e limites usam a moeda de cada ativo, sem conversão.`}</p>
     </Pane>
     <Pane title="Resultados" className="pane-screener" flush
-      meta={result && !busy && !invalidCriteria ? <span role="status"><b className="scr-count">{result.matched_count}</b> de {result.total_count}{result.metrics.mean_dy !== null ? ` · Proventos / preço médios ${formatValue(result.metrics.mean_dy,"percent",2)}` : ""}{result.metrics.mean_roe !== null ? ` · ROE médio ${formatValue(result.metrics.mean_roe,"percent",2)}` : ""}{result.fetched_at ? ` · coleta há ${result.age_minutes} min`:""}</span> : <span role="status">{error || invalidCriteria ? "Resultado indisponível":"Atualizando…"}</span>}
-      actions={result ? <ExportButton path={`/api/screener/${result.id}/results.csv`}>CSV {result.matched_count}</ExportButton> : undefined}>
+      meta={<span role="status" aria-live="polite" style={busy ? {display:"inline-flex",alignItems:"center",gap:6}:undefined}>
+        {error || invalidCriteria ? "Resultado indisponível" : result && !busy
+          ? <><b className="scr-count">{result.matched_count}</b> de {result.total_count}{result.metrics.mean_dy !== null ? ` · Proventos / preço médios ${formatValue(result.metrics.mean_dy,"percent",2)}` : ""}{result.metrics.mean_roe !== null ? ` · ROE médio ${formatValue(result.metrics.mean_roe,"percent",2)}` : ""}{result.fetched_at ? ` · coleta há ${result.age_minutes} min`:""}</>
+          : <><span className="loading-ring" aria-hidden="true" />Atualizando…</>}
+      </span>}
+      actions={result && !busy ? <ExportButton path={`/api/screener/${result.id}/results.csv`}>CSV {result.matched_count}</ExportButton> : undefined}>
       <div className="scr-active" tabIndex={-1} ref={barRef} aria-label="Critérios ativos">
         {chips.length ? <ul className="scr-chips">{chips.map(chip=><li key={chip.key} className="chip"><span title={chip.title}>{chip.label}</span><button type="button" aria-label={`Remover critério ${chip.label}`} onClick={()=>removeCriterion(chip.enabled)}>×</button></li>)}</ul>:<span className="muted">Nenhum critério ativo; todos os ativos são exibidos.</span>}
       </div>
@@ -206,9 +230,10 @@ export default function ScreenerPage() {
       {undoSelection && undoSelection.revision === session.revision && <Notice tone="positive"><span className="scr-undo">{undoSelection.mode==="only" ? `Seleção substituída por ${undoSelection.ticker} (eram ${undoSelection.before.length} ativos).` : `${undoSelection.ticker} adicionada à seleção (${undoSelection.before.length+1}/${MAX_SELECTION}).`}</span><button disabled={actionBusy} onClick={()=>void undoOnly()}>Desfazer</button><Link className="button-link" href={`/?${new URLSearchParams({ analisar: session.selection.join(",") })}`}>Analisar seleção →</Link></Notice>}
       {actionError && <Notice tone="negative">{actionError}</Notice>}
       {navigating && <Loading>Abrindo a análise de ativos…</Loading>}
-      {(busy || !config || (actionBusy && !result)) && !error && <Loading>Carregando dados do screener…</Loading>}
-      {error && <Notice tone="negative"><strong>Não foi possível exibir os resultados.</strong> {error}{!invalidCriteria && <button disabled={actionBusy} onClick={()=>setReload(value=>value+1)}>Tentar novamente</button>}</Notice>}
+      {((busy && !result) || !config || (actionBusy && !result)) && !error && <Loading>Carregando dados do screener…</Loading>}
+      {error && <Notice tone="negative"><strong>Não foi possível exibir os resultados.</strong> {error}{!invalidCriteria && <button disabled={actionBusy} onClick={()=>{queryDelay.current=0;setReload(value=>value+1);}}>Tentar novamente</button>}</Notice>}
       {!busy && !!result?.unavailable_indicators?.length && <Notice tone="warning">Indicadores indisponíveis nesta coleta do Yahoo Finance ({result.unavailable_indicators.join(", ")}). Sem esses dados, os filtros correspondentes retornam zero ativos.</Notice>}
+      {!busy && !!result?.degraded_sources?.length && <Notice tone="warning">Fontes indisponíveis nesta coleta: {result.degraded_sources.join(", ")}. Ativos dessas fontes podem faltar na lista.</Notice>}
       {result && !invalidCriteria && (!result.matched_count ? <Idle action={<button className="primary" onClick={clearFilters}>Restaurar filtros iniciais</button>}>Nenhum ativo atende a todos os critérios. Ajuste os limites ou remova filtros para ampliar a busca.</Idle> : <>
         <div className="scr-actionbar" data-selected={selectedCurrent ? "true":"false"} role="region" aria-label="Ação selecionada" aria-live="polite">
           {selectedCurrent ? <>
@@ -220,8 +245,9 @@ export default function ScreenerPage() {
           </> : <span className="muted">Escolha um ativo para adicioná-lo à seleção do B3Lab. Use “Analisar” ou “Comparar” para ver os dados aplicáveis.</span>}
         </div>
         <ScrollX label="Ativos que atendem aos critérios" className={`scr-scroll${busy ? " is-stale":""}`}>
-          <ScreenerTable working={actionBusy || busy || navigating} onAnalyze={ticker=>void handoff("analyze",ticker)} columns={result.available_columns.filter(column=>visible?.includes(column.key))} rows={result.rows} sort={sort} onSort={sortBy} selectedKey={selectedCurrent ?? undefined} onSelect={setSelected} inSelection={selectionSet}/>
+          <ScreenerTable working={actionBusy || busy || navigating} onAnalyze={ticker=>void handoff("analyze",ticker)} columns={result.available_columns.filter(column=>visible?.includes(column.key))} rows={result.rows} visibleCount={visibleCount} sort={sort} onSort={sortBy} selectedKey={selectedCurrent ?? undefined} onSelect={setSelected} inSelection={selectionSet}/>
         </ScrollX>
+        {remainingRows > 0 && <button type="button" className="more-rows" onClick={()=>setVisibleCount(count=>count+resultPageSize)}>Ver mais {Math.min(resultPageSize,remainingRows)} ativos ({remainingRows} restantes)</button>}
         <p className="pane-foot">{result.rows.length} ativos · {result.source}{result.fetched_at ? ` · coleta em ${new Date(result.fetched_at).toLocaleString("pt-BR")}` : ""}</p>
       </>)}
     </Pane>

@@ -1,7 +1,9 @@
 """Full-market screening retains source fractions; only presentation/export scales percentages."""
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import logging
+import threading
 import uuid
 from typing import Literal
 
@@ -147,6 +149,34 @@ def normalize_market(raw):
             result["roe"] = result["roe"].mask(negative_equity)
     result.attrs.update(raw.attrs)
     return result
+
+
+_normalized_frames = OrderedDict()
+_normalized_lock = threading.Lock()
+_NORMALIZED_LIMIT = 4
+
+
+def _snapshot_key(raw):
+    """The raw Fundamentus snapshot, keyed by its fetch time (shape guards a missing stamp)."""
+    return (raw.attrs.get("fetched_at"), raw.shape, tuple(str(column) for column in raw.columns))
+
+
+def _normalized_snapshot(raw):
+    """Normalize each raw snapshot once; slider and sort tweaks reuse the frame."""
+    key = _snapshot_key(raw)
+    with _normalized_lock:
+        cached = _normalized_frames.get(key)
+        if cached is not None:
+            _normalized_frames.move_to_end(key)
+            frame = cached.copy()
+            frame.attrs = dict(cached.attrs)
+            return frame
+    frame = normalize_market(raw.loc[~raw.index.isin(EXTRA_ASSETS_BY_TICKER)])
+    with _normalized_lock:
+        _normalized_frames[key] = frame.copy()
+        while len(_normalized_frames) > _NORMALIZED_LIMIT:
+            _normalized_frames.popitem(last=False)
+    return frame
 
 
 def pt(value, decimals=None):
@@ -332,12 +362,13 @@ def query(body: Query, request: Request):
         fii = pd.DataFrame()
         us = pd.DataFrame()
         reference_funds = 0
+        degraded_sources = []
 
         def _load_b3():
             raw = get_full_market_data()
             if raw is None:
                 return pd.DataFrame()
-            frame = normalize_market(raw.loc[~raw.index.isin(EXTRA_ASSETS_BY_TICKER)])
+            frame = _normalized_snapshot(raw)
             return _provenance(frame, "Fundamentus", asset_class="acao_br", currency="BRL",
                                fetched_at=raw.attrs.get("fetched_at"))
 
@@ -376,16 +407,19 @@ def query(body: Query, request: Request):
             ]
         else:
             if body.asset_class == "all":
-                def _safe(fn):
+                def _safe(fn, source):
                     try:
                         return fn()
-                    except Exception:
+                    except Exception as exc:
+                        logger.warning("Screener source %s unavailable", source, exc_info=True)
+                        degraded_sources.append({"source": source,
+                                                 "reason": str(exc) or exc.__class__.__name__})
                         return pd.DataFrame()
 
                 with ThreadPoolExecutor(max_workers=3) as pool:
-                    b3_fut = pool.submit(_safe, _load_b3)
-                    fii_fut = pool.submit(_safe, lambda: _merge_reference_funds(_load_fii())[0])
-                    us_fut = pool.submit(_safe, _load_us)
+                    b3_fut = pool.submit(_safe, _load_b3, "Fundamentus · ações B3")
+                    fii_fut = pool.submit(_safe, lambda: _merge_reference_funds(_load_fii())[0], "Fundamentus · FIIs")
+                    us_fut = pool.submit(_safe, _load_us, "Yahoo Finance · ações EUA")
                     b3, fii, us = b3_fut.result(), fii_fut.result(), us_fut.result()
             reference = catalog_screener_rows(body.asset_class, SCREEN_FIELDS)
             if body.asset_class == "all" and not reference.empty:
@@ -403,6 +437,8 @@ def query(body: Query, request: Request):
                 source += " + Fundamentus · FIIs" if not fii.empty else " (FIIs indisponíveis)"
                 source += " + Yahoo Finance · ações EUA" if not us.empty else " (ações EUA indisponíveis)"
             result, exported = screen(frame, body, source=source, normalized=True)
+            if body.asset_class == "all":
+                result["degraded_sources"] = sorted(degraded_sources, key=lambda item: item["source"])
     except HTTPException:
         raise
     except Exception as exc:

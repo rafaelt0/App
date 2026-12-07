@@ -42,6 +42,11 @@ YAHOO_CHART_URL = "https://query2.finance.yahoo.com/v8/finance/chart/{symbol}"
 YAHOO_SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
 # Yahoo's spark endpoint answers at most this many symbols per request.
 SPARK_BATCH_SIZE = 20
+# Spark batches share one session and run concurrently, but stay well below Yahoo's rate limit.
+SPARK_WORKERS = 4
+# Explicit socket timeouts for the provider calls that yfinance does not bound.
+_YF_INFO_TIMEOUT_SECONDS = 8
+_FUNDAMENTUS_TIMEOUT_SECONDS = 20
 # Fundamentus' Liq.2meses is a two-month mean; 61 days covers the sessions.
 LIQUIDITY_WINDOW_DAYS = 61
 # Chart history is fetched one symbol at a time and only on the fallback path.
@@ -97,7 +102,52 @@ def clean_numeric_column(col):
 @cache_data(ttl=900, max_entries=512, cache_if=bool)
 def get_yahoo_info(symbol):
     """Share the full Yahoo response between analysis, screener, and analyst consensus."""
-    return yf.Ticker(symbol).info or {}
+    return _yahoo_info(symbol)
+
+
+_YF_INFO_THREAD_TIMEOUT = threading.local()
+_YF_WRAP_LOCK = threading.Lock()
+
+
+def _install_bounded_yf_raw_json(data):
+    """Install a thread-local timeout cap once per YfData client (never stack wrappers)."""
+    raw_json = getattr(data, "get_raw_json", None)
+    if raw_json is None or getattr(raw_json, "_b3lab_bounded", False):
+        return
+    with _YF_WRAP_LOCK:
+        raw_json = getattr(data, "get_raw_json", None)
+        if raw_json is None or getattr(raw_json, "_b3lab_bounded", False):
+            return
+
+        def bounded(url, params=None, timeout=30):
+            cap = getattr(_YF_INFO_THREAD_TIMEOUT, "limit", None)
+            if cap is not None:
+                limit = timeout if isinstance(timeout, (int, float)) else cap
+                return raw_json(url, params=params, timeout=min(limit, cap))
+            return raw_json(url, params=params, timeout=timeout)
+
+        bounded._b3lab_bounded = True
+        data.get_raw_json = bounded
+
+
+def _yahoo_info(symbol):
+    """Read Yahoo's quote summary with an explicit request timeout.
+
+    ``yfinance.Ticker.info`` calls its shared ``YfData`` client without a timeout,
+    so a slow Yahoo answer could hold a worker for the client's 30-second default.
+    We install a thread-local cap once on the client so repeated calls never stack
+    wrappers and unrelated requests keep their own timeouts.
+    """
+    ticker = yf.Ticker(symbol)
+    data = getattr(ticker, "_data", None)
+    if data is not None:
+        _install_bounded_yf_raw_json(data)
+    prev = getattr(_YF_INFO_THREAD_TIMEOUT, "limit", None)
+    _YF_INFO_THREAD_TIMEOUT.limit = _YF_INFO_TIMEOUT_SECONDS
+    try:
+        return ticker.info or {}
+    finally:
+        _YF_INFO_THREAD_TIMEOUT.limit = prev
 
 
 def _positive_number(value):
@@ -147,12 +197,21 @@ def session_change(closes, price):
     return last_close / valid[-2][1] - 1
 
 
-def _fetch_public_market_data(url, **kwargs):
-    """Bypass the global HTTP cache installed by the Fundamentus stock scraper."""
-    with UncachedSession() as session:
-        response = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=4, **kwargs)
-        response.raise_for_status()
-        return response
+def _fetch_public_market_data(url, session=None, **kwargs):
+    """Bypass the global HTTP cache installed by the Fundamentus stock scraper.
+
+    Passing ``session`` lets a caller reuse one connection pool across requests.
+    """
+    if session is None:
+        with UncachedSession() as owned:
+            return _public_get(owned, url, **kwargs)
+    return _public_get(session, url, **kwargs)
+
+
+def _public_get(session, url, **kwargs):
+    response = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=4, **kwargs)
+    response.raise_for_status()
+    return response
 
 
 def _quote_date(stamp, zone_name):
@@ -238,20 +297,38 @@ def _fetch_public_chart_stats(symbol):
         return symbol, empty
 
 
+def _spark_batch_rows(session, batch, label):
+    """One spark request's rows, or None when the batch fails."""
+    try:
+        response = _fetch_public_market_data(
+            YAHOO_SPARK_URL,
+            params={"symbols": ",".join(sorted(batch)), "range": "5d", "interval": "1d"},
+            session=session,
+        )
+        rows = response.json()["spark"]["result"]
+        if not isinstance(rows, list):
+            raise ValueError("Yahoo Finance não retornou uma lista de cotações.")
+        return rows
+    except (requests.RequestException, AttributeError, KeyError, TypeError, ValueError):
+        logger.warning("Yahoo Finance %s unavailable for %s", label, ", ".join(sorted(batch)), exc_info=True)
+        return None
+
+
 def _spark_batches(symbols, label):
-    """Yield ``(symbol, first spark entry)`` per batched request, skipping a failed batch."""
-    for offset in range(0, len(symbols), SPARK_BATCH_SIZE):
-        batch = set(symbols[offset:offset + SPARK_BATCH_SIZE])
-        try:
-            response = _fetch_public_market_data(
-                YAHOO_SPARK_URL,
-                params={"symbols": ",".join(sorted(batch)), "range": "5d", "interval": "1d"},
-            )
-            rows = response.json()["spark"]["result"]
-            if not isinstance(rows, list):
-                raise ValueError("Yahoo Finance não retornou uma lista de cotações.")
-        except (requests.RequestException, AttributeError, KeyError, TypeError, ValueError):
-            logger.warning("Yahoo Finance %s unavailable for %s", label, ", ".join(sorted(batch)), exc_info=True)
+    """Yield ``(symbol, first spark entry)`` per batch, in symbol order.
+
+    Batches share one HTTP session and run with bounded concurrency; results are
+    consumed in batch order, so callers keep the same deterministic output they
+    had when every request was sequential.
+    """
+    batches = [tuple(symbols[offset:offset + SPARK_BATCH_SIZE]) for offset in range(0, len(symbols), SPARK_BATCH_SIZE)]
+    if not batches:
+        return
+    with UncachedSession() as session:
+        with ThreadPoolExecutor(max_workers=min(SPARK_WORKERS, len(batches))) as pool:
+            results = list(pool.map(lambda batch: _spark_batch_rows(session, batch, label), batches))
+    for batch, rows in zip(batches, results):
+        if rows is None:
             continue
         for row in rows:
             if not isinstance(row, dict):
@@ -694,16 +771,34 @@ def get_market_target_data(ticker_b3):
         return {"_error": str(exc)}
 
 
+class _BoundedRequests:
+    """Proxy that gives the Fundamentus scraper's untimed GET an explicit timeout."""
+
+    def get(self, url, **kwargs):
+        kwargs.setdefault("timeout", _FUNDAMENTUS_TIMEOUT_SECONDS)
+        return requests.get(url, **kwargs)
+
+
+def _resultado_raw():
+    """Fundamentus' result table with a bounded request, restoring the scraper module afterwards."""
+    import fundamentus.resultado as fzr
+
+    original = fzr.requests
+    fzr.requests = _BoundedRequests()
+    try:
+        return fzr.get_resultado_raw()
+    finally:
+        fzr.requests = original
+
+
 @cache_data(ttl=3600, stale=DAY_SECONDS)
 def get_full_market_data():
     """Fetch an hourly Fundamentus snapshot and retain its successful fetch time."""
-    import fundamentus.resultado as fzr
-
     # The installed Fundamentus scraper wraps requests in a non-expiring HTTP
     # cache. Evict its result URL whenever the hourly application cache misses.
     with FUNDAMENTUS_REQUEST_LOCK:
         _clear_fundamentus_http_cache()
-        frame = fzr.get_resultado_raw()
+        frame = _resultado_raw()
     frame.attrs["fetched_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     return frame
 

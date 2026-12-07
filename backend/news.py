@@ -4,6 +4,7 @@ import hashlib
 import logging
 import math
 import os
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -33,6 +34,18 @@ router = APIRouter(prefix="/api/news", tags=["news"])
 MODEL_NAME = "jev-latest"
 MODEL_KEY = MODEL_NAME + ":financial-tone-v1"
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
+# Extracted publisher bodies rarely change and cost a full page fetch, so they live 6h.
+ARTICLE_TEXT_TTL_SECONDS = 21600
+JEV_CLASSIFY_WORKERS = 4
+
+
+def _api_key():
+    return os.environ.get("TYPESAFE_API_KEY", "").strip()
+
+
+def _feed_ok(result):
+    """Only a successful RSS answer is worth caching; failures retry on the next request."""
+    return bool(result.get("ok"))
 
 
 class NewsRequest(StrictModel):
@@ -107,7 +120,7 @@ def market_headlines():
         raise HTTPException(503, "Notícias de mercado indisponíveis no momento. Tente novamente.")
 
 
-@cache_data(ttl=60)
+@cache_data(ttl=60, cache_if=_feed_ok)
 def get_brazilian_news(ticker):
     if is_synthetic_fixed_income(ticker):
         return {"ok": True, "items": [], "modeled": True}
@@ -118,7 +131,7 @@ def get_brazilian_news(ticker):
         return {"ok": False, "items": []}
 
 
-@cache_data(ttl=60)
+@cache_data(ttl=60, cache_if=_feed_ok)
 def get_international_news(ticker):
     if is_synthetic_fixed_income(ticker):
         return {"ok": True, "items": [], "modeled": True}
@@ -137,7 +150,7 @@ def get_portfolio_news(ticker):
     return get_brazilian_news(ticker)
 
 
-@cache_data(ttl=60)
+@cache_data(ttl=ARTICLE_TEXT_TTL_SECONDS, cache_if=bool)
 def _cached_article_text(url):
     try:
         return extract_article_text(url)
@@ -207,16 +220,52 @@ def _cached_sentiment(title, summary, model_key, _api_key, language="pt"):
             "is_jev": True, "engine": "Jev", "raw_text_length": len(text.split())}
 
 
+_JEV_SEMAPHORE = threading.BoundedSemaphore(JEV_CLASSIFY_WORKERS)
+
+
 def analyze_sentiment(title, summary, ctx, language="pt"):
-    api_key = os.environ.get("TYPESAFE_API_KEY", "").strip()
+    api_key = _api_key()
     if not api_key or time.time() < ctx.model_retry_at:
         return _lexicon(title, summary, language=language)
-    try:
-        return _cached_sentiment(title, summary, MODEL_KEY, api_key, language)
-    except (requests.RequestException, ValueError, KeyError, TypeError):
-        logger.warning("Jev unavailable; article uses lexicon fallback")
-        ctx.model_retry_at = time.time() + 300
-        return _lexicon(title, summary, language=language)
+    with _JEV_SEMAPHORE:
+        if time.time() < ctx.model_retry_at:
+            return _lexicon(title, summary, language=language)
+        try:
+            return _cached_sentiment(title, summary, MODEL_KEY, api_key, language)
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            logger.warning("Jev unavailable; article uses lexicon fallback")
+            ctx.model_retry_at = time.time() + 300
+            return _lexicon(title, summary, language=language)
+
+
+def _classify_articles(items, texts, ctx):
+    """Classify article texts with bounded Jev concurrency, honouring the session breaker.
+
+    A wave is submitted at a time. When the breaker trips mid-run, the remaining
+    articles are labelled lexically without submitting any new model call.
+    """
+    def fallback(item, text):
+        return _lexicon(item["title"], text or item.get("summary", ""), language=item.get("language", "pt"))
+
+    def classify(item, text):
+        return analyze_sentiment(item["title"], text or item.get("summary", ""), ctx,
+                                 language=item.get("language", "pt"))
+
+    if not _api_key() or time.time() < ctx.model_retry_at:
+        return [fallback(item, text) for item, text in zip(items, texts)]
+    results = []
+    with ThreadPoolExecutor(max_workers=JEV_CLASSIFY_WORKERS, thread_name_prefix="news-sentiment") as executor:
+        index = 0
+        while index < len(items):
+            stop = min(index + JEV_CLASSIFY_WORKERS, len(items))
+            futures = [executor.submit(classify, items[position], texts[position]) for position in range(index, stop)]
+            results.extend(future.result() for future in futures)
+            index = stop
+            if time.time() < ctx.model_retry_at:
+                break
+    if index < len(items):
+        results.extend(fallback(item, text) for item, text in zip(items[index:], texts[index:]))
+    return results
 
 
 def _safe_link(link):
@@ -272,13 +321,8 @@ def analyze_portfolio(ctx, portfolio):
     if merged:
         with ThreadPoolExecutor(max_workers=min(4, len(merged))) as executor:
             texts = list(executor.map(_cached_article_text, (item["link"] for item in merged)))
-        for item, text in zip(merged, texts):
-            result = analyze_sentiment(
-                item["title"],
-                text or item.get("summary", ""),
-                ctx,
-                language=item.get("language", "pt"),
-            )
+        results = _classify_articles(merged, texts, ctx)
+        for item, text, result in zip(merged, texts, results):
             importance = rank_news_importance(item["title"], item.get("summary", ""))
             identity = _article_url_key(item["link"]) or " ".join(item["title"].casefold().split())
             articles.append({"id": hashlib.sha256(identity.encode()).hexdigest(), "tickers": item["tickers"],

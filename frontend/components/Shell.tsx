@@ -13,7 +13,7 @@ import { formatBrasilia, formatCompactValue, formatValue, type Unit } from "./ui
 export type StripItem = { key: string; group: "macro" | "market" | "stock"; label: string; symbol: string | null; value: number; unit: Unit; currency: string | null; digits: number; change: number | null; change_unit: ChangeUnit | null; change_note: string | null; note: string | null; as_of: string; source: string };
 /** Quote changes are daily fractions; macro changes are percentage-point differences. */
 export type ChangeUnit = "fraction" | "pp";
-export type Strip = { items: StripItem[]; missing: string[]; updated_at: string };
+export type Strip = { items: StripItem[]; missing: string[]; updated_at: string | null; stale?: boolean };
 type Market = { strip: Strip | null; failed: boolean };
 
 const MarketContext = createContext<Market>({ strip: null, failed: false });
@@ -36,7 +36,8 @@ export const views: View[] = [
 ];
 
 const refreshMs = 5 * 60 * 1000;
-const brasiliaClock = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "America/Sao_Paulo" });
+/** HH:MM only: seconds add noise and re-render the shell every second. */
+const brasiliaClock = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" });
 const brasiliaParts = new Intl.DateTimeFormat("en-US", { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/Sao_Paulo" });
 /** Regular B3 equity session by the clock only; holidays are not known here, so the label says "estimado". */
 function sessionOpen(now: Date): boolean {
@@ -61,9 +62,10 @@ function Tape() {
   const list = (hidden?: boolean) => <ul className="tape-list" aria-hidden={hidden || undefined}>{items.map(item => <li key={item.key} title={`${item.label}: ${item.source}, referência ${item.as_of.split("-").reverse().join("/")}`}>
     <b>{item.label}</b><span>{formatValue(item.value, item.unit, item.digits, item.currency ?? "BRL")}</span><Change value={item.change} unit={item.change_unit} />
   </li>)}</ul>;
+  const updatedLabel = strip.updated_at ? formatBrasilia(strip.updated_at, false).replace(" (horário de Brasília)", "") : "sem horário";
   return <section className="tape" aria-label="Cotações com atraso" data-paused={paused}>
     <div className="tape-viewport"><div className="tape-track" style={{ animationDuration: `${items.length * 5}s` }}>{list()}{list(true)}</div></div>
-    <span className="tape-source">Yahoo · atraso · {formatBrasilia(strip.updated_at, false).replace(" (horário de Brasília)", "")}</span>
+    <span className={`tape-source${strip.stale ? " is-stale-data" : ""}`}>{strip.stale ? "! Desatualizado · " : ""}Yahoo · atraso · {updatedLabel}</span>
     <button type="button" className="tape-toggle" aria-pressed={paused} aria-label={paused ? "Retomar rolagem das cotações" : "Pausar rolagem das cotações"} onClick={() => setPaused(!paused)}>{paused ? "▶" : "❚❚"}</button>
   </section>;
 }
@@ -72,7 +74,8 @@ function Clock() {
   const [now, setNow] = useState<Date | null>(null);
   useEffect(() => {
     setNow(new Date());
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    // Half-minute refresh keeps HH:MM accurate without a per-second shell re-render.
+    const timer = window.setInterval(() => setNow(new Date()), 30000);
     return () => window.clearInterval(timer);
   }, []);
   if (!now) return <span className="cmd-clock" />;
@@ -81,6 +84,30 @@ function Clock() {
     <span className={`cmd-market is-${open ? "open" : "closed"}`}><span aria-hidden="true">{open ? "●" : "○"}</span>B3 {open ? "aberta" : "fechada"}</span>
     <time>{brasiliaClock.format(now)}</time><small>BRT</small>
   </span>;
+}
+
+/**
+ * Platform-aware ⌘K / Ctrl K hint. Starts with the portable label so the server render
+ * and the first client paint agree, then upgrades on macOS after mount.
+ */
+function useShortcutHint() {
+  const [hint, setHint] = useState("Ctrl K");
+  useEffect(() => {
+    if (/Mac|iPhone|iPad|iPod/i.test(navigator.userAgent)) setHint("⌘K");
+  }, []);
+  return hint;
+}
+
+/** The flask-and-candlestick mark at 18px; the wordmark beside it carries the name in Sans. */
+function BrandMark() {
+  return <svg className="cmd-mark" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false">
+    <path d="M8 2.7v4.1L3.5 15a1.1 1.1 0 0 0 1 1.6h11a1.1 1.1 0 0 0 1-1.6L12 6.8V2.7" fill="none" stroke="var(--brand-primary)" strokeWidth="1.5" strokeLinejoin="round" />
+    <path d="M7 1.3h6" stroke="var(--brand-primary)" strokeWidth="1.8" strokeLinecap="round" />
+    <path d="M7.6 11v5" stroke="var(--brand-positive)" strokeWidth="1" />
+    <rect x="6.6" y="12.4" width="2" height="2.6" rx=".4" fill="var(--brand-positive)" />
+    <path d="M12.2 10v5.6" stroke="var(--brand-danger)" strokeWidth="1" />
+    <rect x="11.2" y="11.2" width="2" height="3.4" rx=".4" fill="var(--brand-danger)" />
+  </svg>;
 }
 
 type Flash = { text: string; tone: "positive" | "negative" | "info"; undo?: { tickers: string[]; revision: number } };
@@ -98,6 +125,7 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const busy = useRef(false);
+  const shortcut = useShortcutHint();
   const selection = session?.selection ?? [];
 
   const picker = useAssetPicker({ selection, pageSize: 10, enabled: open });
@@ -206,7 +234,7 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
   return <div className="cmd-search" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
     <span className="cmd-prompt" aria-hidden="true">&gt;</span>
     <input ref={input} type="search" role="combobox" aria-autocomplete="list" aria-expanded={expanded} autoComplete="off" spellCheck={false} value={picker.query}
-      aria-label="Buscar ativos por código, empresa ou setor" aria-controls={expanded ? `${id}-list` : undefined} aria-activedescendant={expanded && current >= 0 ? `${id}-${current}` : undefined}
+      aria-label="Buscar ativos por código, empresa ou setor" aria-keyshortcuts="Control+K Meta+K" aria-controls={expanded ? `${id}-list` : undefined} aria-activedescendant={expanded && current >= 0 ? `${id}-${current}` : undefined}
       placeholder={compact ? "Busca rápida" : "Busca rápida de ativos"}
       onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
       onChange={event => { picker.setQuery(event.target.value); setActive(0); setOpen(true); }}
@@ -219,7 +247,7 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
         else if (event.key === "Escape") { event.preventDefault(); if (open) setOpen(false); else if (picker.query) picker.clearQuery(); else input.current?.blur(); }
       }} />
     {picker.query && <button type="button" className="cmd-clear" aria-label="Limpar busca" onMouseDown={event => event.preventDefault()} onClick={() => { picker.clearQuery(); setActive(0); input.current?.focus(); }}>×</button>}
-    {!compact && <kbd className="cmd-kbd" aria-hidden="true">Ctrl K</kbd>}
+    {!compact && <kbd className="cmd-kbd" aria-hidden="true">{shortcut}</kbd>}
     {open && <div className="cmd-dropdown">
       <div className="picker-cats" role="group" aria-label="Filtrar por classe de ativo">
         {filterPills.map(item => <button type="button" key={item.key || "all"} aria-pressed={picker.filter === item.key}
@@ -276,9 +304,30 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
   </div>;
 }
 
+/** ⌘K / Ctrl K always targets the global command search, whatever the page. */
+export function focusCommandSearch() {
+  window.dispatchEvent(new Event("b3lab:focus-search"));
+}
+
+/** `/` targets the in-page picker when visible (or inside an expandable pane), falling back to the global search. */
 export function focusStockSearch() {
-  const local = document.querySelector(".stock-picker input:not([readonly])");
-  window.dispatchEvent(new Event(local ? "b3lab:focus-picker" : "b3lab:focus-search"));
+  const local = document.querySelector<HTMLInputElement>(".stock-picker input:not([readonly])");
+  if (local) {
+    const collapsedPane = local.closest<HTMLElement>('.pane[data-open="false"]');
+    if (collapsedPane) {
+      const toggle = collapsedPane.querySelector<HTMLButtonElement>(".pane-bar h2 button");
+      if (toggle) {
+        toggle.click();
+        window.requestAnimationFrame(() => window.dispatchEvent(new Event("b3lab:focus-picker")));
+        return;
+      }
+    }
+    if (local.offsetParent !== null) {
+      window.dispatchEvent(new Event("b3lab:focus-picker"));
+      return;
+    }
+  }
+  window.dispatchEvent(new Event("b3lab:focus-search"));
 }
 
 function TrayQuickAdd({ selection, onToggle, onAddMany }: { selection: readonly string[]; onToggle: (stock: Stock) => Promise<void>; onAddMany: (stocks: Stock[]) => Promise<void> }) {
@@ -372,6 +421,7 @@ function SelectionChips({ onFlash }: { onFlash: (flash: Flash) => void }) {
   const { session, stocks, setSelection, upsertStocks } = useApp();
   const [open, setOpen] = useState(false);
   const [hidden, setHidden] = useState(0);
+  const shortcut = useShortcutHint();
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const selection = session?.selection ?? [];
@@ -457,7 +507,7 @@ function SelectionChips({ onFlash }: { onFlash: (flash: Flash) => void }) {
       {selection.length ? <ol>{selection.map((ticker, index) => <li key={ticker}>
         <i style={{ background: tickerColor(index) }} aria-hidden="true" /><b>{ticker}</b><span>{known.get(ticker) ?? "Fora da lista B3"}</span>
         <button type="button" aria-label={`Remover ${ticker}`} onClick={() => remove(ticker)}>×</button>
-      </li>)}</ol> : <p className="tray-empty">Nenhum ativo selecionado. Busque acima ou use Ctrl+K.</p>}
+      </li>)}</ol> : <p className="tray-empty">Nenhum ativo selecionado. Busque acima ou use {shortcut}.</p>}
       <div className="tray-foot">
         {unaddedFavorites.length > 0 && selection.length < MAX_SELECTION && (
           <button type="button" onClick={addFavorites}>★ Favoritos (+{Math.min(unaddedFavorites.length, MAX_SELECTION - selection.length)})</button>
@@ -474,12 +524,23 @@ export default function Shell({ children }: { children: ReactNode }) {
   const { session, setSelection, loading, openTutorial } = useApp();
   const [market, setMarket] = useState<Market>({ strip: null, failed: false });
   const [busy, setBusy] = useState(false);
+  // The 2px top-bar line only shows after 180ms of continuous work and stays 320ms once shown,
+  // so quick requests never flash and the bar never strobes. Timed in JS, not CSS delay.
+  const [lineVisible, setLineVisible] = useState(false);
   const [menu, setMenu] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const [compact, setCompact] = useState(false);
   const [flash, setFlash] = useState<Flash | null>(null);
   const view = views.find(item => item.href === pathname);
   useEffect(() => subscribeActivity(setBusy), []);
+  useEffect(() => {
+    if (busy) {
+      const timer = window.setTimeout(() => setLineVisible(true), 180);
+      return () => window.clearTimeout(timer);
+    }
+    const timer = window.setTimeout(() => setLineVisible(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [busy]);
   useEffect(() => {
     const query = window.matchMedia("(max-width: 900px)");
     const sync = () => setCompact(query.matches);
@@ -512,7 +573,7 @@ export default function Shell({ children }: { children: ReactNode }) {
       if (event.target instanceof Element && event.target.closest("dialog[open]")) return;
       const typing = event.target instanceof Element && !!event.target.closest("input, textarea, select, [contenteditable='true']");
       const viewIndex = /^F[1-5]$/.test(event.key) ? Number(event.key.slice(1)) - 1 : event.altKey && !event.ctrlKey && !event.metaKey && /^Digit[1-5]$/.test(event.code) ? Number(event.code.slice(5)) - 1 : -1;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); focusStockSearch(); }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); focusCommandSearch(); }
       else if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) { event.preventDefault(); focusStockSearch(); }
       else if (viewIndex >= 0 && !event.shiftKey) { event.preventDefault(); router.push(views[viewIndex].href); }
     };
@@ -541,7 +602,7 @@ export default function Shell({ children }: { children: ReactNode }) {
     catch (reason) { setFlash({ text: reason instanceof Error ? reason.message : String(reason), tone: "negative" }); }
   }
   return <MarketContext value={market}>
-    <div className="mesa" data-menu={menu ? "open" : undefined}>
+    <div className="mesa" data-menu={menu ? "open" : undefined} data-busy={lineVisible ? "true" : undefined}>
       <a className="skip-link" href="#conteudo">Pular para o conteúdo</a>
       <header className="cmd" onKeyDown={event => {
         if (!menu || event.key !== "Escape" || event.defaultPrevented) return;
@@ -551,7 +612,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         setMenu(false);
         menuButton.current?.focus();
       }}>
-        <Link href="/" className="cmd-brand" aria-label="B3Lab, Início"><span>B3</span>LAB<i aria-hidden="true" /></Link>
+        <Link href="/" className="cmd-brand" aria-label="B3Lab, Início"><BrandMark /><span className="cmd-word"><b>B3</b>Lab</span></Link>
         <CommandSearch onFlash={showFlash} compact={compact} />
         <button ref={menuButton} type="button" className="cmd-menu" aria-expanded={menu} aria-controls="cmd-drawer" onClick={() => setMenu(value => !value)}>{menu ? "Fechar" : "Menu"}</button>
         <div className="cmd-drawer" id="cmd-drawer">
@@ -562,6 +623,7 @@ export default function Shell({ children }: { children: ReactNode }) {
               {!ready && <small className="cmd-req">{view.requirement}</small>}
             </Link>;
           })}</nav>
+          <button type="button" className="cmd-tutorial" onClick={() => { setMenu(false); openTutorial(); }}>Ver tutorial</button>
           <SelectionChips onFlash={showFlash} />
           <Clock />
         </div>

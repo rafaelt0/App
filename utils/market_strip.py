@@ -298,12 +298,23 @@ def tesouro_item(key, label, maturity, lines):
     return macro_entry(key, label, value, date, "Tesouro Transparente, taxa de compra", "Tesouro, real a.a.", change, change_note)
 
 
+def _call_with_meta(function, *args):
+    """Invoke a cached provider and capture its exact freshness atomically."""
+    reader = getattr(function, "call_with_freshness", None)
+    if reader is not None:
+        return reader(*args)
+    value = function(*args)
+    meta = _snapshot_metadata(function, *args)
+    return value, meta
+
+
 def _quotes():
     try:
-        return get_market_quotes()
+        (items, missing), meta = _call_with_meta(get_market_quotes)
+        return items, missing, meta
     except Exception:
         logger.warning("Yahoo quotes unavailable for the market strip", exc_info=True)
-        return [], [quote[1] for quote in QUOTES]
+        return [], [quote[1] for quote in QUOTES], {"fetched_at": None, "age_seconds": None, "stale": True, "error": "unavailable"}
 
 
 def _selic(today):
@@ -353,13 +364,60 @@ def _macro(entry, today):
     return items, [label for label, item in zip(labels, items) if item is None]
 
 
+def _snapshot_metadata(function, *args):
+    """Cached source freshness when the function exposes it (plain test doubles may not)."""
+    reader = getattr(function, "freshness", None)
+    if reader is None:
+        return {"fetched_at": None, "age_seconds": None, "stale": False, "error": None}
+    return reader(*args)
+
+
+def _macro_snapshots(today):
+    """Cached macro calls behind the strip, with the arguments each one was requested with."""
+    return (
+        (get_macro_series, (SELIC_SERIES, today, _SELIC_WINDOW_DAYS)),
+        (get_macro_series, (IPCA_SERIES, today, _IPCA_WINDOW_DAYS)),
+        (get_focus_annual, ("IPCA", today.year)),
+        (get_focus_annual, ("Selic", today.year)),
+        (get_focus_inflation_12m, ()),
+        (get_tesouro_rates, ()),
+    )
+
+
+def _freshness(today, quote_meta=None):
+    """Real fetch time of the quotes on the tape plus whether any source was served stale.
+
+    The strip used to stamp ``now()``, which claimed fresh data even when a
+    provider had failed and only its last cached snapshot answered. The quote
+    snapshot labels the tape; when quotes never arrived, the oldest macro
+    snapshot that did answer is reported instead. When nothing was cached,
+    ``updated_at`` is ``None`` rather than a fabricated current timestamp.
+    """
+    quote = quote_meta if quote_meta is not None else _snapshot_metadata(get_market_quotes)
+    macro = [_snapshot_metadata(function, *args) for function, args in _macro_snapshots(today)]
+    stale = bool(quote["stale"] or quote["error"]) or any(source["stale"] or source["error"] for source in macro)
+    if quote["fetched_at"]:
+        return quote["fetched_at"], stale
+    snapshots = [source for source in macro if source["fetched_at"]]
+    if snapshots:
+        oldest = max(snapshots, key=lambda source: source["age_seconds"] or 0)
+        return oldest["fetched_at"], stale
+    return None, True
+
+
 def market_strip():
     """Quotes first, then macro; failed sources listed as missing."""
     today = datetime.date.today()
     with ThreadPoolExecutor(max_workers=len(MACRO) + 1) as pool:
         quotes = pool.submit(_quotes)
         macro = list(pool.map(lambda entry: _macro(entry, today), MACRO))
-        quote_items, missing = quotes.result()
+        raw_quotes = quotes.result()
+        if len(raw_quotes) == 3:
+            quote_items, missing, quote_meta = raw_quotes
+        else:
+            quote_items, missing = raw_quotes
+            quote_meta = None
     items = quote_items + [item for built, _ in macro for item in built if item is not None]
     missing = missing + [label for _, labels in macro for label in labels]
-    return {"items": items, "missing": missing, "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+    updated_at, stale = _freshness(today, quote_meta=quote_meta)
+    return {"items": items, "missing": missing, "updated_at": updated_at, "stale": stale}

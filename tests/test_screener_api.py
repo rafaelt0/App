@@ -369,6 +369,63 @@ def test_catalog_live_quotes_replace_reference_prices_and_keep_reference_labels(
     assert all(row["source"] == screener.REFERENCE_SOURCE and row["quote_date"] is None for row in offline["rows"])
 
 
+def test_b3_frame_is_normalized_once_per_raw_snapshot(screener_api, monkeypatch):
+    client, _ = screener_api
+    screener._normalized_frames.clear()
+    calls = []
+    original = screener.normalize_market
+
+    def counted(raw):
+        calls.append(1)
+        return original(raw)
+
+    monkeypatch.setattr(screener, "normalize_market", counted)
+    monkeypatch.setattr(screener, "get_full_market_data", market_frame)
+
+    first = client.post("/api/screener/query", json={"criteria": {"liq2m_min": 1_000_000}})
+    second = client.post("/api/screener/query", json={"criteria": {"roe_min": 0.12},
+                                                      "sort": {"field": "pl", "direction": "asc"}})
+
+    assert first.status_code == second.status_code == 200
+    assert len(calls) == 1, "slider and sort tweaks on the same snapshot must reuse the normalized frame"
+    assert [row["ticker"] for row in second.json()["rows"]] == ["ZERO3", "AAA3", "BBB4"]
+
+
+def test_all_asset_class_reports_each_degraded_sub_provider(screener_api, monkeypatch):
+    client, _ = screener_api
+
+    def offline():
+        raise RuntimeError("provider offline")
+
+    monkeypatch.setattr(screener, "get_full_market_data", market_frame)
+    monkeypatch.setattr(screener, "get_fii_market_data", offline)
+    monkeypatch.setattr(screener, "get_us_market_data", offline)
+    monkeypatch.setattr(screener, "get_yahoo_quotes", lambda symbols: {})
+
+    response = client.post("/api/screener/query", json={"asset_class": "all"})
+    assert response.status_code == 200
+    body = response.json()
+    degraded = {item["source"]: item for item in body["degraded_sources"]}
+
+    assert "Fundamentus · ações B3" not in degraded
+    assert "Fundamentus · FIIs" in degraded and "Yahoo Finance · ações EUA" in degraded
+    assert all(item["reason"] == "provider offline" for item in degraded.values())
+    assert "ZERO3" in {row["ticker"] for row in body["rows"]}, "healthy B3 rows stay available while other sources degrade"
+
+
+def test_all_asset_class_without_failures_reports_an_empty_degraded_list(screener_api, monkeypatch):
+    client, _ = screener_api
+    monkeypatch.setattr(screener, "get_full_market_data", market_frame)
+    monkeypatch.setattr(screener, "get_fii_market_data", lambda: fii_frame())
+    monkeypatch.setattr(screener, "get_us_market_data", lambda: us_frame())
+    monkeypatch.setattr(screener, "get_yahoo_quotes", lambda symbols: {})
+
+    body = client.post("/api/screener/query", json={"asset_class": "all"}).json()
+
+    assert body["degraded_sources"] == []
+    assert "indisponíveis" not in body["source"]
+
+
 def test_fii_screener_merges_catalog_funds_missing_from_live_table(screener_api, monkeypatch):
     client, _ = screener_api
     monkeypatch.setattr(screener, "get_fii_market_data", lambda: fii_frame())

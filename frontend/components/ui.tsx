@@ -15,7 +15,7 @@ export type Signal = "positive" | "negative" | "warning" | "neutral" | "info";
  */
 export type Metric = { label: string; value: number | string | null; unit?: Unit; currency?: string; digits?: number; compact?: boolean; signed?: boolean; status?: Signal; classification?: string | null; help?: string; trend?: number[]; meter?: number };
 /** `signed` colours a change or return by its sign; `plus` only writes the + of a signed score that is not a price move. */
-export type Column = { key: string; label: string; unit?: Unit; unitKey?: string; currency?: string; digits?: number; signed?: boolean; plus?: boolean; compact?: boolean };
+export type Column = { key: string; label: string; unit?: Unit; unitKey?: string; currency?: string; digits?: number; signed?: boolean; plus?: boolean; compact?: boolean; sortable?: boolean };
 
 const minus = "−";
 
@@ -40,17 +40,17 @@ export function relativeAge(value: string, now = Date.now()): string {
   return `há ${days} ${days === 1 ? "dia" : "dias"}`;
 }
 
-/** Same text as formatValue, with the currency or unit symbol set apart so large figures read first. */
-export function ValueText({ value, unit = "number", digits = 2, currency = "BRL", compact = false }: { value: unknown; unit?: Unit; digits?: number; currency?: string; compact?: boolean }) {
-  const text = compact ? formatCompactValue(value, unit, 1, currency) : formatValue(value, unit, digits, currency);
-  const exact = compact ? formatValue(value, unit, unit === "money" ? Math.max(2, digits) : digits, currency) : text;
+/** Same text as formatValue, with the currency or unit symbol set apart so large figures read first. `signed` writes the + of a return or change. */
+export function ValueText({ value, unit = "number", digits = 2, currency = "BRL", compact = false, signed = false }: { value: unknown; unit?: Unit; digits?: number; currency?: string; compact?: boolean; signed?: boolean }) {
+  const text = compact ? formatCompactValue(value, unit, 1, currency, signed) : formatValue(value, unit, digits, currency, signed);
+  const exact = compact ? formatValue(value, unit, unit === "money" ? Math.max(2, digits) : digits, currency, signed) : text;
   if (compact && exact !== text) return <span title={exact} aria-label={exact}>{text}</span>;
   if (typeof value !== "number" || !Number.isFinite(value) || unit === "text") return <>{text}</>;
   if (unit === "money") {
-    const parts = new Intl.NumberFormat("pt-BR", { style: "currency", currency, signDisplay: "negative", minimumFractionDigits: digits, maximumFractionDigits: digits }).formatToParts(value);
-    const sign = parts.filter(part => part.type === "minusSign").map(() => minus).join("");
+    const parts = new Intl.NumberFormat("pt-BR", { style: "currency", currency, signDisplay: signed ? "exceptZero" : "negative", minimumFractionDigits: digits, maximumFractionDigits: digits }).formatToParts(value);
+    const sign = parts.filter(part => part.type === "minusSign" || part.type === "plusSign").map(part => part.type === "plusSign" ? "+" : minus).join("");
     const symbol = parts.filter(part => part.type === "currency").map(part => part.value).join("");
-    const body = parts.filter(part => !["minusSign", "currency", "literal"].includes(part.type)).map(part => part.value).join("");
+    const body = parts.filter(part => !["minusSign", "plusSign", "currency", "literal"].includes(part.type)).map(part => part.value).join("");
     return <>{sign}<span className="value-unit">{symbol}</span>{body}</>;
   }
   const suffix = unit === "fraction" ? "%" : unit === "percent" ? "%" : unit === "multiple" ? "×" : "";
@@ -86,30 +86,31 @@ export function useMedia(query: string): boolean {
   return matches;
 }
 
-/** A titled tile of the desk grid. On narrow screens the title bar collapses and expands the body. */
+/** A titled tile of the desk grid. On narrow screens the title bar collapses and expands the body. The collapsed state is driven in CSS through `data-narrow-collapsed` / `data-open`, so the first mobile paint is already collapsed, and the body stays mounted so observers inside it still attach. */
 export function Pane({ title, meta, actions, children, className, area, id, flush = false, narrowCollapsed = false }: { title: ReactNode; meta?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; area?: string; id?: string; flush?: boolean; narrowCollapsed?: boolean }) {
   const titleId = useId();
   const narrow = useMedia("(max-width: 900px)");
-  const [collapsed, setCollapsed] = useState(narrowCollapsed);
-  useEffect(() => setCollapsed(narrowCollapsed), [narrowCollapsed]);
-  const hidden = narrow && collapsed;
-  return <section id={id} className={`pane${className ? ` ${className}` : ""}`} style={area ? { gridArea: area } : undefined} aria-labelledby={titleId} data-collapsed={hidden || undefined}>
+  const [open, setOpen] = useState(!narrowCollapsed);
+  useEffect(() => setOpen(!narrowCollapsed), [narrowCollapsed]);
+  return <section id={id} className={`pane${className ? ` ${className}` : ""}`} style={area ? { gridArea: area } : undefined} aria-labelledby={titleId} data-narrow-collapsed={narrowCollapsed ? "true" : undefined} data-open={open ? "true" : "false"}>
     <header className="pane-bar">
-      <h2 id={titleId}>{narrow ? <button type="button" aria-expanded={!hidden} onClick={() => setCollapsed(value => !value)}><span aria-hidden="true" className="pane-caret">{hidden ? "▸" : "▾"}</span>{title}</button> : title}</h2>
+      <h2 id={titleId}>{narrow ? <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}><span aria-hidden="true" className="pane-caret">{open ? "▾" : "▸"}</span>{title}</button> : title}</h2>
       {meta && <span className="pane-meta">{meta}</span>}
       {actions && <div className="pane-actions">{actions}</div>}
     </header>
-    {!hidden && <div className={`pane-body${flush ? " is-flush" : ""}`}>{children}</div>}
+    <div className={`pane-body${flush ? " is-flush" : ""}`}>{children}</div>
   </section>;
 }
 
 /** Words for a qualitative status when Python gives no label of its own. */
 const statusWords: Partial<Record<Signal, string>> = { positive: "Favorável", warning: "Atenção", negative: "Alerta" };
-/** Qualitative tags stay off the direction palette: neutral when fine, amber outline for attention, amber fill for alert. */
-const verdictTone = (status?: Signal) => status === "negative" ? "alert" : status === "warning" ? "attention" : "plain";
+/** Qualitative tags stay off the direction palette: neutral when fine, tinted attention and alert otherwise. The glyph is decorative and lives in the DOM, so the text alone carries the meaning. */
+const verdictTone = (status?: Signal) => status === "negative" ? "alert" : status === "warning" ? "attention" : status === "positive" ? "plain-pos" : "plain";
+const verdictGlyph = (status?: Signal) => status === "negative" ? "✕" : status === "warning" ? "!" : status === "positive" ? "✓" : "•";
 export function Verdict({ status, children }: { status?: Signal; children?: ReactNode }) {
   const text = children ?? (status ? statusWords[status] : undefined);
-  return text ? <span className={`verdict is-${verdictTone(status)}`}>{text}</span> : null;
+  if (!text) return null;
+  return <span className={`verdict is-${verdictTone(status)}`}><span className="verdict-glyph" aria-hidden="true">{verdictGlyph(status)}</span>{" "}{text}</span>;
 }
 /** Python's heuristic diagnostics as tagged lines: the tag names the severity in words, the text explains it. */
 export function Diagnostics({ items }: { items: { text: string; status: Signal }[] }) {
@@ -124,7 +125,7 @@ export function Metrics({ items, size = "md" }: { items: Metric[]; size?: "lg" |
       <dt>{item.label}</dt>
       <dd className={`kv-value${direction ? ` is-${direction}` : ""}`}>
         {direction && <span className="kv-glyph" aria-hidden="true">{direction === "positive" ? "▲" : "▼"}</span>}
-        <ValueText value={item.value} unit={item.unit} digits={item.digits} currency={item.currency} compact={item.compact} />
+        <ValueText value={item.value} unit={item.unit} digits={item.digits} currency={item.currency} compact={item.compact} signed={item.signed} />
         {verdict && <Verdict status={item.status}>{verdict}</Verdict>}
       </dd>
       {item.trend && <dd className="kv-spark"><Sparkline values={item.trend} tone={direction ?? "info"} /></dd>}
@@ -169,7 +170,7 @@ function compareRows(a: object, b: object, key: string, direction: 1 | -1): numb
   if (typeof x === "number" && typeof y === "number") return (x - y) * direction;
   return String(x).localeCompare(String(y), "pt-BR") * direction;
 }
-/** Dense sortable table. `extremes` marks the largest and smallest value of each numeric column without judging direction. */
+/** Dense sortable table. `extremes` marks the largest and smallest value of each numeric column without judging direction. Numeric columns sort descending first, text columns ascending first, and a third click restores the server order; `sortable: false` on a column opts it out. */
 export function Table<T extends object>({ columns, rows, rowKey = "ticker", caption, sortable = false, extremes = false, swatch }: { columns: Column[]; rows: T[]; rowKey?: string; caption?: string; sortable?: boolean; extremes?: boolean; swatch?: (row: T) => string | undefined }) {
   const [sort, setSort] = useState<{ key: string; direction: 1 | -1 } | null>(null);
   const ordered = useMemo(() => sort ? [...rows].sort((a, b) => compareRows(a, b, sort.key, sort.direction)) : rows, [rows, sort]);
@@ -182,12 +183,23 @@ export function Table<T extends object>({ columns, rows, rowKey = "ticker", capt
     }
     return result;
   }, [columns, extremes, rows]);
-  const toggle = (key: string) => setSort(current => current?.key === key ? { key, direction: current.direction === 1 ? -1 : 1 } : { key, direction: 1 });
+  const toggle = (column: Column) => setSort(current => {
+    const first = (isNumericColumn(column) ? -1 : 1) as 1 | -1;
+    if (!current || current.key !== column.key) return { key: column.key, direction: first };
+    if (current.direction === first) return { key: column.key, direction: (first === 1 ? -1 : 1) as 1 | -1 };
+    return null;
+  });
   return <ScrollX label={caption ?? "Tabela de dados"}><table className="grid"><thead><tr>{columns.map(column => {
     const numeric = isNumericColumn(column);
+    const canSort = sortable && column.sortable !== false;
     const direction = sort?.key === column.key ? sort.direction : undefined;
+    const icon = direction === undefined ? "" : direction === 1 ? "▲" : "▼";
     return <th key={column.key} scope="col" className={numeric ? "num" : undefined} aria-sort={direction === undefined ? undefined : direction === 1 ? "ascending" : "descending"}>
-      {sortable && numeric ? <button type="button" className="th-sort" onClick={() => toggle(column.key)}>{column.label}<span aria-hidden="true">{direction === undefined ? "" : direction === 1 ? " ▲" : " ▼"}</span></button> : column.label}
+      {canSort ? <button type="button" className="th-sort" data-active={direction === undefined ? undefined : "true"} style={numeric ? { justifyContent: "flex-end" } : undefined} onClick={() => toggle(column)}>
+        {numeric && direction !== undefined && <span aria-hidden="true">{icon}</span>}
+        {column.label}
+        {!numeric && direction !== undefined && <span aria-hidden="true">{icon}</span>}
+      </button> : column.label}
     </th>;
   })}</tr></thead><tbody>{ordered.map((row, index) => {
     const values = row as Record<string, unknown>;
@@ -202,10 +214,11 @@ export function Table<T extends object>({ columns, rows, rowKey = "ticker", capt
       const shown = column.compact ? formatCompactValue(value, unit, 1, currency, column.signed || column.plus) : exact;
       const bound = bounds.get(column.key);
       const extreme = bound && finiteNumber(value) && bound.max !== bound.min ? value === bound.max ? "max" : value === bound.min ? "min" : null : null;
-      const signedTone = column.signed && finiteNumber(value) ? value > 0 ? " is-pos" : value < 0 ? " is-neg" : "" : "";
+      const direction = column.signed && finiteNumber(value) && value !== 0 ? value > 0 ? "positive" : "negative" : null;
       const Cell = columnIndex === 0 ? "th" : "td";
-      return <Cell key={column.key} scope={columnIndex === 0 ? "row" : undefined} className={`${isNumericColumn(column) ? "num" : ""}${extreme ? ` is-${extreme}` : ""}${signedTone}`.trim() || undefined}>
+      return <Cell key={column.key} scope={columnIndex === 0 ? "row" : undefined} className={`${isNumericColumn(column) ? "num" : ""}${extreme ? ` is-${extreme}` : ""}${direction ? ` is-${direction === "positive" ? "pos" : "neg"}` : ""}`.trim() || undefined}>
         {columnIndex === 0 && color && <i className="swatch" style={{ background: color }} aria-hidden="true" />}
+        {direction && <span className="kv-glyph" aria-hidden="true">{direction === "positive" ? "▲" : "▼"}</span>}
         {shown === exact ? shown : <span title={exact} aria-label={exact}>{shown}</span>}
         {extreme && <span className="extreme" title={extreme === "max" ? "Maior valor da coluna" : "Menor valor da coluna"}><span aria-hidden="true">{extreme === "max" ? "▴" : "▾"}</span><span className="visually-hidden">{extreme === "max" ? " (maior da coluna)" : " (menor da coluna)"}</span></span>}
       </Cell>;
@@ -217,7 +230,15 @@ export function Notice({ children, tone = "info" }: { children: ReactNode; tone?
   return <div className={`note is-${tone}`} role={tone === "negative" ? "alert" : undefined}><b className="note-glyph" aria-hidden="true">{noticeGlyphs[tone]}</b><div className="note-body">{children}</div></div>;
 }
 export function Loading({ children }: { children?: ReactNode }) {
-  return <div className="load" role="status" aria-live="polite"><span className="load-bar" aria-hidden="true" /><p>{children ?? "Carregando dados para a análise."}</p></div>;
+  return <div className="load" role="status" aria-live="polite"><span className="loading-ring" aria-hidden="true" /><p>{children ?? "Carregando dados para a análise."}</p></div>;
+}
+/** A previous result kept on screen while the next analysis runs: the bar names the stale reason and offers the one action that refreshes it. */
+export function StaleBar({ message, actionLabel, onAction, busy }: { message: string; actionLabel?: string; onAction?: () => void; busy?: boolean }) {
+  return <div className="stale-bar">
+    {busy ? <span className="loading-ring" aria-hidden="true" /> : <span className="stale-bar-glyph" aria-hidden="true">↻</span>}
+    <p role="status" aria-live="polite">{message}</p>
+    {actionLabel && onAction && <button type="button" className="stale-action" onClick={onAction} disabled={busy}>{actionLabel}</button>}
+  </div>;
 }
 /** Empty slot of the desk: what will appear here and the one action that fills it. */
 export function Idle({ children, action }: { children: ReactNode; action?: ReactNode }) {

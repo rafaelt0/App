@@ -241,6 +241,69 @@ def test_session_change_uses_the_adjacent_close_and_skips_gaps():
     assert market_data.session_change(None, 10.0) is None
 
 
+def test_yahoo_info_sets_an_explicit_timeout_without_wrapping_singleton_repeatedly(monkeypatch):
+    record = []
+
+    class SharedData:
+        def get_raw_json(self, url, params=None, timeout=30):
+            record.append(timeout)
+            return {"symbol": "AAPL"}
+
+    shared = SharedData()
+
+    class Ticker:
+        def __init__(self, symbol):
+            self._data = shared
+
+        @property
+        def info(self):
+            return self._data.get_raw_json("https://query2.finance.yahoo.com/v10/finance/quoteSummary/AAPL", timeout=30)
+
+    monkeypatch.setattr(market_data.yf, "Ticker", Ticker)
+    for _ in range(50):
+        assert market_data._yahoo_info("AAPL") == {"symbol": "AAPL"}
+    assert len(record) == 50 and max(record) <= market_data._YF_INFO_TIMEOUT_SECONDS
+    # Unrelated callers sharing the same YfData singleton keep their own timeout.
+    shared.get_raw_json("https://query2.finance.yahoo.com/other", timeout=30)
+    assert record[-1] == 30
+
+
+def test_fundamentus_fetch_sets_an_explicit_timeout(monkeypatch):
+    import fundamentus.resultado as resultado
+
+    calls = []
+    monkeypatch.setattr(resultado, "get_resultado_raw", lambda: resultado.requests.get("http://example.test/resultado.php"))
+    monkeypatch.setattr(market_data.requests, "get", lambda url, **kwargs: calls.append(kwargs) or "html")
+
+    assert market_data._resultado_raw() == "html"
+    assert calls == [{"timeout": market_data._FUNDAMENTUS_TIMEOUT_SECONDS}]
+    assert resultado.requests is market_data.requests, "the scraper module must be restored after the fetch"
+
+
+def test_spark_batches_reuse_one_session_and_stay_deterministic(monkeypatch):
+    symbols = tuple(f"SYM{index}" for index in range(45))
+    sessions = []
+    barrier = threading.Barrier(3, timeout=5)
+    lock = threading.Lock()
+
+    def fetch(url, *, params, session, **kwargs):
+        with lock:
+            sessions.append(id(session))
+        names = params["symbols"].split(",")
+        barrier.wait()
+        rows = [{"symbol": name, "response": [{"meta": {"symbol": name}}]} for name in names]
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"spark": {"result": rows}})
+
+    monkeypatch.setattr(market_data, "_fetch_public_market_data", fetch)
+    batches = list(market_data._spark_batches(symbols, "quotes"))
+
+    assert len(sessions) == 3 and len(set(sessions)) == 1, "batches must share one HTTP session"
+    assert not barrier.broken, "batches must reach the barrier concurrently"
+    expected = [name for offset in range(0, len(symbols), market_data.SPARK_BATCH_SIZE)
+                for name in sorted(symbols[offset:offset + market_data.SPARK_BATCH_SIZE])]
+    assert [symbol for symbol, _ in batches] == expected, "output order stays deterministic"
+
+
 def test_yahoo_moves_quote_the_last_session_and_drop_invalid_rows(monkeypatch):
     def row(symbol, price, closes, currency="BRL", hint=2, stamp=1795120200):
         return {"symbol": symbol, "response": [{"meta": {

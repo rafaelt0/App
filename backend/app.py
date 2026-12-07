@@ -38,7 +38,16 @@ _capacity = asyncio.Semaphore(2)
 # so a first visit's parallel requests do not each mint their own cookie.
 PUBLIC_ROUTES = {("GET", "/api/universe"), ("GET", "/api/universe/search"), ("GET", "/api/universe/liquidity"),
                  ("GET", "/api/universe/changes"), ("GET", "/api/market/strip"), ("GET", "/api/market/quotes"),
-                 ("GET", "/api/stress/presets"), ("POST", "/api/news/market")}
+                 ("GET", "/api/stress/presets"), ("GET", "/api/screener/config"), ("POST", "/api/news/market")}
+PUBLIC_SHORT_CACHE = "public, max-age=30, stale-while-revalidate=120"
+PUBLIC_LONG_CACHE = "public, max-age=300, stale-while-revalidate=600"
+_PUBLIC_LONG_CACHE_PATHS = {"/api/universe", "/api/screener/config"}
+_CAPACITY_RETRY_AFTER = "5"
+
+
+def public_cache_control(path: str) -> str:
+    """Short shared caching for public reads; owned routes never reach this."""
+    return PUBLIC_LONG_CACHE if path in _PUBLIC_LONG_CACHE_PATHS else PUBLIC_SHORT_CACHE
 
 
 def allowed_origin(origin: str | None) -> bool:
@@ -57,10 +66,15 @@ async def owned_requests(request: Request, call_next):
         return await call_next(request)
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         if request.headers.get("x-b3lab-request") != "1" or not allowed_origin(request.headers.get("origin")):
-            return JSONResponse({"detail": "Origem da solicitação não autorizada."}, status_code=403)
+            return JSONResponse({"detail": "Origem da solicitação não autorizada."}, status_code=403,
+                                headers={"Cache-Control": "no-store"})
     if (request.method, request.url.path) in PUBLIC_ROUTES:
         response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
+        # Only a successful shared read may leave the browser's private cache.
+        if request.method == "GET" and response.status_code == 200:
+            response.headers["Cache-Control"] = public_cache_control(request.url.path)
+        else:
+            response.headers["Cache-Control"] = "no-store"
         return response
     acquired = False
     ctx = None
@@ -74,7 +88,9 @@ async def owned_requests(request: Request, call_next):
                 await asyncio.wait_for(_capacity.acquire(), timeout=1)
                 acquired = True
             except TimeoutError:
-                return JSONResponse({"detail": "Duas análises já estão em execução. Tente novamente após a conclusão."}, status_code=503)
+                return JSONResponse({"detail": "Duas análises já estão em execução. Tente novamente após a conclusão."},
+                                    status_code=503, headers={"Retry-After": _CAPACITY_RETRY_AFTER,
+                                                              "Cache-Control": "no-store"})
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         cookie_token = issued or token
@@ -91,9 +107,11 @@ async def owned_requests(request: Request, call_next):
         return response
     except sqlite3.Error:
         logger.exception("Session persistence failed")
-        return JSONResponse({"detail": "Não foi possível acessar os dados desta sessão."}, status_code=503)
+        return JSONResponse({"detail": "Não foi possível acessar os dados desta sessão."}, status_code=503,
+                            headers={"Cache-Control": "no-store"})
     except HTTPException as exc:
-        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+        headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=headers)
     finally:
         if acquired:
             _capacity.release()
@@ -124,7 +142,7 @@ def portuguese_validation_message(error: dict) -> str:
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request: Request, exc: RequestValidationError):
     messages = dict.fromkeys(portuguese_validation_message(error) for error in exc.errors())
-    return JSONResponse({"detail": " ".join(messages)}, status_code=422)
+    return JSONResponse({"detail": " ".join(messages)}, status_code=422, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/health")
@@ -138,7 +156,8 @@ def health():
 async def unexpected_error(request: Request, exc: Exception):
     # Keeps an unexpected failure in the app's own error shape instead of a bare 500 page.
     logger.error("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
-    return JSONResponse({"detail": "Falha interna ao processar a solicitação. Tente novamente."}, status_code=500)
+    return JSONResponse({"detail": "Falha interna ao processar a solicitação. Tente novamente."}, status_code=500,
+                        headers={"Cache-Control": "no-store"})
 
 
 def session_payload(ctx):

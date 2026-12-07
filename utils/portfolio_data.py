@@ -4,6 +4,7 @@ import datetime
 import logging
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -22,7 +23,9 @@ _BCB_CDI_DAILY_SERIES = 12
 _BCB_TIMEOUT_SECONDS = 15
 # The BCB daily SGS endpoint rejects long date ranges, so CDI is requested in chunks.
 _BCB_MAX_WINDOW_DAYS = 1825
+_BCB_CDI_MAX_WORKERS = 4
 _FX_MAX_AGE = datetime.timedelta(days=4)
+_PROVIDER_MAX_WORKERS = 4
 
 
 def _download_close(tickers_yf, start_date, auto_adjust=True):
@@ -122,7 +125,8 @@ def bound_efficient_return(
 
 @cache_data(ttl=3600)
 def get_selic_rate():
-    taxa_selic = sgs.get(432, last=1)
+    # An explicit HTTP timeout keeps a hung BCB connection from pinning the analysis.
+    taxa_selic = sgs.get(432, last=1, timeout=_BCB_TIMEOUT_SECONDS)
     val = float(taxa_selic.iloc[-1, 0]) / 100
     if not (val >= 0 and val < float("inf")):
         raise ValueError(f"BCB returned invalid Selic value: {val!r}")
@@ -142,16 +146,24 @@ def get_cdi_daily_rates(start_date):
     # Margin so forward-filling can supply a rate for the first trading day.
     first = pd.Timestamp(start_date) - pd.Timedelta(days=10)
     last = pd.Timestamp(datetime.date.today())
-    rows = []
+    windows = []
     window_start = first
     while window_start <= last:
         window_end = min(window_start + pd.Timedelta(days=_BCB_MAX_WINDOW_DAYS - 1), last)
-        url = (
-            f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{_BCB_CDI_DAILY_SERIES}/dados"
-            f"?formato=json&dataInicial={window_start:%d/%m/%Y}&dataFinal={window_end:%d/%m/%Y}"
-        )
-        rows.extend(_fetch_bcb_series(url))
+        windows.append((window_start, window_end))
         window_start = window_end + pd.Timedelta(days=1)
+    urls = [
+        f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{_BCB_CDI_DAILY_SERIES}/dados"
+        f"?formato=json&dataInicial={window_start:%d/%m/%Y}&dataFinal={window_end:%d/%m/%Y}"
+        for window_start, window_end in windows
+    ]
+    # Each window is an independent BCB request; pool.map keeps the answer order.
+    if len(urls) > 1:
+        with ThreadPoolExecutor(max_workers=min(_BCB_CDI_MAX_WORKERS, len(urls))) as pool:
+            chunks = list(pool.map(_fetch_bcb_series, urls))
+    else:
+        chunks = [_fetch_bcb_series(url) for url in urls]
+    rows = [row for chunk in chunks for row in chunk]
     if not rows:
         raise ValueError("BCB retornou série CDI vazia.")
     dates = pd.to_datetime([row["data"] for row in rows], format="%d/%m/%Y")
@@ -220,6 +232,41 @@ def foreign_currency_groups(symbols):
     return groups, unsupported
 
 
+def _download_fx_rate(currency, start_date, auto_adjust):
+    """Fetch one currency's BRL reference series."""
+    fx_start = pd.Timestamp(start_date).date() - _FX_MAX_AGE if auto_adjust else start_date
+    fx = _download_close(fx_brl_symbol(currency), fx_start, auto_adjust=auto_adjust)
+    if isinstance(fx, pd.DataFrame):
+        fx = fx.iloc[:, 0]
+    return fx
+
+
+def _fx_rates(currency_groups, start_date, auto_adjust):
+    """Download every needed currency concurrently; a failed pair stays None.
+
+    Each pair keeps the shared Yahoo request lock, so the calls still serialize at
+    the provider; the pool only removes any per-pair bookkeeping from the wait.
+    """
+    def fetch(currency):
+        try:
+            return _download_fx_rate(currency, start_date, auto_adjust)
+        except Exception:
+            logger.warning(
+                "%s/BRL exchange rate unavailable; its prices cannot be valued in BRL",
+                currency,
+                exc_info=True,
+            )
+            return None
+
+    currencies = list(currency_groups)
+    if len(currencies) > 1:
+        with ThreadPoolExecutor(max_workers=min(_PROVIDER_MAX_WORKERS, len(currencies))) as pool:
+            rates = list(pool.map(fetch, currencies))
+    else:
+        rates = [fetch(currency) for currency in currencies]
+    return dict(zip(currencies, rates))
+
+
 def _convert_foreign_columns_to_brl(
     prices: pd.DataFrame,
     currency_symbols: dict[str, list[str]],
@@ -238,27 +285,20 @@ def _convert_foreign_columns_to_brl(
             ", ".join(stale),
         )
         result = result.drop(columns=stale)
+    groups = {}
     for currency, symbols in currency_symbols.items():
         columns = result.columns.intersection(symbols)
         if columns.empty:
             continue
-        fx_symbol = fx_brl_symbol(currency)
-        if fx_symbol is None:
+        if fx_brl_symbol(currency) is None:
             logger.warning("%s has no supported BRL exchange rate; dropping %s", currency, ", ".join(columns))
             result = result.drop(columns=columns)
             continue
-        try:
-            fx_start = pd.Timestamp(start_date).date() - _FX_MAX_AGE if auto_adjust else start_date
-            fx = _download_close(fx_symbol, fx_start, auto_adjust=auto_adjust)
-            if isinstance(fx, pd.DataFrame):
-                fx = fx.iloc[:, 0]
-        except Exception:
-            logger.warning(
-                "%s/BRL exchange rate unavailable; %s prices cannot be valued in BRL",
-                currency,
-                currency,
-                exc_info=True,
-            )
+        groups[currency] = columns
+    rates = _fx_rates(groups, start_date, auto_adjust) if groups else {}
+    for currency, columns in groups.items():
+        fx = rates.get(currency)
+        if fx is None:
             result = result.drop(columns=columns)
             continue
         fx = fx.loc[fx.gt(0) & fx.lt(float("inf"))].sort_index()
@@ -296,23 +336,33 @@ def get_portfolio_prices(tickers_yf, start_date):
     if not synthetic and not currency_groups and not unsupported and not treasury:
         return _download_close(tickers_yf, start_date)
 
-    y_prices = pd.DataFrame()
-    if yahoo_syms:
-        raw = _download_close(tuple(yahoo_syms), start_date)
-        if isinstance(raw, pd.Series):
-            raw = raw.to_frame(name=yahoo_syms[0])
-        y_prices = raw
+    needs_cdi = any(
+        (parse_fixed_income_asset(symbol) or {"kind": "cdi_pct"})["kind"] in {"cdi_pct", "cdi_spread", "poupanca"}
+        for symbol in synthetic
+    )
+    # Yahoo, Tesouro Transparente and BCB are independent providers: start them together
+    # and join afterwards so the request costs the slowest source instead of their sum.
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="portfolio-source") as pool:
+        yahoo_future = pool.submit(_download_close, tuple(yahoo_syms), start_date) if yahoo_syms else None
+        treasury_future = pool.submit(treasury_prices, treasury, start_date, adjusted=True) if treasury else None
+        cdi_future = pool.submit(get_cdi_daily_rates, start_date) if needs_cdi else None
 
-    treasury_close = treasury_prices(treasury, start_date, adjusted=True) if treasury else pd.DataFrame()
-    combined = pd.concat([y_prices, treasury_close], axis=1).sort_index()
-    if synthetic:
+        y_prices = pd.DataFrame()
+        if yahoo_future is not None:
+            raw = yahoo_future.result()
+            if isinstance(raw, pd.Series):
+                raw = raw.to_frame(name=yahoo_syms[0])
+            y_prices = raw
+        treasury_close = treasury_future.result() if treasury_future is not None else pd.DataFrame()
         cdi_rates = None
-        if any((parse_fixed_income_asset(symbol) or {"kind": "cdi_pct"})["kind"] in {"cdi_pct", "cdi_spread", "poupanca"}
-               for symbol in synthetic):
+        if cdi_future is not None:
             try:
-                cdi_rates = get_cdi_daily_rates(start_date)
+                cdi_rates = cdi_future.result()
             except Exception:
                 logger.debug("CDI daily rates unavailable for synthetic prices; using fallback rate", exc_info=True)
+
+    combined = pd.concat([y_prices, treasury_close], axis=1).sort_index()
+    if synthetic:
         s_prices = build_synthetic_fixed_income_prices(
             synthetic, start_date, index=combined.index if not combined.empty else None, cdi_rates=cdi_rates
         )

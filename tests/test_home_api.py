@@ -336,7 +336,7 @@ def test_selection_changed_during_fetch_cannot_publish(home_api, monkeypatch):
     assert response.status_code == 409 and "home" not in ctx.artifacts
 
 
-def test_analysis_io_failure_clears_caches_and_reports_retry(home_api, monkeypatch):
+def test_analysis_io_failure_does_not_wipe_process_shared_caches(home_api, monkeypatch):
     from utils import cache
     client, ctx, _ = home_api
     cleared = []
@@ -348,8 +348,102 @@ def test_analysis_io_failure_clears_caches_and_reports_retry(home_api, monkeypat
     monkeypatch.setattr(home, "get_fundamentus_data", failed)
     response = client.post("/api/home/analyze", json={"tickers": ctx.selection, "revision": 0})
     assert response.status_code == 503
-    assert "cache foi limpo" in response.json()["detail"] and cleared == [True]
+    assert "cache" not in response.json()["detail"].lower()
+    assert cleared == []
     assert "home" not in ctx.artifacts
+
+
+def test_sector_peers_load_concurrently_with_fundamentus_detail(home_api, monkeypatch):
+    import threading
+
+    client, ctx, _ = home_api
+    barrier = threading.Barrier(2, timeout=15)
+
+    def detail(tickers):
+        barrier.wait()
+        return detail_frame()
+
+    def peers():
+        barrier.wait()
+        return pd.DataFrame()
+
+    monkeypatch.setattr(home, "get_fundamentus_data", detail)
+    monkeypatch.setattr(home, "get_sector_peers", peers)
+    monkeypatch.setattr(home, "get_market_target_data", lambda ticker: {})
+    monkeypatch.setattr(home, "clear_fundamentus_cache", lambda: 0)
+
+    response = client.post("/api/home/analyze", json={"tickers": ctx.selection, "revision": 0})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["companies"][0]["ticker"] == "AAA3"
+
+
+def test_consensus_runs_concurrently_with_missing_history_fetch(home_api, monkeypatch):
+    import threading
+
+    client, ctx, _ = home_api
+    barrier = threading.Barrier(2, timeout=15)
+    arrived, guard = set(), threading.Lock()
+
+    def arrive(tag):
+        with guard:
+            first = tag not in arrived
+            arrived.add(tag)
+        if first:
+            barrier.wait()
+
+    def history(ticker, symbol=None):
+        arrive("history")
+        return {"ticker": ticker, "available": True, "source": "Yahoo Finance"}
+
+    def market(ticker):
+        arrive("market")
+        return {"price": 10, "target_mean": 12}
+
+    monkeypatch.setattr(home, "get_fundamentus_data", lambda tickers: detail_frame())
+    monkeypatch.setattr(home, "get_sector_peers", lambda: pd.DataFrame())
+    monkeypatch.setattr(home, "get_equity_history", history)
+    monkeypatch.setattr(home, "get_market_target_data", market)
+    monkeypatch.setattr(home, "clear_fundamentus_cache", lambda: 0)
+
+    response = client.post("/api/home/analyze", json={"tickers": ctx.selection, "revision": 0})
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert all(company["history"] for company in result["companies"])
+    assert result["consensus"]["rows"][0]["upside"] == pytest.approx(20)
+    assert arrived == {"history", "market"}
+
+
+def test_consensus_fetches_market_and_institutional_targets_in_parallel(monkeypatch):
+    import threading
+
+    barrier = threading.Barrier(2, timeout=15)
+    arrived, guard = set(), threading.Lock()
+
+    def arrive(tag):
+        with guard:
+            first = tag not in arrived
+            arrived.add(tag)
+        if first:
+            barrier.wait()
+
+    def market(ticker):
+        arrive(f"market-{ticker}")
+        return {"price": 10, "target_mean": 12}
+
+    def institutional(ticker, current_price=None, currency=None, company_name=None, asset_class=None):
+        arrive(f"inst-{ticker}")
+        return {"items": [], "sources": []}
+
+    monkeypatch.setattr(home, "get_market_target_data", market)
+    monkeypatch.setattr(home, "get_institutional_targets", institutional)
+
+    result = home.consensus(["AAA3", "BBB4"])
+
+    assert [row["ticker"] for row in result["rows"]] == ["AAA3", "BBB4"]
+    assert arrived == {"market-AAA3", "market-BBB4", "inst-AAA3", "inst-BBB4"}
+
 
 
 def test_consensus_refresh_only_evicts_analyzed_selection(home_api, monkeypatch):

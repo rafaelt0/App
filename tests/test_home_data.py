@@ -240,3 +240,52 @@ def test_build_analyst_synthesis_weights_categories_equally():
         },
     }
     assert synthesis["veredicto"] == "NEUTRO"
+
+
+def test_fundamentus_detail_fetch_sends_an_explicit_timeout_inside_the_request_lock(monkeypatch):
+    from types import SimpleNamespace
+
+    import pandas as pd
+    import requests as requests_module
+
+    from utils import home_data
+    from utils.market_data import FUNDAMENTUS_REQUEST_LOCK
+
+    observed = {}
+
+    class FakeRequests:
+        def get(self, url, **kwargs):
+            observed.update(url=url, timeout=kwargs.get("timeout"), locked=FUNDAMENTUS_REQUEST_LOCK.locked())
+            return SimpleNamespace(text="<html></html>", from_cache=False)
+
+    def get_papel(ticker):
+        home_data.fundamentus_detalhes.requests.get("http://fundamentus.com.br/detalhes.php", headers={})
+        return pd.DataFrame({"Papel": [ticker]})
+
+    monkeypatch.setattr(home_data, "requests", FakeRequests())
+    monkeypatch.setattr(home_data.fundamentus, "get_papel", get_papel)
+
+    result = home_data._fetch_one("WEGE3")
+
+    assert result is not None
+    assert observed == {
+        "url": "http://fundamentus.com.br/detalhes.php",
+        "timeout": home_data.FUNDAMENTUS_TIMEOUT_SECONDS,
+        "locked": True,
+    }
+    assert home_data.fundamentus_detalhes.requests is requests_module
+
+
+def test_fundamentus_detail_fetch_failure_is_isolated_and_restores_the_scraper(monkeypatch):
+    import requests as requests_module
+
+    from utils import home_data
+
+    def get_papel(ticker):
+        raise TimeoutError("fundamentus não respondeu")
+
+    monkeypatch.setattr(home_data.fundamentus, "get_papel", get_papel)
+
+    assert home_data._fetch_one("WEGE3") is None
+    assert home_data.fundamentus_detalhes.requests is requests_module
+    assert not home_data.FUNDAMENTUS_REQUEST_LOCK.locked()

@@ -1,4 +1,5 @@
 """Portfolio orchestration; optimizer and historical-return conventions are unchanged."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
 import uuid
@@ -104,7 +105,8 @@ def history(tickers, start):
     try:
         prices = price_frame(get_portfolio_prices(tuple(tickers), start), tickers)
     except Exception as exc:
-        raise HTTPException(422, f"Erro ao buscar cotações: {exc}. Verifique sua conexão e tente novamente.") from exc
+        # Yahoo/Tesouro/FX/BCB failing is a retryable upstream outage, not a bad selection.
+        raise HTTPException(503, f"Cotações indisponíveis no momento: {exc}. Tente novamente em instantes.") from exc
     if prices.empty:
         raise HTTPException(422, "Nenhuma cotação retornada para os ativos selecionados. Verifique os tickers e o período escolhido.")
     missing = [normalize_ticker(ticker) for ticker in tickers if ticker not in prices.columns or prices[ticker].isna().all()]
@@ -310,10 +312,19 @@ def sample_info(returns):
     return {"count": len(returns), "start": returns.index.min().date().isoformat(), "end": returns.index.max().date().isoformat()}
 
 
-def historical_risk_free(index, start, daily_rf, warnings):
+_UNSET = object()
+
+
+def historical_risk_free(index, start, daily_rf, warnings, prefetched_cdi=_UNSET):
     """Daily risk-free rates for historical metrics: CDI by date, else a flagged constant Selic."""
     try:
-        return align_daily_rates(get_cdi_daily_rates(start), index), "BCB SGS 12 (CDI diário, alinhado por data)"
+        if prefetched_cdi is _UNSET:
+            rates = get_cdi_daily_rates(start)
+        elif isinstance(prefetched_cdi, Exception):
+            raise prefetched_cdi
+        else:
+            rates = prefetched_cdi
+        return align_daily_rates(rates, index), "BCB SGS 12 (CDI diário, alinhado por data)"
     except Exception as exc:
         warnings.append(f"Não foi possível buscar o CDI diário no BCB ({exc}). Sharpe, Sortino e alfa históricos usam a Selic atual constante, que não reflete a taxa de cada dia.")
         return pd.Series(daily_rf, index=index), "Selic atual constante (CDI diário indisponível)"
@@ -371,7 +382,8 @@ def health_result(metrics, max_weight):
     return {"score": score, "coverage": coverage, "label": "Dados insuficientes" if score is None else "Favorável" if score >= 70 else "Intermediário" if score >= 40 else "Desfavorável", "diagnostics": diagnostics}
 
 
-def calculate_analysis(payload, prices, returns, weights, quotes, quote_failed, daily_rf, rf_source, warnings, label, mu, covariance):
+def calculate_analysis(payload, prices, returns, weights, quotes, quote_failed, daily_rf, rf_source, warnings, label, mu, covariance,
+                       *, prefetched_benchmark=_UNSET, prefetched_cdi=_UNSET):
     start = date.today() - timedelta(days=payload.lookback_days)
     daily = returns.dot(align_weights_to_columns(weights, returns.columns))
     has_treasury = any(ticker in TREASURY_TITLES for ticker in returns.columns)
@@ -381,7 +393,12 @@ def calculate_analysis(payload, prices, returns, weights, quotes, quote_failed, 
     mixed_calendar = has_treasury or bool(foreign_currencies)
     comparison_daily, benchmark_prices, benchmark = daily, None, None
     try:
-        benchmark_prices = get_benchmark_prices(start)
+        if prefetched_benchmark is _UNSET:
+            benchmark_prices = get_benchmark_prices(start)
+        elif isinstance(prefetched_benchmark, Exception):
+            raise prefetched_benchmark
+        else:
+            benchmark_prices = prefetched_benchmark
         comparison_prices = benchmark_prices
         if mixed_calendar and benchmark_prices is not None and not benchmark_prices.empty:
             # Keep foreign-market moves during B3 holidays without extending the benchmark past its last close.
@@ -396,7 +413,7 @@ def calculate_analysis(payload, prices, returns, weights, quotes, quote_failed, 
     if not available:
         warnings.append("Dados do IBOVESPA indisponíveis no momento; métricas relativas e análises que dependem do índice ficam indisponíveis. As métricas próprias do portfólio continuam disponíveis.")
     rf = (1 + daily_rf) ** 252 - 1
-    historical_rf, historical_rf_source = historical_risk_free(daily.index, start, daily_rf, warnings)
+    historical_rf, historical_rf_source = historical_risk_free(daily.index, start, daily_rf, warnings, prefetched_cdi=prefetched_cdi)
     excess = daily - historical_rf
     cumulative = (1 + daily).cumprod()
     value = cumulative * payload.capital
@@ -525,32 +542,56 @@ def analyze(payload: AnalyzeRequest, request: Request):
     required = [ticker for ticker in tickers if payload.manual_shares.get(normalize_ticker(ticker), 0) > 0] if payload.strategy == "manual" else tickers
     if not required:
         raise HTTPException(422, "A alocação manual precisa ter ao menos uma cota positiva.")
-    quotes, failed, manual_weights = {}, False, {}
-    if payload.strategy == "manual":
-        unsupported = [normalize_ticker(ticker) for ticker in required if not supports_share_allocation(ticker)]
-        if unsupported:
-            raise HTTPException(422, f"Alocação manual por cotas não se aplica a {', '.join(unsupported)} (renda fixa modelada ou cripto/commodities/câmbio). Zere as cotas desses ativos ou escolha outra estratégia.")
-        quotes, failed = trade_quotes(required)
-        missing = [normalize_ticker(ticker) for ticker in required if ticker not in quotes]
-        if failed or missing:
-            raise HTTPException(422, f"Não foi possível obter cotações atuais para {', '.join(missing or [t.removesuffix('.SA') for t in required])}; elas são necessárias para calcular os pesos por cotas.")
-        values = {ticker: payload.manual_shares[normalize_ticker(ticker)] * quotes[ticker][0] for ticker in required}
-        total = sum(values.values())
-        manual_weights = {ticker: values.get(ticker, 0.0) / total for ticker in tickers}
-    prices, returns = history(required, date.today() - timedelta(days=payload.lookback_days))
+    start = date.today() - timedelta(days=payload.lookback_days)
     modeled = modeled_history_notice(required)
     warnings = [modeled] if modeled else []
+    # Price history, Selic, daily CDI and IBOVESPA are independent providers: prefetching
+    # them together hides the slowest source behind the others. Each call keeps its own
+    # cache entry and its own fallback, so the analysis output is unchanged.
+    providers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="portfolio-provider")
     try:
-        daily_rf, rf_source = get_selic_rate(), "BCB SGS 432"
-    except Exception as exc:
-        daily_rf, rf_source = (1 + .1375) ** (1 / 252) - 1, "Referência 13,75% a.a. (BCB indisponível)"
-        warnings.append(f"Não foi possível buscar a taxa Selic no BCB ({exc}). Usando valor de referência: 13,75% a.a.")
+        selic_future = providers.submit(get_selic_rate)
+        cdi_future = providers.submit(get_cdi_daily_rates, start)
+        benchmark_future = providers.submit(get_benchmark_prices, start)
+        quotes, failed, manual_weights = {}, False, {}
+        if payload.strategy == "manual":
+            unsupported = [normalize_ticker(ticker) for ticker in required if not supports_share_allocation(ticker)]
+            if unsupported:
+                raise HTTPException(422, f"Alocação manual por cotas não se aplica a {', '.join(unsupported)} (renda fixa modelada ou cripto/commodities/câmbio). Zere as cotas desses ativos ou escolha outra estratégia.")
+            quotes, failed = trade_quotes(required)
+            missing = [normalize_ticker(ticker) for ticker in required if ticker not in quotes]
+            if failed:
+                raise HTTPException(503, f"Cotações indisponíveis no momento para {', '.join(missing or [t.removesuffix('.SA') for t in required])}; tente novamente.")
+            if missing:
+                raise HTTPException(422, f"Não foi possível obter cotações atuais para {', '.join(missing)}; elas são necessárias para calcular os pesos por cotas.")
+            values = {ticker: payload.manual_shares[normalize_ticker(ticker)] * quotes[ticker][0] for ticker in required}
+            total = sum(values.values())
+            manual_weights = {ticker: values.get(ticker, 0.0) / total for ticker in tickers}
+        prices, returns = providers.submit(history, required, start).result()
+        try:
+            daily_rf, rf_source = selic_future.result(), "BCB SGS 432"
+        except Exception as exc:
+            daily_rf, rf_source = (1 + .1375) ** (1 / 252) - 1, "Referência 13,75% a.a. (BCB indisponível)"
+            warnings.append(f"Não foi possível buscar a taxa Selic no BCB ({exc}). Usando valor de referência: 13,75% a.a.")
+        try:
+            prefetched_cdi = cdi_future.result()
+        except Exception as exc:
+            prefetched_cdi = exc
+        try:
+            prefetched_benchmark = benchmark_future.result()
+        except Exception as exc:
+            prefetched_benchmark = exc
+    finally:
+        providers.shutdown(wait=False, cancel_futures=True)
     rf = (1 + daily_rf) ** 252 - 1
     try:
         weights, label, mu, covariance = optimize(payload.strategy, returns, manual_weights, rf, payload.gamma, warnings)
         if payload.strategy != "manual":
             quotes, failed = trade_quotes([ticker for ticker, weight in weights.items() if weight > 0])
-        result = calculate_analysis(payload, prices, returns, weights, quotes, failed, daily_rf, rf_source, warnings, label, mu, covariance)
+        result = calculate_analysis(
+            payload, prices, returns, weights, quotes, failed, daily_rf, rf_source, warnings, label, mu, covariance,
+            prefetched_benchmark=prefetched_benchmark, prefetched_cdi=prefetched_cdi,
+        )
     except HTTPException:
         raise
     except Exception as exc:

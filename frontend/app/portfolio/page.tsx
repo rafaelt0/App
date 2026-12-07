@@ -6,14 +6,33 @@ import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp, type SelectionUpdate } f
 import StockPicker from "../../components/StockPicker";
 import Chart from "../../components/Chart";
 import { CapitalInput } from "../../components/CapitalInput";
-import { Diagnostics, ExportButton, formatValue, Idle, Loading, Metrics, Notice, Pane, Table, useMedia } from "../../components/ui";
+import { Diagnostics, ExportButton, formatValue, Idle, Loading, Metrics, Notice, Pane, StaleBar, Table, useMedia } from "../../components/ui";
 import { PortfolioPreview } from "../../components/Examples";
 import { tickerColor } from "../../components/Shell";
 import { ElapsedLoading, MonthlyReturns, runFacts, WeightList } from "../../components/PortfolioParts";
 import HurdlePanel from "../../components/HurdlePanel";
-import { api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
+import { getRevisionCache, invalidateCache, setRevisionCache } from "../../lib/clientCache";
 import { handoffTickers, period, strategies } from "../../lib/portfolio";
 import type { PortfolioInputs, PortfolioResult, StressResult, Strategy } from "../../lib/portfolio";
+
+/** Snapshot kept in the client cache, keyed by session revision, so returning to the page re-renders instantly. */
+type PortfolioSnapshot = {
+  inputs: PortfolioInputs;
+  windowChoice: string;
+  customDays: number;
+  loadedSelection: string;
+  result: PortfolioResult;
+  resultKey: string;
+  stressResult: StressResult | null;
+  longHistory: boolean;
+};
+
+const PORTFOLIO_CACHE_KEY = "portfolio:current";
+const defaultInputs: PortfolioInputs = { strategy: "min_volatility", capital: 10000, lookback_days: 730, manual_shares: {}, gamma: 1 };
+/** Upstream outages are retryable; the API already words them in Portuguese. */
+const retryableOutage = (cause: unknown) => cause instanceof ApiError && [502, 503, 504].includes(cause.status);
+type RetryAction = "analysis" | "stress" | "quotes";
 
 /** Thins the portfolio value series already plotted below into a sparkline for the headline tile. */
 function valueTrend(result: PortfolioResult): number[] | undefined {
@@ -46,28 +65,36 @@ const strategyShort: Record<Strategy, string> = { min_volatility: "Mín. volatil
 
 export default function PortfolioPage() {
   const { session, stocks, loading, error: appError, setSelection, refreshSession } = useApp();
-  const [inputs, setInputs] = useState<PortfolioInputs>({ strategy: "min_volatility", capital: 10000, lookback_days: 730, manual_shares: {}, gamma: 1 });
-  const [windowChoice, setWindowChoice] = useState("730");
-  const [customDays, setCustomDays] = useState(500);
-  const [loadedSelection, setLoadedSelection] = useState<string | null>(null);
-  const [result, setResult] = useState<PortfolioResult | null>(null);
-  const [resultKey, setResultKey] = useState("");
+  // The provider keeps `session` across routes, so a return visit rehydrates the last snapshot synchronously
+  // only when the server still reports the exact same portfolio_id as ready.
+  const [cachedSnapshot] = useState(() => {
+    if (!session?.portfolio_ready || !session.portfolio_id) return undefined;
+    const hit = getRevisionCache<PortfolioSnapshot>(PORTFOLIO_CACHE_KEY, session.revision);
+    return hit && hit.result.id === session.portfolio_id ? hit : undefined;
+  });
+  const [inputs, setInputs] = useState<PortfolioInputs>(cachedSnapshot?.inputs ?? defaultInputs);
+  const [windowChoice, setWindowChoice] = useState(cachedSnapshot?.windowChoice ?? "730");
+  const [customDays, setCustomDays] = useState(cachedSnapshot?.customDays ?? 500);
+  const [loadedSelection, setLoadedSelection] = useState<string | null>(cachedSnapshot?.loadedSelection ?? null);
+  const [result, setResult] = useState<PortfolioResult | null>(cachedSnapshot?.result ?? null);
+  const [resultKey, setResultKey] = useState(cachedSnapshot?.resultKey ?? "");
   const [busy, setBusy] = useState(false);
   const [capitalEditing, setCapitalEditing] = useState(false);
   const [selectionBusy, setSelectionBusy] = useState(false);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retryAction, setRetryAction] = useState<RetryAction | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [savePortfolio, setSavePortfolio] = useState(true);
-  const [longHistory, setLongHistory] = useState(false);
-  const [stressResult, setStressResult] = useState<StressResult | null>(null);
+  const [longHistory, setLongHistory] = useState(cachedSnapshot?.longHistory ?? false);
+  const [stressResult, setStressResult] = useState<StressResult | null>(cachedSnapshot?.stressResult ?? null);
   const [stressBusy, setStressBusy] = useState(false);
   const [foldParams, setFoldParams] = useState(false);
   const narrow = useMedia("(max-width: 900px)");
   const requestGeneration = useRef(0);
   const analysisPending = useRef(false);
   const stressGeneration = useRef(0);
-  const lastSubmitted = useRef("");
+  const lastSubmitted = useRef(cachedSnapshot?.resultKey ?? "");
   const handoffConsumed = useRef(false);
   const selectionKey = session ? JSON.stringify([session.revision, session.selection]) : "";
   const currentSelection = useRef(selectionKey);
@@ -79,6 +106,7 @@ export default function PortfolioPage() {
   const supportsShares = (ticker: string) => stockByTicker.get(ticker)?.supports_shares !== false;
   const shareStep = (ticker: string) => stockByTicker.get(ticker)?.share_step ?? 1;
   const hasTreasury = session?.selection.some(ticker => shareStep(ticker) < 1);
+  const displayedHasTreasury = result ? result.trade_suggestions.some(row => shareStep(row.ticker) < 1) : Boolean(hasTreasury);
   const validInputs = withinLimits(inputs, session?.selection ?? [], shareStep);
   const manualValid = hasManualShares(inputs, session?.selection ?? [], supportsShares);
 
@@ -100,22 +128,22 @@ export default function PortfolioPage() {
         setSelectionBusy(true);
         setSelection(tickers).then(() => setNotice("Seleção carregada da análise de ativos. Confira os papéis e clique em Calcular carteira.")).catch(exc => setError(String(exc.message ?? exc))).finally(() => setSelectionBusy(false));
       }
-    } else if (session.restored) {
+    } else if (session.restored && !cachedSnapshot) {
       setNotice("Carteira salva neste navegador restaurada. Clique em Calcular carteira para atualizar a análise.");
     }
-  }, [session, stocks, setSelection]);
+  }, [session, stocks, setSelection, cachedSnapshot]);
 
   useEffect(() => {
     if (loadedSelection !== null && loadedSelection !== selectionKey) {
       requestGeneration.current += 1;
       stressGeneration.current += 1;
       setLoadedSelection(null);
-      setResult(null);
-      setStressResult(null);
       setError(null);
+      setRetryAction(null);
       if (!analysisPending.current) setBusy(false);
       setStressBusy(false);
-      setNotice(session && session.selection.length >= 2 ? "A seleção mudou. Clique em Calcular carteira para atualizar a análise." : null);
+      // The previous result stays on screen, dimmed under the stale bar, until it is recalculated.
+      setNotice(null);
     }
   }, [selectionKey, loadedSelection, session]);
 
@@ -124,14 +152,16 @@ export default function PortfolioPage() {
     const generation = ++requestGeneration.current;
     const submittedSelection = selectionKey;
     const submittedKey = fingerprint;
+    const submittedInputs = inputs;
+    const submittedWindow = windowChoice;
+    const submittedDays = customDays;
     lastSubmitted.current = submittedKey;
     analysisPending.current = true;
     setLoadedSelection(submittedSelection);
     setBusy(true);
     setError(null);
+    setRetryAction(null);
     setNotice(null);
-    setResult(null);
-    setStressResult(null);
     setLongHistory(false);
     stressGeneration.current += 1;
     setStressBusy(false);
@@ -143,10 +173,16 @@ export default function PortfolioPage() {
       setFoldParams(true);
       setResultKey(submittedKey);
       setStressResult(value.stress);
+      setRevisionCache(PORTFOLIO_CACHE_KEY, value.revision, {
+        inputs: submittedInputs, windowChoice: submittedWindow, customDays: submittedDays,
+        loadedSelection: submittedSelection, result: value, resultKey: submittedKey,
+        stressResult: value.stress, longHistory: false,
+      });
       await refreshSession().catch(() => {});
     } catch (exc) {
       if (generation === requestGeneration.current && submittedKey === currentFingerprint.current) {
         setError(exc instanceof Error ? exc.message : String(exc));
+        setRetryAction(retryableOutage(exc) ? "analysis" : null);
         await refreshSession().catch(() => {});
       }
     } finally {
@@ -177,6 +213,10 @@ export default function PortfolioPage() {
       setResultKey(key);
       setStressResult(value.stress);
       setFoldParams(true);
+      setRevisionCache(PORTFOLIO_CACHE_KEY, value.revision, {
+        inputs: restored, windowChoice: preset ? String(restored.lookback_days) : "custom", customDays: restored.lookback_days,
+        loadedSelection: selectionKey, result: value, resultKey: key, stressResult: value.stress, longHistory: false,
+      });
       setNotice("Resultado desta sessão restaurado. Os parâmetros foram preenchidos com os da última análise.");
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -205,11 +245,17 @@ export default function PortfolioPage() {
     setLoadedSelection(null);
     setResult(null);
     setStressResult(null);
+    invalidateCache(PORTFOLIO_CACHE_KEY);
     if (!analysisPending.current) setBusy(false);
     setStressBusy(false);
     setSelectionBusy(true);
+    setError(null);
+    setRetryAction(null);
     try { const response = await api<{ message: string }>("/api/portfolio/refresh", {}); await refreshSession(); setNotice(response.message); }
-    catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
+    catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+      setRetryAction(retryableOutage(exc) ? "quotes" : null);
+    }
     finally { setSelectionBusy(false); }
   }
 
@@ -222,6 +268,7 @@ export default function PortfolioPage() {
     setNotice(null);
     try {
       await api("/api/portfolio", undefined, "DELETE");
+      invalidateCache(PORTFOLIO_CACHE_KEY);
       setLoadedSelection(null);
       setResult(null);
       setResultKey("");
@@ -243,16 +290,26 @@ export default function PortfolioPage() {
     setLongHistory(long);
     setStressBusy(true);
     setError(null);
+    setRetryAction(null);
     try {
       const value = await api<StressResult>(`/api/portfolio/${result.id}/stress`, { long_history: long });
       if (generation === stressGeneration.current && key === currentFingerprint.current) setStressResult(value);
-    } catch (exc) { if (generation === stressGeneration.current) setError(exc instanceof Error ? exc.message : String(exc)); }
+    } catch (exc) {
+      if (generation === stressGeneration.current) {
+        setError(exc instanceof Error ? exc.message : String(exc));
+        setRetryAction(retryableOutage(exc) ? "stress" : null);
+      }
+    }
     finally { if (generation === stressGeneration.current) setStressBusy(false); }
   }
 
   if (loading || !session) return <div className="desk">{appError ? <Notice tone="negative">{appError}</Notice> : <Loading>Carregando lista de ações e seleção…</Loading>}</div>;
-  const activeResult = resultKey === fingerprint ? result : null;
-  const staleResult = !!result && resultKey !== fingerprint && !busy;
+  // The previous analysis stays on screen while edits are pending; it is only hidden when the edits are out of bounds.
+  const resultCurrent = !!result && resultKey === fingerprint;
+  const paramsValid = validInputs && manualValid && session.selection.length >= 2;
+  const staleResult = !!result && !resultCurrent && paramsValid;
+  const invalidResult = !!result && !resultCurrent && !paramsValid;
+  const activeResult = resultCurrent || staleResult ? result : null;
   const count = session.selection.length;
   const companies = new Map(stocks.map(stock => [stock.ticker, stock.company]));
   const core = [["total_return", "Retorno Total", "percent"], ["volatility", "Volatilidade Anual", "percent"], ["sharpe", "Índice Sharpe", "ratio"], ["sortino", "Índice Sortino", "ratio"], ["max_drawdown", "Queda máxima (Max Drawdown)", "percent"]] as const;
@@ -339,13 +396,17 @@ export default function PortfolioPage() {
       {sections.length > 0 && <nav className="jump" aria-label="Seções do resultado"><h3 className="pane-sub">Ir para</h3><ul>{sections.map(([id, label]) => <li key={id}><a href={`#${id}`}>{label}</a></li>)}</ul></nav>}
     </Pane>
     <div className={`board${activeResult ? "" : " is-preview"}`}>
-      {(appError || notice || error || staleResult || (session.restored && (session.restoration?.invalid_count || session.restoration?.truncated_count))) && <div className="span-12 board-notes">
+      {(appError || notice || error || invalidResult || (session.restored && (session.restoration?.invalid_count || session.restoration?.truncated_count))) && <div className="span-12 board-notes">
         {appError && <Notice tone="negative">{appError}</Notice>}
         {session.restored && !!session.restoration?.invalid_count && <Notice tone="warning">{session.restoration.invalid_count} ativo(s) da carteira salva não estão mais disponíveis e foram removidos.</Notice>}
         {session.restored && !!session.restoration?.truncated_count && <Notice>Das {session.restoration.original_count} posições salvas, foram carregadas as 20 primeiras válidas.</Notice>}
         {notice && <Notice>{notice}</Notice>}
-        {error && <Notice tone="negative">{error}</Notice>}
-        {staleResult && <Notice>{validInputs && manualValid ? "Parâmetros alterados. A análise será atualizada em instantes." : "Parâmetros fora dos limites. O resultado anterior fica oculto até que sejam corrigidos."}</Notice>}
+        {error && <Notice tone="negative">{error}{retryAction && <button type="button" disabled={busy || selectionBusy || stressBusy} onClick={() => {
+          if (retryAction === "analysis") void runAnalysis();
+          else if (retryAction === "stress") void loadStress(longHistory);
+          else void refreshQuotes();
+        }}>{busy || selectionBusy || stressBusy ? "Tentando…" : "Tentar novamente"}</button>}</Notice>}
+        {invalidResult && <Notice tone="warning">Parâmetros fora dos limites. O resultado anterior fica oculto até que sejam corrigidos.</Notice>}
       </div>}
       {!activeResult && <Pane title="Resultado da carteira" className="span-12">
         {busy ? <ElapsedLoading>Baixando cotações e calculando alocação, risco e retorno…</ElapsedLoading> : <>
@@ -353,72 +414,75 @@ export default function PortfolioPage() {
           <details className="disclosure"><summary>Ver prévia dos resultados</summary><div className="board is-preview"><PortfolioPreview /></div></details>
         </>}
       </Pane>}
-      {activeResult && <>
-        {(session.simulation_ready || session.portfolio_ready) && <div className="span-12 flow-links">
-          {session.simulation_ready && <Link className="button-link primary" href="/simulacao">Simular esta carteira <span aria-hidden="true">→</span></Link>}
-          {session.portfolio_ready && <Link className="button-link" href="/noticias">Ver notícias da carteira <span aria-hidden="true">→</span></Link>}
-        </div>}
-        {narrow && <nav className="span-12" aria-label="Seções do resultado"><ul className="jump-strip">{sections.map(([id, label]) => <li key={id}><a href={`#${id}`}>{label}</a></li>)}</ul></nav>}
-        {activeResult.warnings.length > 0 && <div className="span-12 board-notes">{activeResult.warnings.map((warning, index) => <Notice tone="warning" key={index}>{warning}</Notice>)}</div>}
-        <Pane id="pf-resumo" title="Resumo de desempenho" className="span-12" meta={runFacts(activeResult).join(" · ")}>
-          <Metrics size="lg" items={core.map(([key, label, unit]) => ({ label, value: activeResult.metrics[key], unit, signed: key === "total_return", ...(key === "total_return" ? {} : { status: activeResult.metric_signal[key], classification: activeResult.metric_status[key] }), help: activeResult.metric_help[key], trend: key === "total_return" ? valueTrend(activeResult) : undefined }))} />
-          {activeResult.benchmark_available ? <Metrics items={extra.map(([key, label, unit]) => ({ label, value: activeResult.metrics[key], unit, signed: key === "annual_return" || key === "annual_alpha", help: activeResult.metric_help[key] }))} />
-            : <Notice>Comparação com o Ibovespa indisponível. Use “Buscar preços novamente” para tentar carregar o índice.</Notice>}
-          <p className="pane-foot">{activeResult.saved ? "Carteira salva neste navegador (expira após 30 dias sem uso; não é uma conta)." : activeResult.save_requested === false ? "Cálculo temporário: a carteira salva anteriormente neste navegador não foi alterada." : "Não foi possível salvar a carteira neste navegador; a análise desta sessão continua disponível."}{activeResult.sample.zero_excluded ? " Ativos com peso zero foram excluídos da amostra." : ""}</p>
-        </Pane>
-        <Pane id="pf-pesos" title="Pesos do portfólio" className="span-4" meta={activeResult.mode} actions={<ExportButton path={`/api/portfolio/${activeResult.id}/allocation.csv`}>CSV</ExportButton>}>
-          <WeightList weights={activeResult.weights} selection={session.selection} />
-        </Pane>
-        <Pane id="pf-valor" title="Evolução do valor" className="span-8" meta={activeResult.comparison_sample ? `vs IBOV em ${activeResult.comparison_sample.count} datas comparadas (${period(activeResult.comparison_sample)})` : undefined}>
-          <Chart figure={activeResult.charts.value} height={300} />
-          <p className="pane-foot">Retornos hipotéticos, pesos fixos rebalanceados diariamente; sem taxas e impostos. {activeResult.strategy !== "manual" ? "Pesos otimizados e avaliados na mesma amostra (in-sample)." : "A alocação manual descreve a amostra histórica, não uma previsão."}</p>
-        </Pane>
-        <Pane id="pf-compra" title="Sugestão de compra de cotas" className={activeResult.charts.frontier ? "span-8" : "span-12"} actions={<ExportButton path={`/api/portfolio/${activeResult.id}/trades.csv`}>CSV</ExportButton>} flush>
-          <Table caption="Sugestão de compra" swatch={row => tickerColor(session.selection.indexOf((row as { ticker: string }).ticker))} columns={[{ key: "ticker", label: "Ativo" }, { key: "price", label: "Preço unit.", unit: "money" }, { key: "quote_date", label: "Data cotação" }, { key: "shares", label: "Cotas", unit: hasTreasury ? "number" : "integer" }, { key: "effective_value", label: "Valor efetivo", unit: "money" }, { key: "suggested_value", label: "Valor sugerido", unit: "money" }, { key: "suggested_weight", label: "Peso sugerido", unit: "fraction" }, { key: "effective_weight", label: "Peso efetivo", unit: "fraction" }]} rows={activeResult.trade_suggestions} />
-          {activeResult.trade_totals && <Metrics items={[{ label: "Total alocado efetivo", value: activeResult.trade_totals.allocated, unit: "money" }, { label: "Saldo restante (caixa)", value: activeResult.trade_totals.cash, unit: "money" }, { label: "Eficiência da alocação", value: activeResult.trade_totals.efficiency, unit: "fraction" }]} />}
-          <p className="pane-foot">Fechamento bruto para ativos de bolsa{hasTreasury ? " e preço oficial de compra para títulos do Tesouro Direto" : ""}. Confirme o preço de execução. As quantidades são arredondadas para baixo.</p>
-        </Pane>
-        {activeResult.charts.frontier && <Pane id="pf-fronteira" title="Fronteira eficiente" className="span-4"><Chart figure={activeResult.charts.frontier} height={300} /></Pane>}
-        {activeResult.charts.drawdown && <Pane id="pf-drawdown" title="Drawdown" className="span-8"><Chart figure={activeResult.charts.drawdown} height={260} /></Pane>}
-        {activeResult.charts.drawdown && <Pane title="Máx. drawdown por ativo" className="span-4" flush>
-          <Table caption="Máximo drawdown por ativo" swatch={row => tickerColor(session.selection.indexOf((row as { ticker: string }).ticker))} columns={[{ key: "ticker", label: "Ativo" }, { key: "max_drawdown", label: "Máx. DD", unit: "percent" }, { key: "date", label: "Data" }]} rows={activeResult.asset_drawdowns} />
-        </Pane>}
-        <Pane id="pf-mensal" title="Retornos mensais" className="span-12" meta="% ao mês · + ganho · − perda · intensidade acompanha o movimento" flush>
-          <MonthlyReturns rows={activeResult.monthly_returns} />
-        </Pane>
-        {activeResult.stress && <Pane id="pf-stress" title="Stress test · crises históricas" className="span-12" actions={<label className="inline-check"><input type="checkbox" checked={longHistory} disabled={stressBusy} onChange={event => void loadStress(event.target.checked)} />Histórico longo (desde 2008)</label>}>
-          {stressBusy ? <Loading>Carregando histórico de crises…</Loading> : stressResult && <div className={stressResult.chart ? "split" : "solo"}>
-            <div>
-              {stressResult.warnings.map((warning, index) => <Notice tone="warning" key={index}>{warning}</Notice>)}
-              {stressResult.rows.length === 0 && <Notice>Não há pelo menos 5 pregões completos nas crises para todos os ativos. Ative o histórico longo para incluir crises mais antigas.</Notice>}
-              {stressResult.rows.length > 0 && <Table caption="Stress test" rowKey="crisis" columns={[{ key: "crisis", label: "Crise", unit: "text" }, { key: "period", label: "Período", unit: "text" }, { key: "portfolio", label: "Portfólio", unit: "fraction" }, { key: "benchmark", label: "IBOV", unit: "fraction" }, { key: "difference_pp", label: "vs IBOV p.p.", unit: "number", signed: true }]} rows={stressResult.rows} />}
-              <p className="pane-foot">Pesos atuais rebalanceados diariamente, sem taxas ou impostos. Usa o lookback selecionado; histórico longo é opcional.</p>
-            </div>
-            {stressResult.chart && <Chart figure={stressResult.chart} height={260} />}
+      {activeResult && <div className="span-12">
+        {staleResult && <StaleBar busy={busy || selectionBusy} message="Parâmetros alterados · resultado anterior abaixo." actionLabel="Recalcular" onAction={() => { void runAnalysis(); }} />}
+        <div className={`board${staleResult ? " is-stale" : ""}`}>
+          {!staleResult && (session.simulation_ready || session.portfolio_ready) && <div className="span-12 flow-links">
+            {session.simulation_ready && <Link className="button-link primary" href="/simulacao">Simular esta carteira <span aria-hidden="true">→</span></Link>}
+            {session.portfolio_ready && <Link className="button-link" href="/noticias">Ver notícias da carteira <span aria-hidden="true">→</span></Link>}
           </div>}
-        </Pane>}
-        {activeResult.regime && <Pane id="pf-risco" title="Regime · 21 pregões" className="span-4">
-          <Metrics items={[{ label: "Regime", value: activeResult.regime.label }, { label: "Portfólio 21d", value: activeResult.regime.portfolio, unit: "percent", signed: true }, { label: "vs IBOV 21d (p.p.)", value: activeResult.regime.difference_pp, unit: "number", signed: true }, { label: "Volatilidade 21d a.a.", value: activeResult.regime.volatility, unit: "percent" }]} />
-          <Notice tone="warning">Sugestão heurística: {activeResult.regime.advice}</Notice>
-          <p className="pane-foot">Regra simples sobre os últimos 21 pregões, sem previsão e sem recomendação.</p>
-        </Pane>}
-        {activeResult.concentration && <Pane id={activeResult.regime ? undefined : "pf-risco"} title="Concentração" className="span-4">
-          <Metrics items={[{ label: "HHI", value: activeResult.concentration.hhi, unit: "integer", classification: activeResult.concentration.level, status: activeResult.concentration.diagnostic_status }, { label: "Ativos efetivos", value: `${activeResult.concentration.effective_assets}/${activeResult.concentration.selected_assets}` }, { label: "Maior peso", value: activeResult.concentration.largest_weight, unit: "percent", status: activeResult.concentration.largest_signal, classification: activeResult.concentration.largest_status }]} />
-          <Diagnostics items={[{ text: activeResult.concentration.diagnosis, status: activeResult.concentration.diagnostic_status }]} />
-        </Pane>}
-        {activeResult.health && <Pane title="Diagnóstico heurístico" className="span-4">
-          <Metrics items={[{ label: "Indicador heurístico", value: activeResult.health.score == null ? null : `${activeResult.health.score}/100` }, { label: "Diagnóstico", value: activeResult.health.label }, { label: "Cobertura", value: activeResult.health.coverage, unit: "percent" }]} />
-          <Diagnostics items={activeResult.health.diagnostics} />
-        </Pane>}
-        {activeResult.charts.rolling_beta && <Pane id="pf-moveis" title="Beta móvel 60d vs IBOV" className="span-6"><Chart figure={activeResult.charts.rolling_beta} height={240} /></Pane>}
-        {activeResult.charts.rolling_sharpe && <Pane id={activeResult.charts.rolling_beta ? undefined : "pf-moveis"} title="Sharpe móvel 60d anualizado" className="span-6"><Chart figure={activeResult.charts.rolling_sharpe} height={240} /></Pane>}
-        <Pane id="pf-hurdle" title="Hurdle após impostos e retorno real" className="span-12" meta="CDI · IPCA + 6% · SOFR · CPI EUA">
-          <HurdlePanel key={activeResult.id} revision={session.revision} portfolioId={activeResult.id} />
-        </Pane>
-        <div className="span-12 board-foot">
-          <p>Fontes: {activeResult.source.adjusted_prices}; {activeResult.source.trade_quotes}; Selic: {activeResult.source.selic_source} ({(activeResult.source.selic_annual * 100).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}% a.a.); taxa livre de risco histórica: {activeResult.source.historical_rf}.</p>
+          {narrow && <nav className="span-12" aria-label="Seções do resultado"><ul className="jump-strip">{sections.map(([id, label]) => <li key={id}><a href={`#${id}`}>{label}</a></li>)}</ul></nav>}
+          {activeResult.warnings.length > 0 && <div className="span-12 board-notes">{activeResult.warnings.map((warning, index) => <Notice tone="warning" key={index}>{warning}</Notice>)}</div>}
+          <Pane id="pf-resumo" title="Resumo de desempenho" className="span-12" meta={runFacts(activeResult).join(" · ")}>
+            <Metrics size="lg" items={core.map(([key, label, unit]) => ({ label, value: activeResult.metrics[key], unit, signed: key === "total_return", ...(key === "total_return" ? {} : { status: activeResult.metric_signal[key], classification: activeResult.metric_status[key] }), help: activeResult.metric_help[key], trend: key === "total_return" ? valueTrend(activeResult) : undefined }))} />
+            {activeResult.benchmark_available ? <Metrics items={extra.map(([key, label, unit]) => ({ label, value: activeResult.metrics[key], unit, signed: key === "annual_return" || key === "annual_alpha", help: activeResult.metric_help[key] }))} />
+              : <Notice>Comparação com o Ibovespa indisponível. Use “Buscar preços novamente” para tentar carregar o índice.</Notice>}
+            <p className="pane-foot">{activeResult.saved ? "Carteira salva neste navegador (expira após 30 dias sem uso; não é uma conta)." : activeResult.save_requested === false ? "Cálculo temporário: a carteira salva anteriormente neste navegador não foi alterada." : "Não foi possível salvar a carteira neste navegador; a análise desta sessão continua disponível."}{activeResult.sample.zero_excluded ? " Ativos com peso zero foram excluídos da amostra." : ""}</p>
+          </Pane>
+          <Pane id="pf-pesos" title="Pesos do portfólio" className="span-4" meta={activeResult.mode} actions={!staleResult ? <ExportButton path={`/api/portfolio/${activeResult.id}/allocation.csv`}>CSV</ExportButton> : undefined}>
+            <WeightList weights={activeResult.weights} selection={activeResult.tickers} />
+          </Pane>
+          <Pane id="pf-valor" title="Evolução do valor" className="span-8" meta={activeResult.comparison_sample ? `vs IBOV em ${activeResult.comparison_sample.count} datas comparadas (${period(activeResult.comparison_sample)})` : undefined}>
+            <Chart figure={activeResult.charts.value} height={300} />
+            <p className="pane-foot">Retornos hipotéticos, pesos fixos rebalanceados diariamente; sem taxas e impostos. {activeResult.strategy !== "manual" ? "Pesos otimizados e avaliados na mesma amostra (in-sample)." : "A alocação manual descreve a amostra histórica, não uma previsão."}</p>
+          </Pane>
+          <Pane id="pf-compra" title="Sugestão de compra de cotas" className={activeResult.charts.frontier ? "span-8" : "span-12"} actions={!staleResult ? <ExportButton path={`/api/portfolio/${activeResult.id}/trades.csv`}>CSV</ExportButton> : undefined} flush>
+            <Table caption="Sugestão de compra" swatch={row => tickerColor(Math.max(0, activeResult.tickers.indexOf((row as { ticker: string }).ticker)))} columns={[{ key: "ticker", label: "Ativo" }, { key: "price", label: "Preço unit.", unit: "money" }, { key: "quote_date", label: "Data cotação" }, { key: "shares", label: "Cotas", unit: displayedHasTreasury ? "number" : "integer" }, { key: "effective_value", label: "Valor efetivo", unit: "money" }, { key: "suggested_value", label: "Valor sugerido", unit: "money" }, { key: "suggested_weight", label: "Peso sugerido", unit: "fraction" }, { key: "effective_weight", label: "Peso efetivo", unit: "fraction" }]} rows={activeResult.trade_suggestions} />
+            {activeResult.trade_totals && <Metrics items={[{ label: "Total alocado efetivo", value: activeResult.trade_totals.allocated, unit: "money" }, { label: "Saldo restante (caixa)", value: activeResult.trade_totals.cash, unit: "money" }, { label: "Eficiência da alocação", value: activeResult.trade_totals.efficiency, unit: "fraction" }]} />}
+            <p className="pane-foot">Fechamento bruto para ativos de bolsa{displayedHasTreasury ? " e preço oficial de compra para títulos do Tesouro Direto" : ""}. Confirme o preço de execução. As quantidades são arredondadas para baixo.</p>
+          </Pane>
+          {activeResult.charts.frontier && <Pane id="pf-fronteira" title="Fronteira eficiente" className="span-4"><Chart figure={activeResult.charts.frontier} height={300} /></Pane>}
+          {activeResult.charts.drawdown && <Pane id="pf-drawdown" title="Drawdown" className="span-8"><Chart figure={activeResult.charts.drawdown} height={260} /></Pane>}
+          {activeResult.charts.drawdown && <Pane title="Máx. drawdown por ativo" className="span-4" flush>
+            <Table caption="Máximo drawdown por ativo" swatch={row => tickerColor(Math.max(0, activeResult.tickers.indexOf((row as { ticker: string }).ticker)))} columns={[{ key: "ticker", label: "Ativo" }, { key: "max_drawdown", label: "Máx. DD", unit: "percent" }, { key: "date", label: "Data" }]} rows={activeResult.asset_drawdowns} />
+          </Pane>}
+          <Pane id="pf-mensal" title="Retornos mensais" className="span-12" meta="% ao mês · + ganho · − perda · intensidade acompanha o movimento" flush>
+            <MonthlyReturns rows={activeResult.monthly_returns} />
+          </Pane>
+          {activeResult.stress && <Pane id="pf-stress" title="Stress test · crises históricas" className="span-12" actions={<label className="inline-check"><input type="checkbox" checked={longHistory} disabled={stressBusy || staleResult} onChange={event => void loadStress(event.target.checked)} />Histórico longo (desde 2008)</label>}>
+            {stressBusy ? <Loading>Carregando histórico de crises…</Loading> : stressResult && <div className={stressResult.chart ? "split" : "solo"}>
+              <div>
+                {stressResult.warnings.map((warning, index) => <Notice tone="warning" key={index}>{warning}</Notice>)}
+                {stressResult.rows.length === 0 && <Notice>Não há pelo menos 5 pregões completos nas crises para todos os ativos. Ative o histórico longo para incluir crises mais antigas.</Notice>}
+                {stressResult.rows.length > 0 && <Table caption="Stress test" rowKey="crisis" columns={[{ key: "crisis", label: "Crise", unit: "text" }, { key: "period", label: "Período", unit: "text" }, { key: "portfolio", label: "Portfólio", unit: "fraction" }, { key: "benchmark", label: "IBOV", unit: "fraction" }, { key: "difference_pp", label: "vs IBOV p.p.", unit: "number", signed: true }]} rows={stressResult.rows} />}
+                <p className="pane-foot">Pesos atuais rebalanceados diariamente, sem taxas ou impostos. Usa o lookback selecionado; histórico longo é opcional.</p>
+              </div>
+              {stressResult.chart && <Chart figure={stressResult.chart} height={260} />}
+            </div>}
+          </Pane>}
+          {activeResult.regime && <Pane id="pf-risco" title="Regime · 21 pregões" className="span-4">
+            <Metrics items={[{ label: "Regime", value: activeResult.regime.label }, { label: "Portfólio 21d", value: activeResult.regime.portfolio, unit: "percent", signed: true }, { label: "vs IBOV 21d (p.p.)", value: activeResult.regime.difference_pp, unit: "number", signed: true }, { label: "Volatilidade 21d a.a.", value: activeResult.regime.volatility, unit: "percent" }]} />
+            <Notice tone="warning">Sugestão heurística: {activeResult.regime.advice}</Notice>
+            <p className="pane-foot">Regra simples sobre os últimos 21 pregões, sem previsão e sem recomendação.</p>
+          </Pane>}
+          {activeResult.concentration && <Pane id={activeResult.regime ? undefined : "pf-risco"} title="Concentração" className="span-4">
+            <Metrics items={[{ label: "HHI", value: activeResult.concentration.hhi, unit: "integer", classification: activeResult.concentration.level, status: activeResult.concentration.diagnostic_status }, { label: "Ativos efetivos", value: `${activeResult.concentration.effective_assets}/${activeResult.concentration.selected_assets}` }, { label: "Maior peso", value: activeResult.concentration.largest_weight, unit: "percent", status: activeResult.concentration.largest_signal, classification: activeResult.concentration.largest_status }]} />
+            <Diagnostics items={[{ text: activeResult.concentration.diagnosis, status: activeResult.concentration.diagnostic_status }]} />
+          </Pane>}
+          {activeResult.health && <Pane title="Diagnóstico heurístico" className="span-4">
+            <Metrics items={[{ label: "Indicador heurístico", value: activeResult.health.score == null ? null : `${activeResult.health.score}/100` }, { label: "Diagnóstico", value: activeResult.health.label }, { label: "Cobertura", value: activeResult.health.coverage, unit: "percent" }]} />
+            <Diagnostics items={activeResult.health.diagnostics} />
+          </Pane>}
+          {activeResult.charts.rolling_beta && <Pane id="pf-moveis" title="Beta móvel 60d vs IBOV" className="span-6"><Chart figure={activeResult.charts.rolling_beta} height={240} /></Pane>}
+          {activeResult.charts.rolling_sharpe && <Pane id={activeResult.charts.rolling_beta ? undefined : "pf-moveis"} title="Sharpe móvel 60d anualizado" className="span-6"><Chart figure={activeResult.charts.rolling_sharpe} height={240} /></Pane>}
+          <Pane id="pf-hurdle" title="Hurdle após impostos e retorno real" className="span-12" meta="CDI · IPCA + 6% · SOFR · CPI EUA">
+            <HurdlePanel key={activeResult.id} revision={session.revision} portfolioId={activeResult.id} />
+          </Pane>
+          <div className="span-12 board-foot">
+            <p>Fontes: {activeResult.source.adjusted_prices}; {activeResult.source.trade_quotes}; Selic: {activeResult.source.selic_source} ({(activeResult.source.selic_annual * 100).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}% a.a.); taxa livre de risco histórica: {activeResult.source.historical_rf}.</p>
+          </div>
         </div>
-      </>}
+      </div>}
     </div>
   </div>;
 }
