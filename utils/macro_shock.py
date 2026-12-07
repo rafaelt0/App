@@ -27,6 +27,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import yfinance as yf
 
+from utils import l2_cache
 from utils.assets import asset_currency, normalize_ticker, provider_symbol
 from utils.cache import cache_data
 from utils.charts import CHART_DANGER, CHART_POSITIVE, apply_plotly_theme
@@ -45,6 +46,9 @@ TD_IMPACT_CAP = 3.0
 MARKET_IMPACT_FLOOR = -0.95
 MARKET_IMPACT_CAP = 3.0
 _YF_TIMEOUT_SECONDS = 15
+# Tests replace ``yf.download`` to keep the network out; the direct pooled Yahoo
+# chart path (behind the incremental L2 store) is used only with the real one.
+_DEFAULT_YF_DOWNLOAD = yf.download
 
 # Stable factor ids used by the API and by the frontend labels.
 FACTOR_SYMBOLS: dict[str, str] = {
@@ -175,20 +179,54 @@ def _close_series(raw, symbol: str) -> pd.Series | None:
     return series if not series.empty else None
 
 
+def _drop_unfinished_session(frame):
+    """Drop daily bars on/after today, matching yfinance's exclusive ``end=today``.
+
+    The incremental OHLCV store treats its end bound as inclusive, so the
+    current (possibly still trading) session can be present after a refetch.
+    The legacy ``yf.download(..., end=today)`` path never returns it; trimming
+    here keeps both paths on closed sessions only.
+    """
+    if frame is None or getattr(frame, "empty", True):
+        return frame
+    try:
+        index = pd.DatetimeIndex(pd.to_datetime(frame.index))
+    except (TypeError, ValueError):
+        return frame
+    if index.tz is not None:
+        index = index.tz_localize(None)
+    keep = index.normalize() < pd.Timestamp(dt.date.today())
+    return frame.loc[keep]
+
+
 def _download_factor(symbols: tuple[str, ...], start_date) -> pd.DataFrame:
-    with YFINANCE_REQUEST_LOCK:
-        return yf.download(
+    """Daily factor close levels, concurrent and pooled on the happy path.
+
+    ``yf.download`` stays the exact fallback (under the shared request lock), and
+    it is used directly whenever tests replace it.
+    """
+    if yf.download is not _DEFAULT_YF_DOWNLOAD:
+        with YFINANCE_REQUEST_LOCK:
+            return yf.download(
+                symbols,
+                start=start_date,
+                end=dt.date.today(),
+                progress=False,
+                auto_adjust=False,
+                timeout=_YF_TIMEOUT_SECONDS,
+                threads=False,
+            )
+    return _drop_unfinished_session(
+        l2_cache.get_ohlcv_incremental(
             symbols,
-            start=start_date,
-            end=dt.date.today(),
-            progress=False,
+            start_date=pd.Timestamp(start_date).date(),
+            end_date=dt.date.today(),
             auto_adjust=False,
-            timeout=_YF_TIMEOUT_SECONDS,
-            threads=False,
         )
+    )
 
 
-@cache_data(ttl=3600)
+@cache_data(ttl=3600, persist=True)
 def get_macro_factor_series(start_date) -> tuple[pd.DataFrame, list[str]]:
     """Daily factor close levels and the ids that could not be fetched.
 

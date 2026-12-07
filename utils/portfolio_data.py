@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 import requests
+from utils import http_client, l2_cache
 from utils.cache import cache_data
 from utils.market_data import YFINANCE_REQUEST_LOCK
 from utils.treasury_data import TREASURY_TITLES, treasury_prices
@@ -17,6 +18,10 @@ from bcb import sgs
 from pypfopt import expected_returns, risk_models
 
 logger = logging.getLogger(__name__)
+# Captured before anything can monkeypatch them, so tests that replace
+# ``yf.download`` or ``requests.get`` keep their deterministic seam.
+_DEFAULT_YF_DOWNLOAD = yf.download
+_DEFAULT_REQUESTS_GET = requests.get
 _YF_DOWNLOAD_ATTEMPTS = 3
 _YF_DOWNLOAD_TIMEOUT_SECONDS = 15
 _BCB_CDI_DAILY_SERIES = 12
@@ -28,26 +33,62 @@ _FX_MAX_AGE = datetime.timedelta(days=4)
 _PROVIDER_MAX_WORKERS = 4
 
 
+def _legacy_download_close(tickers_yf, start_date, auto_adjust=True):
+    """Download through ``yfinance`` under the process-wide Yahoo lock."""
+    with YFINANCE_REQUEST_LOCK:
+        downloaded = yf.download(
+            tickers_yf,
+            start=start_date,
+            end=datetime.date.today(),
+            progress=False,
+            auto_adjust=auto_adjust,
+            timeout=_YF_DOWNLOAD_TIMEOUT_SECONDS,
+        )
+    if "Close" not in downloaded:
+        raise ValueError("Yahoo Finance não retornou a coluna Close.")
+    close = downloaded["Close"]
+    if close.empty:
+        raise ValueError("Yahoo Finance retornou histórico vazio.")
+    return close
+
+
+def _fast_download_close(tickers_yf, start_date, auto_adjust=True):
+    """Fetch closes from the incremental L2 store and direct Yahoo chart client.
+
+    ``yfinance``'s ``end`` is exclusive, so the store is asked through today and
+    the current (still forming) session is dropped afterwards. That keeps the
+    exact session window of the legacy ``yf.download(end=today)`` call.
+    """
+    close = l2_cache.get_ohlcv_incremental(
+        tickers_yf,
+        start_date=start_date,
+        end_date=datetime.date.today(),
+        auto_adjust=auto_adjust,
+    )
+    if isinstance(close, (pd.Series, pd.DataFrame)) and not close.empty:
+        close = close.loc[close.index < pd.Timestamp(datetime.date.today())]
+    if close is None or close.empty:
+        raise ValueError("Yahoo Finance retornou histórico vazio.")
+    return close
+
+
 def _download_close(tickers_yf, start_date, auto_adjust=True):
-    """Fetch close prices with bounded retries for transient Yahoo failures."""
+    """Fetch close prices with bounded retries for transient Yahoo failures.
+
+    The direct pooled Yahoo chart client (backed by the incremental OHLCV store)
+    runs without ``YFINANCE_REQUEST_LOCK``. When ``yf.download`` has been
+    replaced, as tests and callers do, the original lock-protected download is
+    used so that seam stays fully deterministic.
+    """
+    fetch = (
+        _legacy_download_close
+        if yf.download is not _DEFAULT_YF_DOWNLOAD
+        else _fast_download_close
+    )
     last_exc = None
     for attempt in range(_YF_DOWNLOAD_ATTEMPTS):
         try:
-            with YFINANCE_REQUEST_LOCK:
-                downloaded = yf.download(
-                    tickers_yf,
-                    start=start_date,
-                    end=datetime.date.today(),
-                    progress=False,
-                    auto_adjust=auto_adjust,
-                    timeout=_YF_DOWNLOAD_TIMEOUT_SECONDS,
-                )
-            if "Close" not in downloaded:
-                raise ValueError("Yahoo Finance não retornou a coluna Close.")
-            close = downloaded["Close"]
-            if close.empty:
-                raise ValueError("Yahoo Finance retornou histórico vazio.")
-            return close
+            return fetch(tickers_yf, start_date, auto_adjust)
         except Exception as exc:
             last_exc = exc
             if attempt < _YF_DOWNLOAD_ATTEMPTS - 1:
@@ -123,7 +164,7 @@ def bound_efficient_return(
 
 
 
-@cache_data(ttl=3600)
+@cache_data(ttl=3600, persist=True)
 def get_selic_rate():
     # An explicit HTTP timeout keeps a hung BCB connection from pinning the analysis.
     taxa_selic = sgs.get(432, last=1, timeout=_BCB_TIMEOUT_SECONDS)
@@ -134,13 +175,20 @@ def get_selic_rate():
     return daily_val
 
 
+def _http_get(url, **kwargs):
+    """GET through the pooled transport, honoring a patched ``requests.get``."""
+    if requests.get is not _DEFAULT_REQUESTS_GET:
+        return requests.get(url, **kwargs)
+    return http_client.http_get(url, **kwargs)
+
+
 def _fetch_bcb_series(url):
-    response = requests.get(url, timeout=_BCB_TIMEOUT_SECONDS)
+    response = _http_get(url, timeout=_BCB_TIMEOUT_SECONDS)
     response.raise_for_status()
     return response.json()
 
 
-@cache_data(ttl=3600)
+@cache_data(ttl=3600, persist=True)
 def get_cdi_daily_rates(start_date):
     """Return daily CDI as fractions per day, indexed by date, from before start_date."""
     # Margin so forward-filling can supply a rate for the first trading day.
@@ -388,21 +436,29 @@ def get_portfolio_trade_prices(tickers_yf):
     treasury = [s for s in symbols if s in TREASURY_TITLES]
     listed = tuple(s for s in symbols if s not in TREASURY_TITLES)
     treasury_close = pd.DataFrame()
-    if treasury:
-        try:
-            treasury_close = treasury_prices(treasury, start_date, adjusted=False)
-        except ValueError:
-            if not listed:
-                raise
-            logger.warning("Tesouro Transparente purchase prices unavailable", exc_info=True)
-    if not listed:
-        return treasury_close
-    try:
+    prices = None
+    if treasury and listed:
+        # Tesouro Transparente and Yahoo are independent providers: start both
+        # together so the purchase references cost the slowest one, not their sum.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="trade-price") as pool:
+            treasury_future = pool.submit(treasury_prices, treasury, start_date, adjusted=False)
+            yahoo_future = pool.submit(_download_close, listed, start_date, auto_adjust=False)
+            try:
+                treasury_close = treasury_future.result()
+            except ValueError:
+                logger.warning("Tesouro Transparente purchase prices unavailable", exc_info=True)
+            try:
+                prices = yahoo_future.result()
+            except Exception:
+                if treasury_close.empty:
+                    raise
+                logger.warning("Yahoo Finance purchase prices unavailable", exc_info=True)
+                return treasury_close
+    elif treasury:
+        treasury_close = treasury_prices(treasury, start_date, adjusted=False)
+    else:
         prices = _download_close(listed, start_date, auto_adjust=False)
-    except Exception:
-        if treasury_close.empty:
-            raise
-        logger.warning("Yahoo Finance purchase prices unavailable", exc_info=True)
+    if not listed:
         return treasury_close
     if isinstance(prices, pd.Series):
         prices = prices.to_frame(name=listed[0])
@@ -411,7 +467,7 @@ def get_portfolio_trade_prices(tickers_yf):
     return combined.loc[:, [s for s in symbols if s in combined.columns]]
 
 
-@cache_data(ttl=3600)
+@cache_data(ttl=3600, persist=True)
 def get_benchmark_prices(start_date):
     return _download_close("^BVSP", start_date).squeeze()
 

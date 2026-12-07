@@ -266,7 +266,6 @@ def test_timed_out_hydration_worker_never_overwrites_fresher_live_value(monkeypa
 
 
 def test_timed_out_worker_paused_inside_seed_never_populates_empty_key(monkeypatch, tmp_path):
-    import copy
     import time
     from utils import cache
     from utils.portfolio_data import get_selic_rate
@@ -279,15 +278,15 @@ def test_timed_out_worker_paused_inside_seed_never_populates_empty_key(monkeypat
     in_copy = threading.Event()
     release_copy = threading.Event()
     worker_done = threading.Event()
-    real_deepcopy = copy.deepcopy
+    real_fast_copy = cache._fast_copy
 
-    def slow_deepcopy(value, *args, **kwargs):
+    def slow_fast_copy(value, *args, **kwargs):
         if value == 0.000123:
             in_copy.set()
             release_copy.wait(5)
-        return real_deepcopy(value, *args, **kwargs)
+        return real_fast_copy(value, *args, **kwargs)
 
-    monkeypatch.setattr(cache.copy, "deepcopy", slow_deepcopy)
+    monkeypatch.setattr(cache, "_fast_copy", slow_fast_copy)
 
     raw = snapshot.dumps_snapshot({
         "schema_version": snapshot.SCHEMA_VERSION,

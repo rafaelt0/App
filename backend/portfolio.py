@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
+import logging
 import uuid
 from typing import Literal
 
@@ -17,7 +18,7 @@ from scipy.stats import linregress, norm
 
 from backend.serialization import StrictModel, clean_json, csv_response, figure
 from backend.state import PortfolioSnapshot, artifact, begin, publish, session
-from utils import db
+from utils import db, l2_cache
 from utils.assets import (
     asset_currency, is_synthetic_fixed_income, is_valid_asset_ticker, modeled_history_notice,
     normalize_ticker, provider_symbol, supports_share_allocation,
@@ -38,6 +39,7 @@ from utils.charts import (
 )
 
 router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
+logger = logging.getLogger(__name__)
 Strategy = Literal["min_volatility", "markowitz", "hrp", "manual"]
 MODES = {
     "min_volatility": "Otimização de Mínima Volatilidade",
@@ -681,14 +683,44 @@ def restore(payload: RestoreRequest, request: Request):
     return clean_json(restore_portfolio(session(request), payload.target, payload.revision).result)
 
 
+def _clear_source_cache(provider) -> None:
+    """Clear a source's L1 cache and, when supported, its persisted L2 entries.
+
+    Callers and tests may replace ``clear`` with a double that only accepts the
+    legacy no-argument signature, so fall back to it instead of requiring L2.
+    """
+    clear = provider.clear
+    try:
+        clear(include_l2=True)
+    except TypeError:
+        clear()
+
+
 @router.post("/refresh")
 def refresh(payload: RefreshRequest, request: Request):
     ctx = session(request)
     with ctx.lock:
         begin(ctx, "portfolio", ctx.revision)
         ctx.restored = False
+        selection = list(ctx.selection)
+    invalidate_ohlcv = getattr(l2_cache, "invalidate_ohlcv", None)
+    if invalidate_ohlcv is not None:
+        from utils.portfolio_data import foreign_currency_groups, fx_brl_symbol
+
+        provider_symbols = [provider_symbol(ticker) for ticker in selection]
+        currency_groups, _ = foreign_currency_groups(provider_symbols)
+        fx_symbols = [
+            fx_sym
+            for currency in currency_groups
+            if (fx_sym := fx_brl_symbol(currency)) is not None
+        ]
+        symbols = list(dict.fromkeys(provider_symbols + fx_symbols + ["^BVSP"]))
+        try:
+            invalidate_ohlcv(symbols)
+        except Exception:
+            logger.warning("L2 OHLCV invalidation failed for %s", ", ".join(symbols), exc_info=True)
     for provider in (get_treasury_history, get_portfolio_prices, get_portfolio_trade_prices, get_benchmark_prices, get_selic_rate, get_cdi_daily_rates):
-        provider.clear()
+        _clear_source_cache(provider)
     return {"message": "Cotações atualizadas. Clique em Carregar portfólio para recalcular a análise. A Simulação também precisará da análise recarregada."}
 
 

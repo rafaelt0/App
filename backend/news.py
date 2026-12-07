@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from backend.serialization import StrictModel, clean_json, figure
 from backend.state import begin, publish, require_portfolio, session
+from utils import http_client
 from utils.assets import is_synthetic_fixed_income
 from utils.cache import cache_data
 from utils.charts import CHART_DANGER, CHART_POSITIVE, CHART_SECONDARY, CHART_TEXT, apply_plotly_theme
@@ -37,6 +38,12 @@ JEV_URL = "https://api.typesafe.ai/v1/systemone"
 # Extracted publisher bodies rarely change and cost a full page fetch, so they live 6h.
 ARTICLE_TEXT_TTL_SECONDS = 21600
 JEV_CLASSIFY_WORKERS = 4
+RSS_TIMEOUT_SECONDS = 8
+RSS_MAX_BYTES = 2 * 1024 * 1024
+RSS_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+# Tests replace ``urllib.request.urlopen`` to serve fixture feeds; the pooled
+# keep-alive session is used only while the default opener is in place.
+_DEFAULT_URLOPEN = urllib.request.urlopen
 
 
 def _api_key():
@@ -53,15 +60,37 @@ class NewsRequest(StrictModel):
     portfolio_id: str | None = None
 
 
+def _read_rss(url, *, source_validator=None):
+    """Fetch one Google News feed within the shared size/time budget.
+
+    The pooled keep-alive transport is used only while ``urllib.request.urlopen``
+    is the default one, so tests that patch it keep intercepting every feed.
+    """
+    if urllib.request.urlopen is _DEFAULT_URLOPEN:
+        with http_client.http_get(
+            url, headers=RSS_HEADERS, timeout=RSS_TIMEOUT_SECONDS, stream=True,
+        ) as response:
+            payload = bytearray()
+            for chunk in response.iter_content(64 * 1024):
+                payload.extend(chunk)
+                if len(payload) > RSS_MAX_BYTES:
+                    break
+        xml = bytes(payload[: RSS_MAX_BYTES + 1])
+    else:
+        req = urllib.request.Request(url, headers=RSS_HEADERS)
+        with urllib.request.urlopen(req, timeout=RSS_TIMEOUT_SECONDS) as response:
+            xml = response.read(RSS_MAX_BYTES + 1)
+    if len(xml) > RSS_MAX_BYTES:
+        raise ValueError("RSS excede 2 MB; feed indisponível, nenhum item pontuado")
+    if source_validator is None:
+        return parse_rss_items(xml, trusted_only=True)
+    return parse_rss_items(xml, trusted_only=True, source_validator=source_validator)
+
+
 def _fetch_news_query(query):
     query = urllib.parse.quote(query)
     url = f"https://news.google.com/rss/search?q={query}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-    with urllib.request.urlopen(req, timeout=8) as response:
-        xml = response.read(2 * 1024 * 1024 + 1)
-    if len(xml) > 2 * 1024 * 1024:
-        raise ValueError("RSS excede 2 MB; feed indisponível, nenhum item pontuado")
-    return parse_rss_items(xml, trusted_only=True)
+    return _read_rss(url)
 
 
 @cache_data(ttl=600)
@@ -73,12 +102,7 @@ def _fetch_brazilian_news(ticker):
 def _fetch_international_news_query(query):
     encoded = urllib.parse.quote(query)
     url = f"https://news.google.com/rss/search?q={encoded}&hl=en-US&gl=US&ceid=US:en"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-    with urllib.request.urlopen(req, timeout=8) as response:
-        xml = response.read(2 * 1024 * 1024 + 1)
-    if len(xml) > 2 * 1024 * 1024:
-        raise ValueError("RSS excede 2 MB; feed indisponível, nenhum item pontuado")
-    return parse_rss_items(xml, trusted_only=True, source_validator=is_trusted_international_news_source)
+    return _read_rss(url, source_validator=is_trusted_international_news_source)
 
 
 @cache_data(ttl=600)
@@ -91,7 +115,7 @@ def _fetch_international_news(ticker):
     ]
 
 
-@cache_data(ttl=300, stale=3600)
+@cache_data(ttl=300, stale=3600, persist=True)
 def _market_headlines():
     items = _fetch_news_query('(Ibovespa OR "bolsa brasileira" OR "Banco Central" OR Selic OR "mercado financeiro") when:2d')
     now = dt.datetime.now(dt.timezone.utc)

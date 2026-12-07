@@ -1,9 +1,15 @@
 """Keep the network out of the test suite: history has its own unit tests."""
 
+import os
+
 import pytest
 
 from backend import home
 from utils import assets
+
+# Every test starts with the shared L2 cache disabled. Tests that need it opt in
+# with monkeypatch.setenv("B3LAB_CACHE_DB", str(tmp_path / "cache.db")).
+os.environ.setdefault("B3LAB_CACHE_DB", "off")
 
 
 def _unavailable(ticker, symbol=None):
@@ -23,6 +29,11 @@ def _unavailable(ticker, symbol=None):
 
 def _empty_institutional_targets(ticker, current_price=None, currency=None, company_name=None, asset_class=None):
     return {"ticker": ticker, "items": [], "sources": []}
+
+
+@pytest.fixture(autouse=True)
+def isolate_l2_cache(monkeypatch):
+    monkeypatch.setenv("B3LAB_CACHE_DB", "off")
 
 
 @pytest.fixture(autouse=True)

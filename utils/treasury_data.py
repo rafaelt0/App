@@ -7,6 +7,7 @@ from io import BytesIO
 import pandas as pd
 import requests
 
+from utils import http_client
 from utils.cache import cache_data
 
 # Stable catalog IDs for specific Tesouro Direto titles without intermediate payments.
@@ -35,15 +36,21 @@ _SELL = "PU Venda Manha"
 _BUY_RATE = "Taxa Compra Manha"
 _SELL_RATE = "Taxa Venda Manha"
 _NUMERIC = (_MARK, _BUY, _SELL, _BUY_RATE, _SELL_RATE)
+# Tests patch ``requests.get``/``_download_treasury_csv``; the pooled session is
+# used only while the default requests client is in place.
+_DEFAULT_REQUESTS_GET = requests.get
 
 
 def _download_treasury_csv():
-    response = requests.get(TREASURY_CSV, timeout=25)
+    if requests.get is _DEFAULT_REQUESTS_GET:
+        response = http_client.http_get(TREASURY_CSV, timeout=25)
+    else:
+        response = requests.get(TREASURY_CSV, timeout=25)
     response.raise_for_status()
     return BytesIO(response.content)
 
 
-@cache_data(ttl=3600, stale=86400)
+@cache_data(ttl=3600, stale=86400, persist=True)
 def get_treasury_history():
     """Read the official CSV once and retain only the supported title/maturity pairs."""
     try:

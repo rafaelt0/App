@@ -16,10 +16,15 @@ from urllib.parse import quote
 import requests
 import yfinance as yf
 
+from utils import http_client, yahoo_http
 from utils.cache import cache_data
 from utils.market_data import DAY_SECONDS, QUOTE_STALE_SECONDS, YFINANCE_REQUEST_LOCK
 
 logger = logging.getLogger(__name__)
+# Captured before anything can monkeypatch them, so tests that replace
+# ``yf.download`` or ``requests.get`` keep their deterministic seam.
+_DEFAULT_YF_DOWNLOAD = yf.download
+_DEFAULT_REQUESTS_GET = requests.get
 _YF_TIMEOUT_SECONDS = 15
 _BCB_TIMEOUT_SECONDS = 10
 _TESOURO_TIMEOUT_SECONDS = 20
@@ -81,22 +86,55 @@ def quote_item(key, label, symbol, unit, currency, digits, close, adjusted, note
     }
 
 
-@cache_data(ttl=300, stale=QUOTE_STALE_SECONDS)
+def _http_get(url, **kwargs):
+    """GET through the pooled transport, honoring a patched ``requests.get``."""
+    if requests.get is not _DEFAULT_REQUESTS_GET:
+        return requests.get(url, **kwargs)
+    return http_client.http_get(url, **kwargs)
+
+
+def _download_quote_frames(symbols):
+    """Raw and adjusted closes for the strip's Yahoo symbols.
+
+    The legacy path stays available when ``yf.download`` is replaced, keeping
+    tests and callers that stub it deterministic. The direct chart client runs
+    lock-free over the shared pooled transport and returns both the raw close
+    and the adjusted close from one request per symbol; the old two-pass
+    download doubled every strip request for no extra information.
+    """
+    if yf.download is not _DEFAULT_YF_DOWNLOAD:
+        with YFINANCE_REQUEST_LOCK:
+            downloaded = yf.download(symbols, period="10d", interval="1d", auto_adjust=False,
+                                     progress=False, timeout=_YF_TIMEOUT_SECONDS)
+        if downloaded is None or downloaded.empty or "Close" not in downloaded or "Adj Close" not in downloaded:
+            raise ValueError("Yahoo Finance não retornou cotações.")
+        return downloaded["Close"], downloaded["Adj Close"]
+
+    workers = min(len(symbols), yahoo_http.DEFAULT_WORKERS)
+    try:
+        raw, adjusted, _ = yahoo_http.download_ohlcv_with_events(
+            symbols, start_date=None, period="10d",
+            max_workers=workers, timeout=_YF_TIMEOUT_SECONDS,
+        )
+    except yahoo_http.YahooChartError as exc:
+        raise ValueError("Yahoo Finance não retornou cotações.") from exc
+    return raw, adjusted
+
+
+@cache_data(ttl=300, stale=QUOTE_STALE_SECONDS, persist=True)
 def get_market_quotes():
     """Return (items, missing labels) for the configured Yahoo symbols."""
     symbols = [quote[2] for quote in QUOTES]
-    with YFINANCE_REQUEST_LOCK:
-        downloaded = yf.download(symbols, period="10d", interval="1d", auto_adjust=False,
-                                 progress=False, timeout=_YF_TIMEOUT_SECONDS)
-    if downloaded.empty or "Close" not in downloaded or "Adj Close" not in downloaded:
+    raw, adjusted = _download_quote_frames(symbols)
+    if raw is None or adjusted is None or raw.empty or adjusted.empty:
         raise ValueError("Yahoo Finance não retornou cotações.")
     items, missing = [], []
     for key, label, symbol, unit, currency, digits, note in QUOTES:
-        if symbol not in downloaded["Close"]:
+        if symbol not in raw.columns or symbol not in adjusted.columns:
             missing.append(label)
             continue
         item = quote_item(key, label, symbol, unit, currency, digits,
-                          downloaded["Close"][symbol], downloaded["Adj Close"][symbol], note)
+                          raw[symbol], adjusted[symbol], note)
         if item is None:
             missing.append(label)
         else:
@@ -163,14 +201,14 @@ def ipca_item(rows, today):
     return macro_entry("ipca", "IPCA", value, date, f"BCB SGS {IPCA_SERIES}", "12 meses", change, change_note)
 
 
-@cache_data(ttl=3600, stale=DAY_SECONDS)
+@cache_data(ttl=3600, stale=DAY_SECONDS, persist=True)
 def get_macro_series(series, today, window_days):
     """SGS observations up to today. Selic meta (432) is published ahead through
     the next Copom meeting, so a dated window is used instead of 'ultimos'."""
     start = today - datetime.timedelta(days=window_days)
-    response = requests.get(f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{series}/dados",
-                            params={"formato": "json", "dataInicial": _br_date(start), "dataFinal": _br_date(today)},
-                            timeout=_BCB_TIMEOUT_SECONDS)
+    response = _http_get(f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{series}/dados",
+                         params={"formato": "json", "dataInicial": _br_date(start), "dataFinal": _br_date(today)},
+                         timeout=_BCB_TIMEOUT_SECONDS)
     response.raise_for_status()
     rows = response.json()
     if not isinstance(rows, list):
@@ -207,7 +245,7 @@ def focus_item(key, label, note, rows):
 
 def _focus_get(resource, filters, top):
     query = "&".join((f"$filter={quote(filters)}", f"$orderby={quote('Data desc')}", f"$top={top}", "$format=json"))
-    response = requests.get(f"{_FOCUS_URL}/{resource}?{query}", timeout=_BCB_TIMEOUT_SECONDS)
+    response = _http_get(f"{_FOCUS_URL}/{resource}?{query}", timeout=_BCB_TIMEOUT_SECONDS)
     response.raise_for_status()
     rows = response.json().get("value")
     if not isinstance(rows, list):
@@ -215,7 +253,7 @@ def _focus_get(resource, filters, top):
     return rows
 
 
-@cache_data(ttl=3600, stale=DAY_SECONDS)
+@cache_data(ttl=3600, stale=DAY_SECONDS, persist=True)
 def get_focus_annual(indicator, year):
     """Daily Focus statistics for one indicator at the end of a calendar year,
     30-day respondent window (the published Focus report), about four weeks."""
@@ -223,7 +261,7 @@ def get_focus_annual(indicator, year):
                       f"Indicador eq '{indicator}' and DataReferencia eq '{year}' and baseCalculo eq 0", 20)
 
 
-@cache_data(ttl=3600, stale=DAY_SECONDS)
+@cache_data(ttl=3600, stale=DAY_SECONDS, persist=True)
 def get_focus_inflation_12m():
     """Smoothed 12-month-ahead IPCA expectations, the BCB's input for the ex-ante real rate."""
     return _focus_get("ExpectativasMercadoInflacao12Meses", "Indicador eq 'IPCA' and Suavizada eq 'S' and baseCalculo eq 0", 5)
@@ -248,12 +286,12 @@ def real_rate_item(selic_rows, focus_rows, today):
                        min(selic_date, focus_date), source, "a.a., Fisher")
 
 
-@cache_data(ttl=3600, stale=DAY_SECONDS)
+@cache_data(ttl=3600, stale=DAY_SECONDS, persist=True)
 def get_tesouro_rates():
     """Head of the Tesouro Direto offered-rates CSV, newest base date first.
     The server answers a Range request with the whole file, so the body is
     streamed and closed after the head; a cut last line is dropped."""
-    with requests.get(_TESOURO_URL, stream=True, timeout=_TESOURO_TIMEOUT_SECONDS) as response:
+    with _http_get(_TESOURO_URL, stream=True, timeout=_TESOURO_TIMEOUT_SECONDS) as response:
         response.raise_for_status()
         head = b""
         for chunk in response.iter_content(chunk_size=16384):

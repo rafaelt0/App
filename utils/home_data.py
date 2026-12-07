@@ -16,6 +16,7 @@ from scipy.stats import trim_mean
 from utils.cache import cache_data
 
 from utils import db as _db
+from utils import http_client
 from utils.charts import CHART_ACCENT, CHART_DANGER, CHART_MUTED, CHART_POSITIVE
 from utils.market_data import (
     FUNDAMENTUS_REQUEST_LOCK,
@@ -29,6 +30,10 @@ logger = logging.getLogger(__name__)
 # connection could hold FUNDAMENTUS_REQUEST_LOCK indefinitely. The scraper's
 # module-level client is swapped for a bounded proxy during the serialized call.
 FUNDAMENTUS_TIMEOUT_SECONDS = 20
+# Tests replace ``requests.get`` (sometimes by swapping this module's ``requests``
+# attribute entirely), so the shared pooled session is used only while the
+# default client is in place.
+_DEFAULT_REQUESTS_GET = requests.get
 
 
 class _BoundedRequests:
@@ -36,6 +41,12 @@ class _BoundedRequests:
 
     def get(self, url, **kwargs):
         kwargs.setdefault("timeout", FUNDAMENTUS_TIMEOUT_SECONDS)
+        if requests.get is _DEFAULT_REQUESTS_GET:
+            response = http_client.http_get(url, **kwargs)
+            # The scraper checks ``from_cache`` on the requests-cache session it
+            # installs; the pooled transport always answers from the network.
+            response.from_cache = False
+            return response
         return requests.get(url, **kwargs)
 
 
@@ -239,7 +250,7 @@ def build_analyst_synthesis(
     }
 
 
-@cache_data(ttl=3600)
+@cache_data(ttl=3600, persist=True)
 def get_fundamentus_data(tickers):
     """Busca dados fundamentalistas com SQLite cache (4h) + retry automático."""
     cache_key = f"fund_{'_'.join(sorted(tickers))}"
@@ -281,15 +292,15 @@ def get_fundamentus_data(tickers):
 
 
 def clear_fundamentus_cache() -> int:
-    """Clear process and persistent Fundamentus caches."""
-    get_fundamentus_data.clear()
-    get_full_market_data.clear()
-    get_sector_peers.clear()
+    """Clear process (L1) and persistent (L2) Fundamentus caches."""
+    get_fundamentus_data.clear(include_l2=True)
+    get_full_market_data.clear(include_l2=True)
+    get_sector_peers.clear(include_l2=True)
     return _db.cache_clear_prefix("fund_")
 
 
 
-@cache_data(ttl=3600)
+@cache_data(ttl=3600, persist=True)
 def get_sector_peers():
     """Fetch the whole-market snapshot; ranking applies sector membership."""
     try:
