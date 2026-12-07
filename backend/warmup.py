@@ -1,8 +1,12 @@
 """Keeps shared market caches warm so visitors never wait on a cold fetch.
 
-The Yahoo download for the whole universe costs tens of seconds of CPU on the
-host. Priming at boot and touching the caches during B3 hours moves that cost
-off the request path; the caches' stale windows cover the remaining gaps.
+Priming at boot and touching the caches during B3 hours moves the provider cost
+off the request path. Groups wrapped with ``cache_data(persist=True)`` hydrate
+from the L2 SQLite store as soon as they are touched, so a restart answers from
+disk and only the entries that are missing or stale reach upstream. The Yahoo
+happy path is lock-free and concurrent over the shared pooled HTTP transport,
+so the strip, heatmap, benchmark and US equities do not queue behind one
+another; the caches' stale windows cover the remaining gaps.
 """
 
 import datetime
@@ -78,9 +82,11 @@ def _warm_sector_peers() -> None:
     get_sector_peers()
 
 
-# Each group gets its own thread. The strip and the universe changes are cheap and
-# feed the shell/heatmap, so they start first; US equities and the bulk B3 download
-# stay serialized by the Yahoo lock but never block the heatmap warm-up.
+# Each group gets its own thread. On the happy path Yahoo requests are lock-free
+# and concurrent over the pooled HTTP transport, and persisted groups hydrate
+# from L2 without touching a provider; only missing/stale entries fetch, and a
+# stale entry refreshes in the background. The strip and the universe changes
+# are cheap and feed the shell/heatmap, so they start first.
 TASKS = (
     ("market strip", _warm_market_strip),
     ("universe changes", _warm_universe_changes),
@@ -101,24 +107,57 @@ def in_session(now: datetime.datetime) -> bool:
 
 
 def warm() -> None:
-    """Touch each market data cache: fills a missing entry, or starts a background refresh of a stale one.
+    """Touch each market data cache, hydrating L2 entries before any provider call.
 
     Each provider group has its own thread, so priming costs the slowest group
-    instead of their sum. Yahoo stays serialized by its own lock.
+    instead of their sum. Persisted groups answer from the L2 SQLite store on a
+    restart (a stale one answers immediately and revalidates in the background),
+    and the remaining groups fetch concurrently without the Yahoo download lock.
+    Per-group timings are logged at DEBUG; the total is logged at INFO.
     """
-    threads = [threading.Thread(target=_warm_one, args=(name, task), name=f"warm-{name}", daemon=True)
-               for name, task in TASKS]
+    started = time.monotonic()
+    timings: dict[str, float] = {}
+    guard = threading.Lock()
+    threads = [
+        threading.Thread(
+            target=_warm_one,
+            args=(name, task, timings, guard),
+            name=f"warm-{name}",
+            daemon=True,
+        )
+        for name, task in TASKS
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
 
+    elapsed = time.monotonic() - started
+    slowest = max(timings.items(), key=lambda item: item[1], default=None)
+    if slowest is None:
+        logger.info("Shared market caches primed in %.2fs (no tasks)", elapsed)
+    else:
+        logger.info(
+            "Shared market caches primed in %.2fs (%d groups, slowest: %s %.2fs)",
+            elapsed, len(timings), slowest[0], slowest[1],
+        )
 
-def _warm_one(name, task) -> None:
+
+def _warm_one(name, task, timings=None, guard=None) -> None:
+    started = time.monotonic()
     try:
         task()
     except Exception:
         logger.warning("Cache warm-up of %s failed", name, exc_info=True)
+    finally:
+        elapsed = time.monotonic() - started
+        logger.debug("Cache warm-up of %s finished in %.0f ms", name, elapsed * 1000)
+        if timings is not None:
+            if guard is None:
+                timings[name] = elapsed
+            else:
+                with guard:
+                    timings[name] = elapsed
 
 
 def _persist_snapshot() -> None:
@@ -142,7 +181,8 @@ def run(stopping: threading.Event) -> None:
     started = time.monotonic()
     warm()
     _persist_snapshot()
-    logger.info("Shared market caches primed in %.1fs", time.monotonic() - started)
+    logger.info("Warm-up pass finished in %.1fs (shared caches primed, snapshot persisted)",
+                time.monotonic() - started)
     while not stopping.wait(INTERVAL_SECONDS):
         if in_session(datetime.datetime.now(datetime.timezone.utc)):
             warm()

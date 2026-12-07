@@ -587,8 +587,8 @@ def suggestions(body: SuggestionsRequest):
 @catalog_router.post("/fundamentus/refresh")
 def refresh_fundamentus():
     removed = clear_fundamentus_cache()
-    get_fii_market_data.clear()
-    get_sorted_tickers_by_liquidity.clear()
+    get_fii_market_data.clear(include_l2=True)
+    get_sorted_tickers_by_liquidity.clear(include_l2=True)
     return {"removed": removed, "scope": "global Fundamentus; consenso Yahoo não alterado"}
 
 

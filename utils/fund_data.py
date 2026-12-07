@@ -24,6 +24,7 @@ from typing import Any
 import pandas as pd
 import requests
 
+from utils import http_client
 from utils.cache import cache_data
 from utils.formatting import epoch_date, finite_number
 
@@ -32,6 +33,17 @@ logger = logging.getLogger(__name__)
 FUNDAMENTUS_DETAIL_URL = "https://www.fundamentus.com.br/detalhes.php"
 FUNDAMENTUS_HEADERS = {"User-Agent": "Mozilla/5.0"}
 FII_DETAIL_TTL = 6 * 3600
+# Tests replace ``requests.get`` (sometimes on this module's imported name), so
+# the pooled keep-alive transport is used only while the default client is in
+# place; otherwise the patched callable keeps intercepting the request.
+_DEFAULT_REQUESTS_GET = requests.get
+
+
+def _http_get(url, **kwargs):
+    """GET through the shared pooled session unless ``requests.get`` was patched."""
+    if requests.get is _DEFAULT_REQUESTS_GET:
+        return http_client.http_get(url, **kwargs)
+    return requests.get(url, **kwargs)
 
 # Banco Central SGS: CDI anualizado (base 252) and IPCA acumulado em 12 meses.
 BCB_CDI_SERIES = 4389
@@ -128,11 +140,11 @@ def parse_fii_detail_html(html: str) -> dict[str, Any] | None:
     return detail
 
 
-@cache_data(ttl=FII_DETAIL_TTL, stale=86400, cache_if=bool, max_entries=256)
+@cache_data(ttl=FII_DETAIL_TTL, stale=86400, cache_if=bool, max_entries=256, persist=True)
 def get_fii_detail(ticker: str) -> dict[str, Any] | None:
     """Fetch one FII detail page; returns None on any source or parse failure."""
     try:
-        response = requests.get(
+        response = _http_get(
             FUNDAMENTUS_DETAIL_URL,
             params={"papel": ticker},
             headers=FUNDAMENTUS_HEADERS,
@@ -156,7 +168,7 @@ def _bcb_points(series: int, window_days: int) -> list[tuple[dt.date, float]]:
     today = dt.date.today()
     start = today - dt.timedelta(days=window_days)
     try:
-        response = requests.get(
+        response = _http_get(
             f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{series}/dados",
             params={"formato": "json", "dataInicial": f"{start:%d/%m/%Y}", "dataFinal": f"{today:%d/%m/%Y}"},
             timeout=_BCB_TIMEOUT_SECONDS,
@@ -193,7 +205,7 @@ def _bcb_series(series: int, window_days: int) -> dict[str, Any] | None:
 _CDI_SESSION_GAP_DAYS = 4
 
 
-@cache_data(ttl=3600, stale=86400, cache_if=bool)
+@cache_data(ttl=3600, stale=86400, cache_if=bool, persist=True)
 def get_cdi_annual_move() -> dict[str, Any] | None:
     """Annualized CDI in percent and its move in percentage points, or None.
 
@@ -224,7 +236,7 @@ def get_cdi_annual_move() -> dict[str, Any] | None:
     }
 
 
-@cache_data(ttl=3600, stale=86400, max_entries=4)
+@cache_data(ttl=3600, stale=86400, max_entries=4, persist=True)
 def get_reference_rates() -> dict[str, dict[str, Any] | None]:
     """CDI annualized and trailing 12-month IPCA, each independently fail-soft."""
     with ThreadPoolExecutor(max_workers=2) as pool:

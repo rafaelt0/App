@@ -111,6 +111,10 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="B3Lab", version="1.0.0", lifespan=lifespan)
+# Admission gate for expensive analyses only. Read routes — public or owned,
+# live or L1/L2-cached — never acquire it, so a hydration hit can never queue
+# behind a running analysis. Two is deliberate: these POSTs are CPU/IO-bound
+# and more concurrent copies only add contention.
 _capacity = asyncio.Semaphore(2)
 # Shared market data with no owner state: answering them never needs a session,
 # so a first visit's parallel requests do not each mint their own cookie.
@@ -161,6 +165,8 @@ async def owned_requests(request: Request, call_next):
         ctx, issued = await asyncio.to_thread(resolve_session, token)
         request.state.session = ctx
         expensive = request.url.path.endswith(("/analyze", "/run", "/restore", "/stress")) or request.url.path == "/api/news/refresh"
+        # Fast reads never reach this branch: only the analysis/refresh POSTs
+        # above take a permit, so L1/L2 hits cannot stall behind them.
         if request.method == "POST" and expensive:
             try:
                 await asyncio.wait_for(_capacity.acquire(), timeout=1)

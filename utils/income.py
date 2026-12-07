@@ -23,6 +23,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import yfinance as yf
 
+from utils import l2_cache
 from utils.assets import (
     ASSET_CLASS_LABELS,
     asset_currency,
@@ -46,6 +47,9 @@ JCP_IR_RATE = 0.15
 US_WITHHOLDING_RATE = 0.30
 CDI_IR_RATE = 0.15
 TREASURY_NO_COUPON_NOTE = "Título sem cupons semestrais — fluxo concentrado no vencimento"
+# Tests replace ``yf.download`` to keep the network out; the direct pooled Yahoo
+# chart path (behind the incremental L2 store) is used only with the real one.
+_DEFAULT_YF_DOWNLOAD = yf.download
 METHODOLOGY = (
     "Proventos por cota vêm do Yahoo Finance e são convertidos para reais pela taxa BRL=X "
     "na data de cada pagamento. A janela real cobre os 12 meses-calendário completos anteriores "
@@ -80,25 +84,45 @@ def _empty_history(ticker: str, *, status: str, note: str | None, currency: str 
     }
 
 
-@cache_data(ttl=3600)
+def _download_close_history(symbol, start, end, *, auto_adjust, timeout):
+    """Daily closes through the pooled/incremental Yahoo path.
+
+    Falls back to the exact ``yf.download`` call (under the shared request lock)
+    whenever tests replace ``yf.download`` or the direct chart request fails, so
+    the existing monkeypatch seam and error contract are preserved.
+    """
+    if yf.download is not _DEFAULT_YF_DOWNLOAD:
+        with YFINANCE_REQUEST_LOCK:
+            frame = yf.download(
+                symbol,
+                start=pd.Timestamp(start).date().isoformat(),
+                end=pd.Timestamp(end).date().isoformat(),
+                progress=False,
+                auto_adjust=auto_adjust,
+                timeout=timeout,
+            )
+        if frame is None or frame.empty or "Close" not in frame:
+            raise ValueError("Yahoo Finance não retornou o câmbio USD/BRL.")
+        close = frame["Close"]
+        if isinstance(close, pd.DataFrame):
+            close = close.iloc[:, 0]
+        return close
+    return l2_cache.get_ohlcv_incremental(
+        symbol,
+        start_date=pd.Timestamp(start).date(),
+        end_date=pd.Timestamp(end).date(),
+        auto_adjust=auto_adjust,
+    )
+
+
+@cache_data(ttl=3600, persist=True)
 def get_fx_brl_history(start_date) -> pd.Series:
     """USD/BRL closes from Yahoo Finance, with a margin before the first payment."""
     start = pd.Timestamp(start_date).normalize() - pd.Timedelta(days=10)
     end = pd.Timestamp(dt.date.today()) + pd.Timedelta(days=1)
-    with YFINANCE_REQUEST_LOCK:
-        frame = yf.download(
-            "BRL=X",
-            start=start.date().isoformat(),
-            end=end.date().isoformat(),
-            progress=False,
-            auto_adjust=False,
-            timeout=15,
-        )
-    if frame is None or frame.empty or "Close" not in frame:
-        raise ValueError("Yahoo Finance não retornou o câmbio USD/BRL.")
-    close = frame["Close"]
-    if isinstance(close, pd.DataFrame):
-        close = close.iloc[:, 0]
+    close = _download_close_history("BRL=X", start, end, auto_adjust=False, timeout=15)
+    if close is None or close.empty:
+        raise ValueError("Yahoo Finance retornou câmbio USD/BRL vazio.")
     close = pd.to_numeric(close, errors="coerce")
     close = close[np.isfinite(close) & (close > 0)]
     if close.empty:
@@ -119,7 +143,7 @@ def _convert_usd_series(series: pd.Series, ticker: str) -> pd.Series:
     return pd.Series(rates, index=series.index)
 
 
-@cache_data(ttl=3600)
+@cache_data(ttl=3600, persist=True)
 def get_asset_dividend_history(ticker: str, start_date) -> dict[str, Any]:
     """Trailing distributions per share in BRL for one asset.
 

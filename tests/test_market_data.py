@@ -280,7 +280,7 @@ def test_fundamentus_fetch_sets_an_explicit_timeout(monkeypatch):
     assert resultado.requests is market_data.requests, "the scraper module must be restored after the fetch"
 
 
-def test_spark_batches_reuse_one_session_and_stay_deterministic(monkeypatch):
+def test_spark_batches_use_one_session_per_worker_and_stay_deterministic(monkeypatch):
     symbols = tuple(f"SYM{index}" for index in range(45))
     sessions = []
     barrier = threading.Barrier(3, timeout=5)
@@ -297,7 +297,7 @@ def test_spark_batches_reuse_one_session_and_stay_deterministic(monkeypatch):
     monkeypatch.setattr(market_data, "_fetch_public_market_data", fetch)
     batches = list(market_data._spark_batches(symbols, "quotes"))
 
-    assert len(sessions) == 3 and len(set(sessions)) == 1, "batches must share one HTTP session"
+    assert len(sessions) == 3 and len(set(sessions)) == 3, "each worker owns its own HTTP session"
     assert not barrier.broken, "batches must reach the barrier concurrently"
     expected = [name for offset in range(0, len(symbols), market_data.SPARK_BATCH_SIZE)
                 for name in sorted(symbols[offset:offset + market_data.SPARK_BATCH_SIZE])]

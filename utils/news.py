@@ -324,7 +324,7 @@ def _parse_garturl_response(raw):
     return match.group(1) if match else ""
 
 
-@cache_data(ttl=86400, max_entries=256)
+@cache_data(ttl=86400, max_entries=256, persist=True)
 def resolve_google_news_url(link: str) -> str:
     """Resolve a Google News article link to its publisher URL, or ``""`` on any failure."""
     try:

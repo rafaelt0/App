@@ -15,8 +15,52 @@ export function subscribeActivity(listener: (active: boolean) => void): () => vo
   return () => { listeners.delete(listener); };
 }
 
+/**
+ * Public, owner-free market reads, mirroring `PUBLIC_ROUTES` in `backend/app.py`.
+ * Only these GETs may be coalesced. An owned GET (`/api/session`, `/api/portfolio`, ...)
+ * must always reach the server on its own: if it joined a request that started before a
+ * selection or portfolio mutation, it would answer with a stale revision.
+ */
+const COALESCIBLE_GET_PATHS = new Set([
+  "/api/universe",
+  "/api/universe/search",
+  "/api/universe/liquidity",
+  "/api/universe/changes",
+  "/api/market/strip",
+  "/api/market/quotes",
+  "/api/stress/presets",
+  "/api/screener/config",
+]);
+
+/**
+ * Coalesces identical concurrent public GETs onto one network request. The entry is removed as
+ * soon as the request settles, so a later GET to the same path fetches fresh data normally.
+ * Requests with a body, non-GET methods, and owned routes are never coalesced.
+ */
+const inflightGets = new Map<string, Promise<unknown>>();
+
+function isCoalescibleGet(path: string, body: unknown, method?: string): boolean {
+  if (body !== undefined) return false;
+  if (method !== undefined && method.toUpperCase() !== "GET") return false;
+  // The dedup key keeps the query string, so `?tickers=PETR4` and `?tickers=VALE3`
+  // stay separate requests; the allowlist is matched on the path alone.
+  return COALESCIBLE_GET_PATHS.has(path.split("?")[0]);
+}
+
 export function api<T>(path: string, body?: unknown, method?: string): Promise<T> {
-  return track(request<T>(path, body, method));
+  if (!isCoalescibleGet(path, body, method)) return track(request<T>(path, body, method));
+  const existing = inflightGets.get(path);
+  if (existing) return existing as Promise<T>;
+  // Track the single underlying request, not each caller, so activity counting stays balanced.
+  const shared = track(request<T>(path, body, method));
+  inflightGets.set(path, shared);
+  const cleanup = () => {
+    // Only drop the entry if it still belongs to this request; a newer GET may have replaced it.
+    if (inflightGets.get(path) === shared) inflightGets.delete(path);
+  };
+  // `then(cleanup, cleanup)` disposes the entry on success and failure without an unhandled rejection.
+  void shared.then(cleanup, cleanup);
+  return shared;
 }
 
 export class ApiError extends Error {

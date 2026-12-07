@@ -18,12 +18,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
 import requests
-from requests.sessions import Session as UncachedSession
+from utils import http_client, yahoo_http
 from utils.cache import cache_data
 import yfinance as yf
 from utils.formatting import normalize_numeric_text
 
 logger = logging.getLogger(__name__)
+# Captured before anything can monkeypatch it, so tests that replace
+# ``yf.download`` keep their deterministic seam.
+_DEFAULT_YF_DOWNLOAD = yf.download
 # ponytail: one global lock serializes Fundamentus' requests.Session patch;
 # use private sessions instead if the shared fetch needs more concurrency.
 FUNDAMENTUS_REQUEST_LOCK = threading.Lock()
@@ -42,7 +45,7 @@ YAHOO_CHART_URL = "https://query2.finance.yahoo.com/v8/finance/chart/{symbol}"
 YAHOO_SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
 # Yahoo's spark endpoint answers at most this many symbols per request.
 SPARK_BATCH_SIZE = 20
-# Spark batches share one session and run concurrently, but stay well below Yahoo's rate limit.
+# Spark batches run concurrently, but stay well below Yahoo's rate limit.
 SPARK_WORKERS = 4
 # Explicit socket timeouts for the provider calls that yfinance does not bound.
 _YF_INFO_TIMEOUT_SECONDS = 8
@@ -200,12 +203,10 @@ def session_change(closes, price):
 def _fetch_public_market_data(url, session=None, **kwargs):
     """Bypass the global HTTP cache installed by the Fundamentus stock scraper.
 
-    Passing ``session`` lets a caller reuse one connection pool across requests.
+    The pooled shared session keeps keep-alive connections across calls; callers
+    that already hold a session (the spark batches) pass it to share one pool.
     """
-    if session is None:
-        with UncachedSession() as owned:
-            return _public_get(owned, url, **kwargs)
-    return _public_get(session, url, **kwargs)
+    return _public_get(session or http_client.get_session(), url, **kwargs)
 
 
 def _public_get(session, url, **kwargs):
@@ -297,13 +298,18 @@ def _fetch_public_chart_stats(symbol):
         return symbol, empty
 
 
-def _spark_batch_rows(session, batch, label):
-    """One spark request's rows, or None when the batch fails."""
+def _spark_batch_rows(batch, label):
+    """One spark request's rows, or None when the batch fails.
+
+    The session is resolved *inside* the worker thread so every concurrent
+    batch uses its own thread-local pooled session instead of sharing one
+    connection pool and cookie jar across threads.
+    """
     try:
         response = _fetch_public_market_data(
             YAHOO_SPARK_URL,
             params={"symbols": ",".join(sorted(batch)), "range": "5d", "interval": "1d"},
-            session=session,
+            session=http_client.get_session(),
         )
         rows = response.json()["spark"]["result"]
         if not isinstance(rows, list):
@@ -317,16 +323,16 @@ def _spark_batch_rows(session, batch, label):
 def _spark_batches(symbols, label):
     """Yield ``(symbol, first spark entry)`` per batch, in symbol order.
 
-    Batches share one HTTP session and run with bounded concurrency; results are
-    consumed in batch order, so callers keep the same deterministic output they
-    had when every request was sequential.
+    Batches run with bounded concurrency over the shared pooled transport;
+    every worker owns its thread-local session. Results are consumed in batch
+    order, so callers keep the same deterministic output they had when every
+    request was sequential.
     """
     batches = [tuple(symbols[offset:offset + SPARK_BATCH_SIZE]) for offset in range(0, len(symbols), SPARK_BATCH_SIZE)]
     if not batches:
         return
-    with UncachedSession() as session:
-        with ThreadPoolExecutor(max_workers=min(SPARK_WORKERS, len(batches))) as pool:
-            results = list(pool.map(lambda batch: _spark_batch_rows(session, batch, label), batches))
+    with ThreadPoolExecutor(max_workers=min(SPARK_WORKERS, len(batches))) as pool:
+        results = list(pool.map(lambda batch: _spark_batch_rows(batch, label), batches))
     for batch, rows in zip(batches, results):
         if rows is None:
             continue
@@ -539,7 +545,7 @@ def monitor_quotes(tickers: tuple[str, ...]) -> dict:
     return {"source": "Yahoo Finance", "quotes": quotes, "unquoted": unquoted, "missing": missing}
 
 
-@cache_data(ttl=900, stale=DAY_SECONDS)
+@cache_data(ttl=900, stale=DAY_SECONDS, persist=True)
 def get_fii_market_data() -> pd.DataFrame:
     """Read the dedicated Fundamentus FII table in one request; yields are percentage points."""
     response = _fetch_public_market_data("https://www.fundamentus.com.br/fii_resultado.php")
@@ -585,7 +591,7 @@ def _missing_dividend(info: dict) -> bool:
     return all(info.get(key) is None for key in _DIVIDEND_KEYS)
 
 
-@cache_data(ttl=900, stale=DAY_SECONDS, cache_if=_us_frame_has_fundamentals)
+@cache_data(ttl=900, stale=DAY_SECONDS, cache_if=_us_frame_has_fundamentals, persist=True)
 def get_us_market_data() -> pd.DataFrame:
     """Load catalog US equities; ratios and margins stay fractions.
 
@@ -791,7 +797,7 @@ def _resultado_raw():
         fzr.requests = original
 
 
-@cache_data(ttl=3600, stale=DAY_SECONDS)
+@cache_data(ttl=3600, stale=DAY_SECONDS, persist=True)
 def get_full_market_data():
     """Fetch an hourly Fundamentus snapshot and retain its successful fetch time."""
     # The installed Fundamentus scraper wraps requests in a non-expiring HTTP
@@ -803,12 +809,23 @@ def get_full_market_data():
     return frame
 
 
-def get_liquidity_by_ticker() -> pd.Series:
-    """Return Fundamentus' two-month average daily traded volume (BRL) indexed by ticker."""
+@cache_data(ttl=3600, persist=True)
+def _liquidity_from_frame(fetched_at) -> pd.Series:
+    """Derive liquidity for one Fundamentus snapshot, keyed by its fetch time.
+
+    The key is the source frame's real fetch time, so a refreshed Fundamentus
+    snapshot is never answered with an older derived series.
+    """
     frame = get_full_market_data()
     liquidity = clean_numeric_column(frame["Liq.2meses"]).astype(float)
     liquidity.attrs["fetched_at"] = frame.attrs.get("fetched_at")
     return liquidity
+
+
+def get_liquidity_by_ticker() -> pd.Series:
+    """Return Fundamentus' two-month average daily traded volume (BRL) indexed by ticker."""
+    frame = get_full_market_data()
+    return _liquidity_from_frame(frame.attrs.get("fetched_at"))
 
 
 @cache_data(ttl=86400)
@@ -870,14 +887,37 @@ def universe_changes(adjusted: pd.DataFrame, tickers) -> dict:
     return {"session": adjusted.index[-1].date().isoformat(), "changes": changes}
 
 
-@cache_data(ttl=600, stale=QUOTE_STALE_SECONDS)
-def get_universe_changes(tickers: tuple) -> dict:
-    """Fetch one Yahoo download for the whole universe and return its latest-session changes."""
-    with YFINANCE_REQUEST_LOCK:
-        downloaded = yf.download([f"{ticker}.SA" for ticker in tickers], period="15d", interval="1d", auto_adjust=False,
-                                 progress=False, timeout=_YF_UNIVERSE_TIMEOUT_SECONDS)
-    if downloaded.empty or "Adj Close" not in downloaded:
+def _universe_download_closes(symbols):
+    """Adjusted closes for the whole universe.
+
+    The direct pooled chart client fetches every symbol concurrently without the
+    Yahoo lock. A replaced ``yf.download`` keeps its exact legacy behavior, and a
+    failed direct request falls back to ``yfinance`` inside the direct client.
+    """
+    if yf.download is not _DEFAULT_YF_DOWNLOAD:
+        with YFINANCE_REQUEST_LOCK:
+            downloaded = yf.download(symbols, period="15d", interval="1d", auto_adjust=False,
+                                     progress=False, timeout=_YF_UNIVERSE_TIMEOUT_SECONDS)
+        if downloaded is None or downloaded.empty or "Adj Close" not in downloaded:
+            raise ValueError("Yahoo Finance não retornou cotações.")
+        return downloaded["Adj Close"]
+
+    try:
+        adjusted = yahoo_http.download_close_batch(
+            symbols, period="15d", auto_adjust=True,
+            max_workers=16, timeout=_YF_UNIVERSE_TIMEOUT_SECONDS,
+        )
+    except yahoo_http.YahooChartError as exc:
+        raise ValueError("Yahoo Finance não retornou cotações.") from exc
+    if adjusted is None or adjusted.empty:
         raise ValueError("Yahoo Finance não retornou cotações.")
-    result = universe_changes(downloaded["Adj Close"], tickers)
+    return adjusted
+
+
+@cache_data(ttl=600, stale=QUOTE_STALE_SECONDS, persist=True)
+def get_universe_changes(tickers: tuple) -> dict:
+    """Fetch one Yahoo pass for the whole universe and return its latest-session changes."""
+    adjusted = _universe_download_closes([f"{ticker}.SA" for ticker in tickers])
+    result = universe_changes(adjusted, tickers)
     result["fetched_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     return result
