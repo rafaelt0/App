@@ -12,6 +12,8 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parent
+# Mirrored from backend.snapshot so the launcher stays a lightweight stdlib script.
+DEFAULT_SNAPSHOT_URL = "https://github.com/rafaelt0/App/releases/download/cache-snapshot/market-cache.json.gz"
 KEEPALIVE_SECONDS = 600
 READY_TIMEOUT_SECONDS = 300
 # A process that survives this long is considered healthy, so its next exit starts a fresh count.
@@ -188,6 +190,11 @@ def main():
     environment.setdefault("B3LAB_API_URL", f"http://127.0.0.1:{api_port}")
     environment.setdefault("B3LAB_ORIGIN", f"http://localhost:{port}")
     environment.setdefault("B3LAB_WARM_CACHES", "1")
+    # Boot hydration reads the rolling release asset; an explicit "" disables it.
+    environment.setdefault("B3LAB_SNAPSHOT_URL", DEFAULT_SNAPSHOT_URL)
+    if not args.production:
+        # Local restarts reuse the snapshot the last warm-up pass wrote.
+        environment.setdefault("B3LAB_SNAPSHOT_PATH", str(ROOT / ".cache" / "market-cache.json.gz"))
     # The optimizer and the Monte Carlo only multiply small (≤20×20) matrices, where
     # BLAS thread hand-off costs more than the parallelism returns. One thread keeps
     # the API process from oversubscribing the container's cores. Callers can still

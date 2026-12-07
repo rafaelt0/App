@@ -4,6 +4,8 @@ import functools
 import hashlib
 import inspect
 import logging
+import math
+import numbers
 import pickle
 import threading
 import time
@@ -28,6 +30,12 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
     label honestly. ``cached.freshness()`` reports the served entry's real
     fetch time, age, staleness and last error without changing the value each
     decorated function returns.
+
+    ``cached.seed(value, *, fetched_at, ...)`` hydrates an entry with its real
+    upstream fetch time, extending the stale-while-revalidate window to
+    ``max_age`` so a cold process can serve snapshot data immediately.
+    ``cached.peek(...)`` returns a copy of the stored value and its fetch time
+    without serving, reordering or refreshing anything.
     """
     fallback_window = stale if error_stale is None else error_stale
 
@@ -39,21 +47,25 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
         lock = threading.RLock()
         generation = 0
 
+        # entry = (monotonic fetched_at, wall fetched_at, value, serve window, error window, seeded)
         def key_for(args, kwargs):
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
             values = {key: value for key, value in bound.arguments.items() if not key.startswith("_")}
             return hashlib.sha256(pickle.dumps(values, protocol=5)).digest()
 
+        def put(key, entry):
+            entries[key] = entry
+            entries.move_to_end(key)
+            served.pop(key, None)
+            while len(entries) > max_entries:
+                dropped, _ = entries.popitem(last=False)
+                served.pop(dropped, None)
+
         def store(key, value, started_generation):
             with lock:
                 if generation == started_generation:
-                    entries[key] = (time.monotonic(), time.time(), copy.deepcopy(value))
-                    entries.move_to_end(key)
-                    served.pop(key, None)
-                    while len(entries) > max_entries:
-                        dropped, _ = entries.popitem(last=False)
-                        served.pop(dropped, None)
+                    put(key, (time.monotonic(), time.time(), copy.deepcopy(value), ttl + stale, fallback_window, False))
 
         def compute(key, event, started_generation, args, kwargs):
             try:
@@ -91,6 +103,66 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                 state = served.get(key) or {}
                 return _meta_from_entry(entry, state.get("stale"), state.get("error"))
 
+        def seed(value, *, fetched_at, max_age=259200, args=(), kwargs=None, cancel=None):
+            """Hydrate a key with its real upstream fetch time, bounded strictly by ``max_age``.
+
+            Never overwrites an existing entry with an equal or newer ``fetched_at`` so a
+            late hydration worker cannot clobber fresher live data. If ``cancel`` is set
+            before commit, the entry is discarded.
+            """
+            if cancel is not None and cancel.is_set():
+                return False
+            if not isinstance(fetched_at, numbers.Real) or isinstance(fetched_at, bool):
+                return False
+            if not isinstance(max_age, numbers.Real) or isinstance(max_age, bool):
+                return False
+            try:
+                fetched = float(fetched_at)
+                ceiling = float(max_age)
+            except (TypeError, ValueError, OverflowError):
+                return False
+            if not math.isfinite(fetched) or not math.isfinite(ceiling) or ceiling <= 0:
+                return False
+            now_wall = time.time()
+            if now_wall - fetched > ceiling:
+                return False
+            if cache_if is not None and not cache_if(value):
+                return False
+            effective = min(fetched, now_wall)
+            now_mono = time.monotonic()
+            key = key_for(args, kwargs or {})
+            copied = copy.deepcopy(value)
+
+            def _commit() -> bool:
+                with lock:
+                    if cancel is not None and cancel.is_set():
+                        return False
+                    existing = entries.get(key)
+                    if existing is not None and existing[1] >= effective:
+                        return False
+                    put(key, (
+                        now_mono - (now_wall - effective),
+                        effective,
+                        copied,
+                        ceiling,
+                        0,
+                        True,
+                    ))
+                return True
+
+            if cancel is not None and hasattr(cancel, "commit"):
+                return bool(cancel.commit(_commit))
+            return _commit()
+
+        def peek(*args, **kwargs):
+            """Return ``(copy of value, fetched_at)`` without serving or refreshing."""
+            key = key_for(args, kwargs)
+            with lock:
+                entry = entries.get(key)
+                if entry is None:
+                    return None
+                return copy.deepcopy(entry[2]), entry[1]
+
         def call_with_freshness(*args, **kwargs):
             """Return ``(value, meta)`` atomically from the exact entry that answered."""
             key = key_for(args, kwargs)
@@ -98,7 +170,7 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                 with lock:
                     entry = entries.get(key)
                     age = None if entry is None else time.monotonic() - entry[0]
-                    if age is not None and age < ttl + stale:
+                    if age is not None and age < entry[3]:
                         entries.move_to_end(key)
                         is_stale = age >= ttl
                         served[key] = {"stale": is_stale, "error": None}
@@ -127,7 +199,9 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                 with lock:
                     entry = entries.get(key)
                     age = None if entry is None else time.monotonic() - entry[0]
-                    usable = entry is not None and age is not None and age <= ttl + stale + fallback_window
+                    usable = entry is not None and age is not None and (
+                        age < entry[3] if entry[5] else age <= entry[3] + entry[4]
+                    )
                     if usable:
                         err_text = f"{function.__qualname__}: {exc}"
                         served[key] = {"stale": True, "error": err_text}
@@ -160,6 +234,8 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
 
         cached.clear = clear
         cached.freshness = freshness
+        cached.seed = seed
+        cached.peek = peek
         _caches.append(clear)
         return cached
     return decorate
