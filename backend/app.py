@@ -1,8 +1,12 @@
 import asyncio
+import inspect
 import logging
+import math
 from contextlib import asynccontextmanager
 import os
 import sqlite3
+import threading
+import time
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -19,6 +23,78 @@ from utils.market_data import get_listed_stocks
 
 logger = logging.getLogger(__name__)
 
+def snapshot_hydration_timeout() -> float:
+    """Single wall-clock budget for boot hydration (default 5.0s)."""
+    from backend import snapshot
+
+    try:
+        configured = float(os.environ.get("B3LAB_SNAPSHOT_TIMEOUT", ""))
+    except (TypeError, ValueError):
+        configured = snapshot.DEFAULT_SNAPSHOT_TIMEOUT
+    if not math.isfinite(configured) or configured <= 0:
+        configured = snapshot.DEFAULT_SNAPSHOT_TIMEOUT
+    return configured
+
+
+class _HydrationCancellation:
+    """Serializes timeout cancellation with cache commits so a timed-out worker cannot publish late."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._cancelled = False
+
+    def set(self) -> None:
+        with self._lock:
+            self._cancelled = True
+
+    def is_set(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
+    def commit(self, action):
+        with self._lock:
+            if self._cancelled:
+                return False
+            return action()
+
+
+async def hydrate_shared_caches() -> None:
+    """Seed the shared caches from the published snapshot before /health turns ok."""
+    from backend import snapshot
+
+    started = time.monotonic()
+    timeout = snapshot_hydration_timeout()
+    cancel = _HydrationCancellation()
+
+    def _run_hydration():
+        fn = snapshot.hydrate_configured
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "cancel" in params:
+            return fn(cancel=cancel)
+        return fn()
+
+    try:
+        summary = await asyncio.wait_for(asyncio.to_thread(_run_hydration), timeout=timeout)
+        hydrated = summary.get("hydrated")
+        error = summary.get("error")
+    except TimeoutError:
+        cancel.set()
+        logger.warning("Snapshot hydration exceeded %.1fs; boot continues with live data", timeout)
+        return
+    except Exception:
+        cancel.set()
+        logger.warning("Snapshot hydration failed; boot continues with live data", exc_info=True)
+        return
+    elapsed_ms = (time.monotonic() - started) * 1000
+    if hydrated:
+        logger.info("Snapshot hydrated %d shared cache entries in %.0f ms", hydrated, elapsed_ms)
+    else:
+        logger.info("Snapshot hydration seeded nothing in %.0f ms (%s)", elapsed_ms,
+                    error or "no usable entries")
+
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -26,6 +102,8 @@ async def lifespan(_app):
     stopping = None
     if os.environ.get("B3LAB_WARM_CACHES") == "1":
         from backend import warmup
+
+        await hydrate_shared_caches()
         stopping = warmup.start()
     yield
     if stopping is not None:

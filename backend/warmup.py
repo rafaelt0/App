@@ -7,10 +7,12 @@ off the request path; the caches' stale windows cover the remaining gaps.
 
 import datetime
 import logging
+import os
 import threading
 import time
 from zoneinfo import ZoneInfo
 
+from backend import snapshot
 from backend.news import _market_headlines
 from utils.home_data import get_sector_peers
 from utils.market_data import (
@@ -119,13 +121,32 @@ def _warm_one(name, task) -> None:
         logger.warning("Cache warm-up of %s failed", name, exc_info=True)
 
 
+def _persist_snapshot() -> None:
+    """Refresh the optional local snapshot so a dev restart hydrates without providers."""
+    path = os.environ.get("B3LAB_SNAPSHOT_PATH", "").strip()
+    if not path:
+        return
+    try:
+        summary = snapshot.save_snapshot_file(path, skip_empty=True)
+    except Exception:
+        logger.warning("Local snapshot could not be written to %s", path, exc_info=True)
+        return
+    if not summary.get("written", True):
+        logger.info("Local snapshot at %s kept unchanged (no usable datasets exported)", path)
+        return
+    logger.info("Local snapshot updated at %s (%d datasets, %.1f KB)", path,
+                len(summary.get("exported", ())), summary.get("size_bytes", 0) / 1024)
+
+
 def run(stopping: threading.Event) -> None:
     started = time.monotonic()
     warm()
+    _persist_snapshot()
     logger.info("Shared market caches primed in %.1fs", time.monotonic() - started)
     while not stopping.wait(INTERVAL_SECONDS):
         if in_session(datetime.datetime.now(datetime.timezone.utc)):
             warm()
+            _persist_snapshot()
 
 
 def start() -> threading.Event:

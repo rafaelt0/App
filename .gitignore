@@ -48,3 +48,6 @@ build/
 node_modules/
 .next/
 *.tsbuildinfo
+
+# Local dev snapshot cache (run.py hydrates and updates it)
+.cache/
