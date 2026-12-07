@@ -174,7 +174,20 @@ export default function HomePage() {
     <div className="home-main">
     <Monitor selection={selection} stocks={stocks} watchlist={session.watchlist} ready={ready} busy={disabled}
       picker={<>
-        <StockPicker selection={selection} action={selection.length ? "Adicionar" : "Analisar"} disabled={disabled || selection.length >= MAX_SELECTION} onChoose={ticker => addStock(ticker, selection.length === 0 ? "stay" : undefined)} />
+        <StockPicker
+          selection={selection}
+          action={selection.length ? "Adicionar" : "Analisar"}
+          disabled={disabled}
+          onChoose={ticker => addStock(ticker, selection.length === 0 ? "stay" : undefined)}
+          onRemove={ticker => void editSelection(current => current.filter(item => item !== ticker))}
+          onChooseMany={tickers => void editSelection(current => {
+            const next = [...current];
+            for (const ticker of tickers) {
+              if (!next.includes(ticker) && next.length < MAX_SELECTION) next.push(ticker);
+            }
+            return next;
+          }, selection.length === 0 ? "stay" : undefined)}
+        />
         {!!selection.length && <button type="button" className={ready ? undefined : "primary"} disabled={disabled} aria-busy={busy} onClick={() => void run("analyze", true)}>{analyzeLabel}</button>}
       </>}
       onQuick={ticker => addStock(ticker, "scroll")} onFavorite={ticker => void favorite(ticker)}

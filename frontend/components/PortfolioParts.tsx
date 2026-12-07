@@ -50,12 +50,24 @@ function PortfolioSetup() {
   }
 
   return <div className="portfolio-setup">
-    <StockPicker selection={selection} action="Adicionar" disabled={!!pending || full} closeOnChoose
+    <StockPicker
+      selection={selection}
+      action="Adicionar"
+      disabled={!!pending}
       onChoose={ticker => changeSelection(current => {
         if (current.includes(ticker)) return [...current];
         if (current.length >= MAX_SELECTION) throw new Error(SELECTION_FULL_MESSAGE);
         return [...current, ticker];
-      })} />
+      })}
+      onRemove={ticker => changeSelection(current => current.filter(item => item !== ticker))}
+      onChooseMany={tickers => changeSelection(current => {
+        const next = [...current];
+        for (const ticker of tickers) {
+          if (!next.includes(ticker) && next.length < MAX_SELECTION) next.push(ticker);
+        }
+        return next;
+      })}
+    />
     {selection.length > 0 && <ul className="asset-list" aria-label="Ativos da carteira">
       {selection.map((ticker, index) => {
         const stock = stockByTicker.get(ticker);
