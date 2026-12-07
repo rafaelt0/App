@@ -3,11 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { MAX_SELECTION, type AssetClass, type Stock } from "../components/AppProvider";
 import { Change, stripQuote, tickerColor, useMarket } from "../components/Shell";
 import StockLogo from "../components/StockLogo";
-import { formatBrasilia, formatCompactValue, formatValue, Loading, Notice, Pane, relativeAge, ScrollX, ValueText } from "../components/ui";
+import { formatBrasilia, formatCompactValue, formatValue, Loading, Notice, Pane, relativeAge, ScrollX, useMedia, ValueText } from "../components/ui";
 import { quickTickers, quickTickersByClass, universeChanges, type HomeResult, type UniverseChanges } from "../lib/home";
 import { loadMarketNews, type MarketNews } from "../lib/marketNews";
 import { assetBadge } from "../lib/tickerSearch";
 import { nestedSquarify } from "../lib/treemap";
+import { rankSectors, type RankedSector } from "../lib/sectorRanking";
 import { getTtlCache, setTtlCache } from "../lib/clientCache";
 
 /** Public market data stays valid for a short window, so coming back to Home repaints instantly. */
@@ -151,16 +152,16 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
         const quoteUnit = priceUnit === "points" ? "number" : "money";
         return <tr key={ticker}>
           <th scope="row" title={stock?.company ?? ticker}><span className="tk"><i className="swatch" style={{ background: tickerColor(index) }} aria-hidden="true" /><StockLogo ticker={ticker} company={stock?.company ?? ticker} size={16} />{ticker}</span></th>
-          <td className="ell">{company?.identity.company ?? stock?.company ?? ticker} {(company || stock) && <small className="asset-badge">{assetBadge({asset_class: company?.asset_class ?? stock?.asset_class, currency})}</small>}</td>
-          <td className="num" title={source}>{value === null ? "—" : <ValueText value={value} unit={quoteUnit} currency={currency} />}</td>
-          <td className="num">{change === null ? <span className="muted">—</span> : <Change value={change} />}</td>
+          <td className="ell" data-label="Nome / Classe">{company?.identity.company ?? stock?.company ?? ticker} {(company || stock) && <small className="asset-badge">{assetBadge({asset_class: company?.asset_class ?? stock?.asset_class, currency})}</small>}</td>
+          <td className="num" data-label="Últ." title={source}>{value === null ? "—" : <ValueText value={value} unit={quoteUnit} currency={currency} />}</td>
+          <td className="num" data-label="Var.">{change === null ? <span className="muted">—</span> : <Change value={change} />}</td>
           {ready ? <>
-            {monitorIndicators.map(({key}) => <td className="num" key={key}>{company?.indicator_available[key] ? formatValue(company.indicators[key], units.get(key) ?? "number", 1) : "—"}</td>)}
-            <td className="num"><Range52 low={company?.market.low_52w ?? null} high={company?.market.high_52w ?? null} price={company?.market.price ?? null} currency={currency} priceUnit={priceUnit} /></td>
-            {showSynthesis && <td className="num">{company?.synthesis.categorias_validas ? <span className="synth" title={`${company.synthesis.favorable_categories} de ${company.synthesis.categorias_validas} áreas favoráveis no setor`}>{Array.from({ length: company.synthesis.categorias_validas }, (_, slot) => <i key={slot} data-on={slot < company.synthesis.favorable_categories} />)}</span> : <span className="muted">—</span>}</td>}
-            <td className="ell">{[company?.identity.sector, company?.identity.subsector].filter(Boolean).join(" · ") || stock?.sector || "Setor não informado"}</td>
-          </> : <td className="num">{stock?.liquidity == null ? <span className="muted">{currency}</span> : formatCompactValue(stock.liquidity, "money", 1, currency)}</td>}
-          <td className="row-tools">
+            {monitorIndicators.map(({key, label}) => <td className="num" data-label={label} key={key}>{company?.indicator_available[key] ? formatValue(company.indicators[key], units.get(key) ?? "number", 1) : "—"}</td>)}
+            <td className="num" data-label="52 sem."><Range52 low={company?.market.low_52w ?? null} high={company?.market.high_52w ?? null} price={company?.market.price ?? null} currency={currency} priceUnit={priceUnit} /></td>
+            {showSynthesis && <td className="num" data-label="Sínt.">{company?.synthesis.categorias_validas ? <span className="synth" title={`${company.synthesis.favorable_categories} de ${company.synthesis.categorias_validas} áreas favoráveis no setor`}>{Array.from({ length: company.synthesis.categorias_validas }, (_, slot) => <i key={slot} data-on={slot < company.synthesis.favorable_categories} />)}</span> : <span className="muted">—</span>}</td>}
+            <td className="ell" data-label="Setor">{[company?.identity.sector, company?.identity.subsector].filter(Boolean).join(" · ") || stock?.sector || "Setor não informado"}</td>
+          </> : <td className="num" data-label="Liq. 2m / Moeda">{stock?.liquidity == null ? <span className="muted">{currency}</span> : formatCompactValue(stock.liquidity, "money", 1, currency)}</td>}
+          <td className="row-tools" data-label="Ações">
             <button type="button" className="icon-btn" aria-pressed={favorite} aria-label={favorite ? `Remover ${ticker} dos favoritos` : `Adicionar ${ticker} aos favoritos`} onClick={() => onFavorite(ticker)}>{favorite ? "★" : "☆"}</button>
             <button type="button" className="icon-btn" aria-label={`Remover ${ticker}`} disabled={busy} onClick={() => onRemove(ticker)}>×</button>
           </td>
@@ -244,6 +245,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
   const [box, setBox] = useState({ w: 200, h: 100 });
   const [sizeBy, setSizeBy] = useState<SizeBy>("liquidity");
   const [colorBy, setColorBy] = useState<ColorBy>("day");
+  const phone = useMedia("(max-width: 640px)");
   const [only, setOnly] = useState("");
   const [focus, setFocus] = useState<string | null>(null);
   const [changes, setChanges] = useState<Changes>(() => {
@@ -298,6 +300,8 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
   }
   const names = [...sectors.keys()].sort((a, b) => a.localeCompare(b, "pt-BR"));
   const shown = only && sectors.has(only) ? [[only, sectors.get(only)!] as const] : [...sectors];
+  const ranking = rankSectors(sectors);
+  const onlyItems = only && sectors.has(only) ? [...sectors.get(only)!].sort((a, b) => b.value - a.value || a.ticker.localeCompare(b.ticker, "pt-BR")) : null;
   const laid = nestedSquarify(shown.map(([key, items]) => ({ key, items })), { x: 0, y: 0, w: box.w, h: box.h }, headerHeight);
   const missing = changes.kind === "ready" ? b3Stocks.filter(stock => changeOf(stock.ticker) === null).length : 0;
   const pct = (x: number) => `${x / box.w * 100}%`, pctY = (y: number) => `${y / box.h * 100}%`;
@@ -305,20 +309,64 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     `Liquidez 2m ${block.liquidity === null ? "indisponível" : formatCompactValue(block.liquidity, "money", 1)}`,
     `${color.short} ${changes.kind === "loading" ? "carregando" : block.change === null ? "sem dado" : formatValue(block.change, "fraction", 2, "BRL", true)}`].join(" · ");
   const full = selection.length >= MAX_SELECTION;
+  const changeTone = (value: number | null) => value === null || value === 0 ? "is-neutral" : value > 0 ? "is-positive" : "is-negative";
+  const changeGlyph = (value: number | null) => value === null || value === 0 ? "" : value > 0 ? "▲" : "▼";
+  const changeText = (value: number | null) => value === null ? (changes.kind === "loading" ? "…" : "s/d") : formatValue(value, "fraction", 2, "BRL", true);
+  const sectorRowBody = (item: RankedSector) => <>
+    <span className="sector-row-head"><span className="sector-row-name">{item.sector}</span><span className="sector-row-count">{item.count} {item.count === 1 ? "ação" : "ações"}</span></span>
+    <span className={`sector-row-chg chg ${changeTone(item.weightedChange)}`}>{changeGlyph(item.weightedChange)}{changeGlyph(item.weightedChange) ? " " : ""}{changeText(item.weightedChange)}</span>
+    <span className="sector-row-bar" aria-hidden="true"><span style={{ width: `${Math.max(4, item.share * 100)}%` }} /></span>
+    {item.topTickers.length > 0 && <span className="sector-row-tickers">{item.topTickers.join(" · ")}</span>}
+  </>;
   return <Pane title="Mapa de calor · B3" area="sec" className="pane-sectors" narrowCollapsed
     meta={<>{b3Stocks.length} ações B3 · {sectors.size} setores{changes.kind === "ready" && changes.pending ? <> <Revalidating /></> : changes.kind === "ready" && changes.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</>}
     actions={<button type="button" disabled={busy} onClick={onRefresh} title="Limpa o cache compartilhado da Fundamentus e busca novos dados">Atualizar Fundamentus</button>}>
     <div className="hm-controls">
       <label>Tamanho<select aria-label="Tamanho" value={sizeBy} onChange={event => setSizeBy(event.target.value as SizeBy)}>{Object.entries(sizeOptions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-      <label>Cor<select aria-label="Cor" value={colorBy} onChange={event => setColorBy(event.target.value as ColorBy)}>{Object.entries(colorOptions).map(([key, option]) => <option key={key} value={key}>{option.label}</option>)}</select></label>
+      {!phone && <label>Cor<select aria-label="Cor" value={colorBy} onChange={event => setColorBy(event.target.value as ColorBy)}>{Object.entries(colorOptions).map(([key, option]) => <option key={key} value={key}>{option.label}</option>)}</select></label>}
       <label>Setor<select aria-label="Setor" value={only} onChange={event => setOnly(event.target.value)}><option value="">Todos os setores</option>{names.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
     </div>
     <div className="map-help">
-      <span>{selection.length ? "Escolha uma ação no mapa para adicioná-la à seleção." : "Escolha uma ação no mapa para analisar."}</span>
+      <span>{phone ? (selection.length ? "Toque em uma ação para adicioná-la à seleção." : "Toque em uma ação para analisar.") : selection.length ? "Escolha uma ação no mapa para adicioná-la à seleção." : "Escolha uma ação no mapa para analisar."}</span>
       {only && only !== "Setor não informado" && <button type="button" disabled={busy} onClick={() => onSector(only)}>{selection.length ? "Trocar seleção pelas mais líquidas" : "Selecionar as mais líquidas"}</button>}
       {selection.length > 0 && <a href="#selecao-de-acoes">Ver seleção ↑</a>}
     </div>
     {note}
+    {phone ? <>
+      {onlyItems ? <div className="sector-detail">
+        <div className="sector-detail-head">
+          <h3 className="pane-sub">{only}</h3>
+          <button type="button" className="sector-clear" onClick={() => setOnly("")} style={{ minHeight: 44 }}>Todos os setores</button>
+        </div>
+        <ul className="sector-stocks" aria-label={`Ações do setor ${only}`}>
+          {onlyItems.map(block => {
+            const inside = selection.includes(block.ticker);
+            return <li key={block.ticker}>
+              <button type="button" className={`sector-stock${inside ? " is-selected" : ""}`} aria-pressed={inside} disabled={busy || (!inside && full)}
+                onClick={() => { if (!inside) onAdd(block.ticker); }} style={{ minHeight: 44 }}>
+                <span className="sector-stock-main"><StockLogo ticker={block.ticker} company={block.company} size={18} /><b>{block.ticker}</b><span className="ell">{block.company || "—"}</span></span>
+                <span className="sector-stock-side">
+                  <span className={`chg ${changeTone(block.change)}`}>{changeGlyph(block.change)}{changeGlyph(block.change) ? " " : ""}{changeText(block.change)}</span>
+                  {inside && <span className="sector-stock-check" aria-hidden="true">✓</span>}
+                </span>
+              </button>
+            </li>;
+          })}
+        </ul>
+      </div> : <ul className="sector-list" aria-label="Setores da B3 por liquidez e variação">
+        {ranking.map(item => <li className="sector-row" key={item.sector}>
+          {item.known
+            ? <button type="button" className="sector-row-main" aria-pressed={only === item.sector} onClick={() => setOnly(item.sector)} style={{ minHeight: 44 }}>{sectorRowBody(item)}</button>
+            : <div className="sector-row-main">{sectorRowBody(item)}</div>}
+          {item.known && <div className="sector-row-action">
+            <button type="button" disabled={busy}
+              aria-label={selection.length ? `Ver ações do setor ${item.sector}` : `Selecionar as ações mais líquidas de ${item.sector}`}
+              onClick={() => selection.length ? setOnly(item.sector) : onSector(item.sector)}
+              style={{ minHeight: 44 }}>{selection.length ? "Ver ações" : "Selecionar"}</button>
+          </div>}
+        </li>)}
+      </ul>}
+    </> : <>
     <div className="hmap" ref={setMap} role="group" aria-label={`Mapa de calor: área por ${sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}, cor por ${color.label.toLocaleLowerCase("pt-BR")}`}>
       {laid.map(sector => {
         const known = sector.key !== "Setor não informado";
@@ -356,6 +404,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
       </span>
       <span className="hm-nodata"><i data-tone="none" aria-hidden="true" />sem dado{missing ? ` (${missing})` : ""}</span>
     </div>
+    </>}
     <p className="pane-foot">{changes.kind === "loading" ? "Carregando variações do Yahoo Finance…" : changes.kind === "error" ? `Variações indisponíveis: ${changes.message}` : `${color.label}: ${changes.data.source}, pregão de ${shortDate(changes.data.session)}, atualizado ${brasiliaTime.format(new Date(changes.data.fetched_at))}.`}
       {" "}Tamanho: Fundamentus, liquidez média diária em 2 meses.{unsized > 0 && sizeBy === "liquidity" ? ` ${unsized} ações sem liquidez ficam fora do mapa.` : ""}</p>
   </Pane>;

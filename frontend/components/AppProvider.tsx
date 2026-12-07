@@ -1,7 +1,8 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
+import { applyOptimisticSelection, applyOptimisticWatchlist, reconcileSession, replayPendingOps, type PendingOp } from "../lib/optimistic";
 import Shell from "./Shell";
 import Tutorial from "./Tutorial";
 import Welcome from "./Welcome";
@@ -25,6 +26,7 @@ type AppContext = {
   session: Session | null;
   stocks: Stock[];
   loading: boolean;
+  selectionPending: boolean;
   error: string | null;
   openTutorial: () => void;
   setSelection: (tickers: SelectionUpdate) => Promise<Session>;
@@ -68,16 +70,38 @@ export default function AppProvider({ children }: { children: ReactNode }) {
   const [current, setCurrent] = useState<Session | null>(null);
   const [stocks, setStocks] = useState<Stock[]>([]);
   const [loading, setLoading] = useState(true);
+  const [selectionPending, setSelectionPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
-  const sessionRef = useRef<Session | null>(null);
+  /** Authoritative server snapshot: the only source of `revision` and the rollback target. */
+  const serverSessionRef = useRef<Session | null>(null);
+  /** Snapshot currently painted, derived by replaying `pendingOpsRef` over `serverSessionRef`. */
+  const currentRef = useRef<Session | null>(null);
+  /** Ordered list of optimistic operations still waiting for server confirmation. */
+  const pendingOpsRef = useRef<PendingOp[]>([]);
+  const sequence = useRef(0);
   const queue = useRef(Promise.resolve());
   const enqueue = useCallback(<T,>(operation: () => Promise<T>) => {
     const next = queue.current.then(operation);
     queue.current = next.then(() => {}, () => {});
     return next;
   }, []);
-  const accept = useCallback((value: Session) => { sessionRef.current = value; setCurrent(value); }, []);
+  const syncDisplay = useCallback(() => {
+    const server = serverSessionRef.current;
+    if (!server) return;
+    const next = replayPendingOps(server, pendingOpsRef.current, MAX_SELECTION);
+    currentRef.current = next;
+    setCurrent(next);
+    setSelectionPending(pendingOpsRef.current.some(op => op.kind === "selection"));
+  }, []);
+  const accept = useCallback((value: Session) => {
+    serverSessionRef.current = value;
+    syncDisplay();
+  }, [syncDisplay]);
+  const removePending = useCallback((id: number) => {
+    pendingOpsRef.current = pendingOpsRef.current.filter(op => op.id !== id);
+  }, []);
+  const displayed = useCallback(() => currentRef.current ?? serverSessionRef.current, []);
   useEffect(() => {
     let active = true;
     initialize().then(value => {
@@ -96,20 +120,70 @@ export default function AppProvider({ children }: { children: ReactNode }) {
   const refreshSession = useCallback(() => enqueue(async () => {
     accept(await api<Session>("/api/session"));
   }), [accept, enqueue]);
-  const setSelection = useCallback((update: SelectionUpdate) => enqueue(async () => {
-    const state = sessionRef.current;
-    if (!state) throw new Error("A sessão ainda não foi carregada.");
-    const tickers = typeof update === "function" ? update(state.selection) : update;
-    const updated = await api<Session>("/api/session/selection", { tickers, revision: state.revision }, "PUT");
-    accept(updated);
-    return updated;
-  }), [accept, enqueue]);
-  const toggleFavorite = useCallback((ticker: string) => enqueue(async () => {
-    const state = sessionRef.current;
-    if (!state) throw new Error("A sessão ainda não foi carregada.");
-    const result = await api<{ watchlist: string[] }>(`/api/watchlist/${encodeURIComponent(ticker)}`, undefined, state.watchlist.includes(ticker) ? "DELETE" : "PUT");
-    accept({ ...state, watchlist: result.watchlist });
-  }), [accept, enqueue]);
+  const setSelection = useCallback((update: SelectionUpdate): Promise<Session> => {
+    const base = displayed();
+    if (!base) return Promise.reject(new Error("A sessão ainda não foi carregada."));
+    try {
+      // Validate eagerly against the displayed selection so guards (such as full selection) throw synchronously.
+      applyOptimisticSelection(base.selection, update, MAX_SELECTION);
+    } catch (cause) {
+      return Promise.reject(cause);
+    }
+    const id = ++sequence.current;
+    pendingOpsRef.current = [...pendingOpsRef.current, { id, kind: "selection", update }];
+    syncDisplay();
+    return enqueue(async () => {
+      const state = serverSessionRef.current;
+      try {
+        if (!state) throw new Error("A sessão ainda não foi carregada.");
+        // Always derive the write payload from the latest confirmed server state so a failed earlier edit
+        // can never be written back to the server by a subsequent queued edit.
+        const tickers = applyOptimisticSelection(state.selection, update, MAX_SELECTION);
+        const updated = await api<Session>("/api/session/selection", { tickers, revision: state.revision }, "PUT");
+        removePending(id);
+        accept(updated);
+        return updated;
+      } catch (cause) {
+        removePending(id);
+        if (cause instanceof ApiError && cause.status === 409) {
+          try {
+            serverSessionRef.current = await api<Session>("/api/session");
+          } catch {
+            // Keep the last known snapshot if the conflict refresh itself fails.
+          }
+        }
+        syncDisplay();
+        throw cause;
+      }
+    });
+  }, [accept, displayed, enqueue, removePending, syncDisplay]);
+  const toggleFavorite = useCallback((ticker: string): Promise<void> => {
+    const base = displayed();
+    if (!base) return Promise.reject(new Error("A sessão ainda não foi carregada."));
+    try {
+      applyOptimisticWatchlist(base.watchlist, ticker);
+    } catch (cause) {
+      return Promise.reject(cause);
+    }
+    const id = ++sequence.current;
+    pendingOpsRef.current = [...pendingOpsRef.current, { id, kind: "watchlist", ticker }];
+    syncDisplay();
+    return enqueue(async () => {
+      try {
+        const state = serverSessionRef.current;
+        if (!state) throw new Error("A sessão ainda não foi carregada.");
+        const removing = state.watchlist.includes(ticker);
+        const result = await api<{ watchlist: string[] }>(`/api/watchlist/${encodeURIComponent(ticker)}`, undefined, removing ? "DELETE" : "PUT");
+        removePending(id);
+        const latest = serverSessionRef.current ?? state;
+        accept(reconcileSession(latest, { watchlist: result.watchlist }));
+      } catch (cause) {
+        removePending(id);
+        syncDisplay();
+        throw cause;
+      }
+    });
+  }, [accept, displayed, enqueue, removePending, syncDisplay]);
   const upsertStocks = useCallback((items: Omit<Stock, "liquidity">[]) => {
     if (!items.length) return;
     setStocks(current => {
@@ -130,7 +204,7 @@ export default function AppProvider({ children }: { children: ReactNode }) {
   let content = children;
   if (loading) content = <Welcome />;
   else if (error) content = <Notice tone="negative">{error}<button onClick={retry}>Tentar novamente</button></Notice>;
-  return <Context value={{ session: current, stocks, loading, error, openTutorial: () => setTutorialOpen(true), setSelection, refreshSession, toggleFavorite, upsertStocks }}>
+  return <Context value={{ session: current, stocks, loading, selectionPending, error, openTutorial: () => setTutorialOpen(true), setSelection, refreshSession, toggleFavorite, upsertStocks }}>
     <Shell>{content}</Shell>
     {tutorialOpen && <Tutorial onDismiss={dismissTutorial} />}
   </Context>;

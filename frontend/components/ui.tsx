@@ -189,7 +189,24 @@ export function Table<T extends object>({ columns, rows, rowKey = "ticker", capt
     if (current.direction === first) return { key: column.key, direction: (first === 1 ? -1 : 1) as 1 | -1 };
     return null;
   });
-  return <ScrollX label={caption ?? "Tabela de dados"}><table className="grid"><thead><tr>{columns.map(column => {
+  const sortableColumns = useMemo(() => sortable ? columns.filter(column => column.sortable !== false) : [], [columns, sortable]);
+  return <>{sortableColumns.length > 0 && <div className="table-mobile-sort">
+    <label>Ordenar
+      <select aria-label={`Ordenar ${caption ?? "tabela"}`} value={sort?.key ?? ""} onChange={event => {
+        const key = event.target.value;
+        if (!key) { setSort(null); return; }
+        const column = sortableColumns.find(item => item.key === key);
+        const first = (column && isNumericColumn(column) ? -1 : 1) as 1 | -1;
+        setSort({ key, direction: first });
+      }}>
+        <option value="">Ordem padrão</option>
+        {sortableColumns.map(column => <option key={column.key} value={column.key}>{column.label}</option>)}
+      </select>
+    </label>
+    {sort && <button type="button" aria-label={sort.direction === 1 ? "Inverter para decrescente" : "Inverter para crescente"} onClick={() => setSort(current => current ? { ...current, direction: current.direction === 1 ? -1 : 1 } : null)}>
+      {sort.direction === 1 ? "▲ Cresc." : "▼ Decresc."}
+    </button>}
+  </div>}<ScrollX label={caption ?? "Tabela de dados"}><table className="grid"><thead><tr>{columns.map(column => {
     const numeric = isNumericColumn(column);
     const canSort = sortable && column.sortable !== false;
     const direction = sort?.key === column.key ? sort.direction : undefined;
@@ -216,14 +233,14 @@ export function Table<T extends object>({ columns, rows, rowKey = "ticker", capt
       const extreme = bound && finiteNumber(value) && bound.max !== bound.min ? value === bound.max ? "max" : value === bound.min ? "min" : null : null;
       const direction = column.signed && finiteNumber(value) && value !== 0 ? value > 0 ? "positive" : "negative" : null;
       const Cell = columnIndex === 0 ? "th" : "td";
-      return <Cell key={column.key} scope={columnIndex === 0 ? "row" : undefined} className={`${isNumericColumn(column) ? "num" : ""}${extreme ? ` is-${extreme}` : ""}${direction ? ` is-${direction === "positive" ? "pos" : "neg"}` : ""}`.trim() || undefined}>
+      return <Cell key={column.key} scope={columnIndex === 0 ? "row" : undefined} data-label={columnIndex === 0 ? undefined : column.label} className={`${isNumericColumn(column) ? "num" : ""}${extreme ? ` is-${extreme}` : ""}${direction ? ` is-${direction === "positive" ? "pos" : "neg"}` : ""}`.trim() || undefined}>
         {columnIndex === 0 && color && <i className="swatch" style={{ background: color }} aria-hidden="true" />}
         {direction && <span className="kv-glyph" aria-hidden="true">{direction === "positive" ? "▲" : "▼"}</span>}
         {shown === exact ? shown : <span title={exact} aria-label={exact}>{shown}</span>}
         {extreme && <span className="extreme" title={extreme === "max" ? "Maior valor da coluna" : "Menor valor da coluna"}><span aria-hidden="true">{extreme === "max" ? "▴" : "▾"}</span><span className="visually-hidden">{extreme === "max" ? " (maior da coluna)" : " (menor da coluna)"}</span></span>}
       </Cell>;
     })}</tr>;
-  })}</tbody></table></ScrollX>;
+  })}</tbody></table></ScrollX></>;
 }
 const noticeGlyphs: Record<Signal, string> = { positive: "✓", negative: "✕", warning: "!", neutral: "•", info: "i" };
 export function Notice({ children, tone = "info" }: { children: ReactNode; tone?: Signal }) {

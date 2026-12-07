@@ -64,7 +64,7 @@ const windowLabels: Record<string, string> = { "730": "2 anos", "365": "1 ano", 
 const strategyShort: Record<Strategy, string> = { min_volatility: "Mín. volatilidade", markowitz: "Markowitz", hrp: "HRP", manual: "Alocação manual" };
 
 export default function PortfolioPage() {
-  const { session, stocks, loading, error: appError, setSelection, refreshSession } = useApp();
+  const { session, stocks, loading, selectionPending, error: appError, setSelection, refreshSession } = useApp();
   // The provider keeps `session` across routes, so a return visit rehydrates the last snapshot synchronously
   // only when the server still reports the exact same portfolio_id as ready.
   const [cachedSnapshot] = useState(() => {
@@ -148,7 +148,7 @@ export default function PortfolioPage() {
   }, [selectionKey, loadedSelection, session]);
 
   async function runAnalysis() {
-    if (!session || selectionBusy || analysisPending.current) return;
+    if (!session || selectionBusy || selectionPending || analysisPending.current) return;
     const generation = ++requestGeneration.current;
     const submittedSelection = selectionKey;
     const submittedKey = fingerprint;
@@ -223,12 +223,12 @@ export default function PortfolioPage() {
     // Runs once per session revision: the restored analysis is the one the server already holds.
   }, [session?.revision, session?.portfolio_ready, session?.restored]);
   useEffect(() => {
-    if (busy || !session || loadedSelection !== selectionKey || lastSubmitted.current === fingerprint || !validInputs || !manualValid) return;
+    if (busy || selectionPending || !session || loadedSelection !== selectionKey || lastSubmitted.current === fingerprint || !validInputs || !manualValid) return;
     // A capital field still focused keeps its focus: disabling the input mid-edit would blur it.
     if (capitalEditing) return;
     const timer = window.setTimeout(() => void runAnalysisRef.current(), AUTO_RECALC_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [fingerprint, loadedSelection, selectionKey, session, busy, validInputs, manualValid, capitalEditing]);
+  }, [fingerprint, loadedSelection, selectionKey, session, busy, selectionPending, validInputs, manualValid, capitalEditing]);
 
   async function changeSelection(tickers: SelectionUpdate) {
     if (selectionBusy || busy) return;

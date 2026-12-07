@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as Plotly from "plotly.js";
+import { chartBand, computeChartMetrics, type ChartMetrics } from "../lib/chartLayout";
 import { formatPercent, formatValue, Notice } from "./ui";
 
 export type PlotFigure = { data: Plotly.Data[]; layout?: Partial<Plotly.Layout> };
@@ -9,6 +10,12 @@ let library: Promise<typeof Plotly> | null = null;
 function loadPlotly() {
   if (!library) library = import("plotly.js-dist-min").then(module => module.default);
   return library;
+}
+
+/** Warm the Plotly chunk from idle/hover time so the first chart never waits on the network. */
+export function preloadPlotly(): void {
+  if (typeof window === "undefined") return;
+  void loadPlotly().catch(() => {});
 }
 
 /* Presentation-only theme shared by every server figure; keep in sync with the tokens in globals.css. */
@@ -48,19 +55,30 @@ function tagText(value: number, percent: boolean): string {
   return formatValue(value, "number", Math.abs(value) >= 1000 ? 0 : 2);
 }
 
-/** Horizontal category bars shrink on narrow screens so each row stays readable. */
-function responsiveHeight(figure: PlotFigure, width: number): number | undefined {
-  const base = figure.layout?.height;
+/** Series that get a last-value tag on the right axis: plain lines without their own axis. */
+function tagLines(data: Trace[]): Trace[] {
+  return data.filter(trace => (trace.mode ?? "lines").includes("lines") && trace.visible !== false && trace.visible !== "legendonly" && trace.showlegend !== false && (!trace.fill || trace.fill === "none" || trace.fill === "tozeroy") && (!trace.yaxis || trace.yaxis === "y"));
+}
+
+/** Layout facts the pure metrics helper needs, read once from the figure. */
+function chartMetrics(figure: PlotFigure, width: number, baseHeightOverride?: number): ChartMetrics {
+  const layout = figure.layout ?? {};
   const data = figure.data as Trace[];
-  const horizontal = data.some(trace => trace.type === "bar" && trace.orientation === "h");
-  if (!base || !horizontal || width >= 600) return base;
-  const rows = Math.max(0, ...data.map(trace => (trace.y ?? []).length));
-  return Math.min(base, Math.max(240, 120 + rows * 28));
+  const lines = isTimeSeries(data) ? tagLines(data) : [];
+  return computeChartMetrics({
+    width,
+    baseHeight: baseHeightOverride ?? layout.height,
+    isHorizontalBar: data.some(trace => trace.type === "bar" && trace.orientation === "h"),
+    horizontalRows: Math.max(0, ...data.map(trace => (trace.y ?? []).length)),
+    hasLastValueTags: lines.length > 0 && lines.length <= 3,
+    hasLegend: layout.showlegend !== false && data.filter(trace => trace.showlegend !== false).length > 1,
+    baseTopMargin: layout.margin?.t ?? 0,
+  });
 }
 
 /** Last-value tags on the right axis for a few line series, as in trading terminals. */
 function lastValueTags(data: Trace[], layout: Partial<Plotly.Layout>, mono: string): Partial<Plotly.Annotations>[] {
-  const lines = data.filter(trace => (trace.mode ?? "lines").includes("lines") && trace.visible !== false && trace.visible !== "legendonly" && trace.showlegend !== false && (!trace.fill || trace.fill === "none" || trace.fill === "tozeroy") && (!trace.yaxis || trace.yaxis === "y"));
+  const lines = tagLines(data);
   if (!lines.length || lines.length > 3) return [];
   const yaxis = (layout.yaxis ?? {}) as Partial<Plotly.LayoutAxis>;
   return lines.flatMap(trace => {
@@ -78,7 +96,7 @@ function lastValueTags(data: Trace[], layout: Partial<Plotly.Layout>, mono: stri
   });
 }
 
-function themed(figure: PlotFigure, family: string, hasCaption: boolean, coarse: boolean, height: number | undefined): Partial<Plotly.Layout> {
+function themed(figure: PlotFigure, family: string, hasCaption: boolean, coarse: boolean, height: number | undefined, metrics: ChartMetrics, width?: number): Partial<Plotly.Layout> {
   const layout = figure.layout ?? {};
   const data = figure.data as Trace[];
   const series = isTimeSeries(data);
@@ -97,14 +115,14 @@ function themed(figure: PlotFigure, family: string, hasCaption: boolean, coarse:
   }));
   if (!("xaxis" in axes)) axes.xaxis = { ...axisStyle, ...spikes, showgrid: false, showline: true };
   if (!("yaxis" in axes)) axes.yaxis = { ...axisStyle, showline: false, ...(series ? { side: "right" as const } : {}) };
-  const legendShown = layout.showlegend !== false && data.filter(trace => trace.showlegend !== false).length > 1;
-  const tags = series ? lastValueTags(data, layout, monoFamily()) : [];
-  const top = Math.max(legendShown ? 30 : 10, (layout.margin?.t ?? 0) - 56);
+  // Narrow phone plots drop the tag column entirely; the width budget comes from the pure helper.
+  const tags = series && metrics.showLastValueTags ? lastValueTags(data, layout, monoFamily()) : [];
   return {
     ...layout,
     ...axes,
     template: undefined,
-    autosize: true,
+    autosize: false,
+    ...(width && width > 0 ? { width } : {}),
     height,
     paper_bgcolor: "rgba(0,0,0,0)",
     plot_bgcolor: "rgba(0,0,0,0)",
@@ -116,10 +134,10 @@ function themed(figure: PlotFigure, family: string, hasCaption: boolean, coarse:
     hoverlabel: { bgcolor: ink.raised, bordercolor: "rgba(255, 255, 255, 0.14)", align: "left", namelength: -1, font: { family, size: 11.5, color: ink.text } },
     // The default light modebar is a gray artifact on the dark canvas.
     modebar: { ...layout.modebar, bgcolor: "rgba(0,0,0,0)", color: ink.muted, activecolor: "#8B93FF", orientation: "h" },
-    legend: { ...layout.legend, orientation: "h", x: 0, xanchor: "left", y: 1, yanchor: "bottom", bgcolor: "rgba(0,0,0,0)", borderwidth: 0, font: { size: 11, color: ink.secondary }, itemsizing: "constant" },
+    legend: { ...layout.legend, orientation: "h", x: 0, xanchor: "left", y: metrics.legendY, yanchor: "bottom", bgcolor: "rgba(0,0,0,0)", borderwidth: 0, font: { size: 11, color: ink.secondary }, itemsizing: "constant" },
     bargap: layout.bargap ?? .3,
     annotations: [...(layout.annotations ?? []), ...tags],
-    margin: { l: 8, r: tags.length ? 68 : 8, b: 36, pad: 2, t: top },
+    margin: { ...metrics.margin, r: tags.length ? metrics.margin.r : 8 },
     ...(hasCaption ? { title: { text: "" } } : { title: { ...(typeof layout.title === "object" ? layout.title : {}), text: titleText(layout.title), font: { size: 14, color: ink.text }, x: 0, xanchor: "left" } }),
   };
 }
@@ -151,38 +169,91 @@ export default function Chart({ figure, title, height: fixedHeight }: { figure: 
   useIsomorphicLayoutEffect(() => {
     const element = node.current;
     if (!element) return;
-    const next = fixedHeight ?? responsiveHeight(figure, element.clientWidth) ?? 320;
+    const next = chartMetrics(figure, element.clientWidth, fixedHeight).height ?? fixedHeight ?? 320;
     if (next !== reserve) setReserve(next);
   }, [figure, fixedHeight, reserve]);
   useEffect(() => {
     let disposed = false;
     let observer: ResizeObserver | undefined;
+    let frame = 0;
     let loaded: typeof Plotly | undefined;
+    let mounted = false;
+    let rendering = false;
     const element = node.current;
     if (!element) return;
+    let height = fixedHeight ?? figure.layout?.height ?? 320;
+    let lastWidth = 0;
+    let lastHeight = 0;
     loadPlotly().then(async plotly => {
       loaded = plotly;
       await document.fonts.ready;
       if (disposed) return;
       const coarse = window.matchMedia("(pointer: coarse)").matches;
-      let height = fixedHeight ?? responsiveHeight(figure, element.clientWidth) ?? 320;
-      const layout = themed(figure, getComputedStyle(element).fontFamily, !!caption, coarse, height);
-      await plotly.react(element, figure.data.map(trace => ({ ...trace })), layout, {
-        responsive: true, displaylogo: false, scrollZoom: false,
+      const family = getComputedStyle(element).fontFamily;
+      const plotConfig: Partial<Plotly.Config> = {
+        responsive: false, displaylogo: false, scrollZoom: false,
         modeBarButtons: [
           ["toImage"],
           ["zoom2d", "pan2d"],
           ["zoomIn2d", "zoomOut2d", "autoScale2d", "resetScale2d"],
         ],
-      });
-      if (disposed) { plotly.purge(element); return; }
-      setError(false);
-      setReady(true);
+      };
+      async function mountAt(width: number) {
+        if (disposed || rendering || width <= 0) return;
+        rendering = true;
+        try {
+          const metrics = chartMetrics(figure, width, fixedHeight);
+          height = metrics.height ?? fixedHeight ?? 320;
+          setReserve(height);
+          const layout = themed(figure, family, !!caption, coarse, height, metrics, width);
+          await plotly.react(element!, figure.data.map(trace => ({ ...trace })), layout, plotConfig);
+          if (disposed) { plotly.purge(element!); return; }
+          mounted = true;
+          lastWidth = width;
+          lastHeight = height;
+          setError(false);
+          setReady(true);
+        } finally {
+          rendering = false;
+        }
+      }
+      if (element.clientWidth > 0) {
+        await mountAt(element.clientWidth);
+        if (disposed) return;
+      }
       observer = new ResizeObserver(() => {
-        if (!element.isConnected) return;
-        const next = fixedHeight ?? responsiveHeight(figure, element.clientWidth) ?? 320;
-        if (next !== height) { height = next; setReserve(next); void plotly.relayout(element, { height: next }); }
-        void plotly.Plots.resize(element);
+        // One layout pass per animation frame, however many boxes changed.
+        if (frame) return;
+        frame = window.requestAnimationFrame(() => {
+          frame = 0;
+          // A collapsed pane reports 0px; defer mount or keep the plot untouched until it has real space.
+          const width = element.clientWidth;
+          if (disposed || !element.isConnected || width <= 0) return;
+          if (!mounted) {
+            void mountAt(width);
+            return;
+          }
+          const metrics = chartMetrics(figure, width, fixedHeight);
+          const next = metrics.height ?? fixedHeight ?? 320;
+          const bandChanged = chartBand(width) !== chartBand(lastWidth);
+          // Sub-pixel jitter from scrollbars and flex rounding must not repaint the whole plot.
+          if (!bandChanged && Math.abs(width - lastWidth) < 2 && Math.abs(next - lastHeight) < 2) return;
+          lastWidth = width;
+          lastHeight = next;
+          if (next !== height) {
+            height = next;
+            setReserve(next);
+          }
+          const relaid = themed(figure, family, !!caption, coarse, next, metrics, width);
+          // One explicit width+height relayout prevents Plotly from pinning the SVG at its previous width.
+          void plotly.relayout(element, {
+            width,
+            height: next,
+            margin: relaid.margin,
+            annotations: relaid.annotations,
+            legend: relaid.legend,
+          });
+        });
       });
       observer.observe(element);
     }).catch(reason => {
@@ -190,7 +261,12 @@ export default function Chart({ figure, title, height: fixedHeight }: { figure: 
       console.error(reason);
       if (!disposed) setError(true);
     });
-    return () => { disposed = true; observer?.disconnect(); if (loaded) loaded.purge(element); };
+    return () => {
+      disposed = true;
+      if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
+      observer?.disconnect();
+      if (loaded && mounted) loaded.purge(element);
+    };
   }, [figure, caption, fixedHeight]);
   return <figure className="chart">{caption && <figcaption>{caption}</figcaption>}{error ? <Notice tone="negative">Não foi possível renderizar o gráfico.</Notice> : <div className="chart-frame" style={{ position: "relative", minHeight: reserve, height: reserve }}>
     {!ready && <ChartPlaceholder />}
