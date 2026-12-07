@@ -15,6 +15,8 @@ export const ASSET_CLASS_BADGES: Record<AssetClass, string> = {
   outros: "Global",
 };
 
+export type PickerFilter = "" | "favorites" | AssetClass;
+
 export const ASSET_CLASS_FILTERS: { key: "" | AssetClass; label: string }[] = [
   { key: "", label: "Todos" },
   { key: "acao_br", label: "Ações B3" },
@@ -23,7 +25,7 @@ export const ASSET_CLASS_FILTERS: { key: "" | AssetClass; label: string }[] = [
   { key: "reit", label: "REITs" },
   { key: "titulo", label: "Títulos e RF" },
   { key: "etf", label: "ETFs e BDRs" },
-  { key: "outros", label: "Cripto, commodities e câmbio" },
+  { key: "outros", label: "Global" },
 ];
 
 export function assetBadge(stock: { asset_class?: AssetClass; currency?: string }): string {
@@ -126,5 +128,153 @@ export function synthesizeCustomCandidate(rawQuery: string): Omit<Sortable, "liq
     sector: isFii ? "FII · Fundo Imobiliário B3" : isB3 ? "Ações / BDR B3" : "Ativo Global (Yahoo Finance)",
     asset_class: isFii ? "fii" : isB3 ? "acao_br" : marketOnly ? "outros" : "acao_us",
     currency: isB3 || ["^BVSP","BRL=X","USDBRL=X"].includes(compact) ? "BRL" : "USD",
+  };
+}
+
+function matchesPickerFilter(stock: { ticker: string; asset_class?: AssetClass }, filter: PickerFilter, watchlistSet: ReadonlySet<string>): boolean {
+  if (!filter) return true;
+  if (filter === "favorites") return watchlistSet.has(stock.ticker);
+  return (stock.asset_class ?? "acao_br") === filter;
+}
+
+/**
+ * Filters and ranks the full matching universe without premature truncation so callers can paginate cleanly.
+ */
+export function filterAndRankStocks<T extends Sortable>(
+  ordered: readonly T[],
+  query: string,
+  filter: PickerFilter,
+  watchlist: readonly string[],
+  remote: readonly T[] = [],
+): T[] {
+  const watchlistSet = new Set(watchlist);
+  const filtered = ordered.filter(stock => matchesPickerFilter(stock, filter, watchlistSet));
+  const trimmed = query.trim();
+  const pool = trimmed || filter === "favorites"
+    ? filtered
+    : [...filtered.filter(stock => watchlistSet.has(stock.ticker)), ...filtered.filter(stock => !watchlistSet.has(stock.ticker))];
+
+  const ranked = rankStocks(pool, trimmed, pool.length).items;
+  const seen = new Set(ranked.map(item => item.ticker));
+  const merged = [...ranked];
+
+  for (const item of remote) {
+    if (!seen.has(item.ticker) && matchesPickerFilter(item, filter, watchlistSet)) {
+      seen.add(item.ticker);
+      merged.push(item);
+    }
+  }
+
+  if (trimmed && !/[,;\n\r\s]/.test(trimmed) && filter !== "favorites") {
+    const custom = synthesizeCustomCandidate(trimmed);
+    if (custom && !seen.has(custom.ticker) && matchesPickerFilter(custom, filter, watchlistSet)) {
+      merged.push({ ...custom, liquidity: null } as T);
+    }
+  }
+
+  return merged;
+}
+
+export type PageSlice<T> = {
+  items: T[];
+  page: number;
+  totalPages: number;
+  total: number;
+  startIndex: number;
+};
+
+export function paginateItems<T>(items: readonly T[], page: number, pageSize: number): PageSlice<T> {
+  const size = Math.max(1, pageSize);
+  const total = items.length;
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  const safePage = Math.max(1, Math.min(Math.floor(page) || 1, totalPages));
+  const startIndex = (safePage - 1) * size;
+  return {
+    items: items.slice(startIndex, startIndex + size),
+    page: safePage,
+    totalPages,
+    total,
+    startIndex,
+  };
+}
+
+export function clampActiveIndex(active: number, count: number): number {
+  if (count <= 0 || active < 0) return -1;
+  return Math.min(active, count - 1);
+}
+
+export type BatchParseResult<T extends Sortable> = {
+  allTickers: string[];
+  alreadySelected: string[];
+  addable: T[];
+  truncatedCount: number;
+};
+
+const strictTickerToken = /^(?:[A-Z]{4}(?:3|4|5|6|11|31|32|33|34|35|39)|(?:CDB|LCI|LCA|CRI|CRA|DEB|RDB|LC)-?\d{2,3}(?:\.\d+)?%?CDI|(?:DEB|CRI|CRA|TESOURO)?-?IPCA\+\d{1,2}(?:\.\d+)?%?|(?:PRE|PREFIXADO|LTN)-?\d{1,2}(?:\.\d+)?%?|\^[A-Z0-9.\-=+]{1,20}|[A-Z0-9.\-]{1,16}(?:=F|=X|-USD))$/;
+
+/**
+ * Parses comma-, semicolon-, newline-, or space-separated multi-ticker input.
+ * Space-only input requires every token to match a known universe ticker or strict ticker syntax
+ * so multi-word company searches (e.g. "Banco do Brasil") are never misread as batch tickers.
+ */
+export function parseBatchTickers<T extends Sortable>(
+  rawQuery: string,
+  universe: readonly T[],
+  selection: readonly string[],
+  maxSelection: number,
+): BatchParseResult<T> | null {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return null;
+  const hasExplicitDelimiter = /[,;\n\r]/.test(trimmed);
+  const rawTokens = trimmed.split(/[,;\n\r\s]+/).filter(Boolean);
+  if (rawTokens.length < 2) return null;
+
+  const byTicker = new Map<string, T>();
+  for (const stock of universe) {
+    byTicker.set(stock.ticker.toUpperCase(), stock);
+  }
+
+  const seen = new Set<string>();
+  const resolved: T[] = [];
+
+  for (const token of rawTokens) {
+    const cleaned = token.trim().toUpperCase().replace(/\.SA$/, "");
+    if (!cleaned) continue;
+    const known = byTicker.get(cleaned);
+    if (known) {
+      if (!seen.has(known.ticker)) {
+        seen.add(known.ticker);
+        resolved.push(known);
+      }
+      continue;
+    }
+    if (!hasExplicitDelimiter && !strictTickerToken.test(cleaned)) {
+      return null;
+    }
+    const candidate = synthesizeCustomCandidate(cleaned);
+    if (!candidate) return null;
+    if (!seen.has(candidate.ticker)) {
+      seen.add(candidate.ticker);
+      resolved.push({ ...candidate, liquidity: null } as T);
+    }
+  }
+
+  if (resolved.length < 2) return null;
+
+  const selectedSet = new Set(selection);
+  const alreadySelected: string[] = [];
+  const candidates: T[] = [];
+  for (const stock of resolved) {
+    if (selectedSet.has(stock.ticker)) alreadySelected.push(stock.ticker);
+    else candidates.push(stock);
+  }
+
+  const capacity = Math.max(0, maxSelection - selection.length);
+  const addable = candidates.slice(0, capacity);
+  return {
+    allTickers: resolved.map(s => s.ticker),
+    alreadySelected,
+    addable,
+    truncatedCount: Math.max(0, candidates.length - addable.length),
   };
 }

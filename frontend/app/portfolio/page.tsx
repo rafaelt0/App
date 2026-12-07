@@ -265,12 +265,24 @@ export default function PortfolioPage() {
   return <div className="desk desk-split">
     <Pane title="Montar carteira" className="pane-params" meta={folded && narrow ? recap : `${count}/${MAX_SELECTION} ativos`} narrowCollapsed={folded}>
       <div className="param-group">
-        <StockPicker selection={session.selection} action="Adicionar" disabled={selectionBusy || busy || count >= MAX_SELECTION}
+        <StockPicker
+          selection={session.selection}
+          action="Adicionar"
+          disabled={selectionBusy || busy}
           onChoose={ticker => void changeSelection(current => {
             if (current.includes(ticker)) return [...current];
             if (current.length >= MAX_SELECTION) throw new Error(SELECTION_FULL_MESSAGE);
             return [...current, ticker];
-          })} />
+          })}
+          onRemove={ticker => void changeSelection(current => current.filter(item => item !== ticker))}
+          onChooseMany={tickers => void changeSelection(current => {
+            const next = [...current];
+            for (const ticker of tickers) {
+              if (!next.includes(ticker) && next.length < MAX_SELECTION) next.push(ticker);
+            }
+            return next;
+          })}
+        />
         {count ? <ol className="asset-list">{session.selection.map((ticker, index) => <li key={ticker} data-market={shareStep(ticker) < 1 ? "TD" : undefined}>
           <i className="swatch" style={{ background: tickerColor(index) }} aria-hidden="true" /><b>{ticker}</b><span>{companies.get(ticker) ?? "Nome indisponível"}</span>
           <button type="button" className="icon-btn" disabled={selectionBusy || busy} aria-label={`Remover ${ticker}`} onClick={() => void changeSelection(current => current.filter(item => item !== ticker))}>×</button>

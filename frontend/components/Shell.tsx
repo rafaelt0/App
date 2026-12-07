@@ -4,8 +4,9 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { subscribeActivity } from "../lib/api";
-import { comparisonColors, searchUniverse } from "../lib/home";
-import { assetBadge, rankStocks, sortStocks, synthesizeCustomCandidate } from "../lib/tickerSearch";
+import { comparisonColors } from "../lib/home";
+import { ASSET_CLASS_FILTERS, assetBadge, clampActiveIndex, type PickerFilter } from "../lib/tickerSearch";
+import { useAssetPicker } from "../lib/useAssetPicker";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp, type Session, type Stock } from "./AppProvider";
 import { formatBrasilia, formatCompactValue, formatValue, type Unit } from "./ui";
 
@@ -83,115 +84,195 @@ function Clock() {
 }
 
 type Flash = { text: string; tone: "positive" | "negative" | "info"; undo?: { tickers: string[]; revision: number } };
-type Option = { kind: "view"; view: View } | { kind: "stock"; stock: Stock };
+type Option =
+  | { kind: "batch"; stocks: Stock[]; truncatedCount: number }
+  | { kind: "view"; view: View }
+  | { kind: "stock"; stock: Stock };
 
 function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; compact: boolean }) {
-  const { session, stocks, setSelection, toggleFavorite, upsertStocks } = useApp();
+  const { session, setSelection, toggleFavorite, upsertStocks } = useApp();
   const router = useRouter();
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
-  const [remote, setRemote] = useState<Stock[]>([]);
+  const list = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const busy = useRef(false);
   const selection = session?.selection ?? [];
-  const watchlist = session?.watchlist ?? [];
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (trimmed.length < 2) {
-      setRemote([]);
-      return;
-    }
-    let live = true;
-    const timer = window.setTimeout(() => {
-      searchUniverse(trimmed).then(response => {
-        if (!live) return;
-        upsertStocks(response.items);
-        setRemote(response.items.map(item => ({ ...item, liquidity: null })));
-      }).catch(() => {});
-    }, 220);
-    return () => { live = false; window.clearTimeout(timer); };
-  }, [query, upsertStocks]);
+
+  const picker = useAssetPicker({ selection, pageSize: 10, enabled: open });
+
   const options = useMemo<Option[]>(() => {
-    const needle = query.trim().toLocaleLowerCase("pt-BR");
-    const viewHits = needle ? views.filter(view => view.key.toLowerCase() === needle || view.label.toLocaleLowerCase("pt-BR").startsWith(needle)).map(view => ({ kind: "view" as const, view })) : [];
-    const liquid = sortStocks(stocks, "liquidity");
-    const pool = needle ? liquid : [...liquid.filter(stock => watchlist.includes(stock.ticker)), ...liquid.filter(stock => !watchlist.includes(stock.ticker))];
-    const localHits = rankStocks(pool, query, 9).items;
-    const seen = new Set(localHits.map(item => item.ticker));
-    const combined = [...localHits];
-    for (const item of remote) {
-      if (!seen.has(item.ticker)) {
-        seen.add(item.ticker);
-        combined.push(item);
+    const head: Option[] = [];
+    if (picker.page === 1 && picker.batch && picker.batch.addable.length > 0) {
+      head.push({ kind: "batch", stocks: picker.batch.addable, truncatedCount: picker.batch.truncatedCount });
+    }
+    const needle = picker.query.trim().toLocaleLowerCase("pt-BR");
+    if (picker.page === 1 && needle && !picker.filter) {
+      for (const view of views) {
+        if (view.key.toLowerCase() === needle || view.label.toLocaleLowerCase("pt-BR").startsWith(needle)) {
+          head.push({ kind: "view", view });
+        }
       }
     }
-    const custom = query.trim() ? synthesizeCustomCandidate(query) : null;
-    if (custom && !seen.has(custom.ticker)) {
-      combined.push({ ...custom, liquidity: null });
-    }
-    return [...viewHits, ...combined.slice(0, 10).map(stock => ({ kind: "stock" as const, stock }))];
-  }, [query, stocks, remote, watchlist]);
+    return [...head, ...picker.items.map(stock => ({ kind: "stock" as const, stock }))];
+  }, [picker.page, picker.batch, picker.query, picker.filter, picker.items]);
+
   useEffect(() => {
     const focus = () => { input.current?.focus(); input.current?.select(); setOpen(true); };
     window.addEventListener("b3lab:focus-search", focus);
     return () => window.removeEventListener("b3lab:focus-search", focus);
   }, []);
-  const current = Math.min(active, Math.max(0, options.length - 1));
-  async function choose(option: Option | undefined) {
+
+  const current = options.length ? Math.max(0, clampActiveIndex(active, options.length)) : -1;
+
+  function move(next: number) {
+    if (!options.length) return;
+    const position = Math.max(0, Math.min(next, options.length - 1));
+    setOpen(true);
+    setActive(position);
+    list.current?.children[position]?.scrollIntoView({ block: "nearest" });
+  }
+
+  async function choose(option: Option | undefined, viaKeyboard = false) {
     if (!option || busy.current) return;
-    if (option.kind === "view") { setQuery(""); setOpen(false); router.push(option.view.href); return; }
+    if (option.kind === "view") {
+      picker.clearQuery();
+      setOpen(false);
+      router.push(option.view.href);
+      return;
+    }
+    if (option.kind === "batch") {
+      const before = [...selection];
+      busy.current = true;
+      upsertStocks(option.stocks);
+      try {
+        const addedTickers = option.stocks.map(item => item.ticker);
+        const updated = await setSelection(cur => {
+          const next = [...cur];
+          for (const ticker of addedTickers) {
+            if (!next.includes(ticker) && next.length < MAX_SELECTION) next.push(ticker);
+          }
+          return next;
+        });
+        picker.clearQuery();
+        setActive(0);
+        onFlash({
+          text: `${addedTickers.length} ${addedTickers.length === 1 ? "ativo adicionado" : "ativos adicionados"} à seleção (${updated.selection.length}/${MAX_SELECTION}).`,
+          tone: "positive",
+          undo: { tickers: before, revision: updated.revision },
+        });
+      } catch (reason) {
+        onFlash({ text: reason instanceof Error ? reason.message : String(reason), tone: "negative" });
+      } finally {
+        busy.current = false;
+      }
+      return;
+    }
+
     const ticker = option.stock.ticker;
     const before = [...selection];
     const removing = before.includes(ticker);
-    if (!removing && before.length >= MAX_SELECTION) { onFlash({ text: SELECTION_FULL_MESSAGE, tone: "negative" }); return; }
+    if (!removing && before.length >= MAX_SELECTION) {
+      onFlash({ text: SELECTION_FULL_MESSAGE, tone: "negative" });
+      return;
+    }
     busy.current = true;
-    setQuery(""); setActive(0);
+    if (!removing) upsertStocks([option.stock]);
     try {
-      const updated = await setSelection(current => removing ? current.filter(item => item !== ticker) : current.includes(ticker) ? [...current] : [...current, ticker]);
-      onFlash({ text: removing ? `${ticker} removida da seleção.` : `${ticker} adicionada à seleção (${updated.selection.length}/${MAX_SELECTION}).`, tone: "positive", undo: { tickers: before, revision: updated.revision } });
+      const updated = await setSelection(cur => removing ? cur.filter(item => item !== ticker) : cur.includes(ticker) ? [...cur] : [...cur, ticker]);
+      onFlash({
+        text: removing ? `${ticker} removida da seleção.` : `${ticker} adicionada à seleção (${updated.selection.length}/${MAX_SELECTION}).`,
+        tone: "positive",
+        undo: { tickers: before, revision: updated.revision },
+      });
+      if (viaKeyboard && picker.query) {
+        window.requestAnimationFrame(() => input.current?.select());
+      }
     } catch (reason) {
       onFlash({ text: reason instanceof Error ? reason.message : String(reason), tone: "negative" });
-    } finally { busy.current = false; }
+    } finally {
+      busy.current = false;
+    }
   }
+
   const expanded = open && options.length > 0;
+  const filterPills: { key: PickerFilter; label: string }[] = [
+    ASSET_CLASS_FILTERS[0],
+    ...(picker.watchlist.length ? [{ key: "favorites" as const, label: `Favoritos (${picker.watchlist.length})` }] : []),
+    ...ASSET_CLASS_FILTERS.slice(1),
+  ];
+
   return <div className="cmd-search" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
     <span className="cmd-prompt" aria-hidden="true">&gt;</span>
-    <input ref={input} type="search" role="combobox" aria-autocomplete="list" aria-expanded={expanded} autoComplete="off" spellCheck={false} value={query}
-      aria-label="Buscar ativos por código, empresa ou setor" aria-controls={expanded ? `${id}-list` : undefined} aria-activedescendant={expanded ? `${id}-${current}` : undefined}
+    <input ref={input} type="search" role="combobox" aria-autocomplete="list" aria-expanded={expanded} autoComplete="off" spellCheck={false} value={picker.query}
+      aria-label="Buscar ativos por código, empresa ou setor" aria-controls={expanded ? `${id}-list` : undefined} aria-activedescendant={expanded && current >= 0 ? `${id}-${current}` : undefined}
       placeholder={compact ? "Busca rápida" : "Busca rápida de ativos"}
       onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
-      onChange={event => { setQuery(event.target.value); setActive(0); setOpen(true); }}
+      onChange={event => { picker.setQuery(event.target.value); setActive(0); setOpen(true); }}
       onKeyDown={event => {
-        if (event.key === "ArrowDown" && options.length) { event.preventDefault(); setOpen(true); setActive(Math.min(current + 1, options.length - 1)); }
-        else if (event.key === "ArrowUp") { event.preventDefault(); setActive(Math.max(current - 1, 0)); }
-        else if (event.key === "Enter" && expanded) { event.preventDefault(); void choose(options[current]); }
-        else if (event.key === "Escape") { event.preventDefault(); if (open) setOpen(false); else input.current?.blur(); }
+        if (event.key === "ArrowDown" && options.length) { event.preventDefault(); move(open ? current + 1 : 0); }
+        else if (event.key === "ArrowUp" && options.length) { event.preventDefault(); move(Math.max(current - 1, 0)); }
+        else if (event.key === "PageDown" && open && picker.page < picker.totalPages) { event.preventDefault(); picker.nextPage(); }
+        else if (event.key === "PageUp" && open && picker.page > 1) { event.preventDefault(); picker.prevPage(); }
+        else if (event.key === "Enter" && expanded && current >= 0) { event.preventDefault(); void choose(options[current], true); }
+        else if (event.key === "Escape") { event.preventDefault(); if (open) setOpen(false); else if (picker.query) picker.clearQuery(); else input.current?.blur(); }
       }} />
+    {picker.query && <button type="button" className="cmd-clear" aria-label="Limpar busca" onMouseDown={event => event.preventDefault()} onClick={() => { picker.clearQuery(); setActive(0); input.current?.focus(); }}>×</button>}
     {!compact && <kbd className="cmd-kbd" aria-hidden="true">Ctrl K</kbd>}
-    {open && query.trim() && !options.length && <p className="cmd-results cmd-empty" role="status">Nenhum resultado. Tente outro código ou nome de empresa.</p>}
-    {expanded && <ul className="cmd-results" id={`${id}-list`} role="listbox" aria-label="Resultados da busca">
-      {options.map((option, index) => {
-        const selected = option.kind === "stock" && selection.includes(option.stock.ticker);
-        const favorite = option.kind === "stock" && watchlist.includes(option.stock.ticker);
-        return <li key={option.kind === "view" ? option.view.key : option.stock.ticker} id={`${id}-${index}`} role="option" aria-selected={index === current} data-market={option.kind === "stock" && option.stock.share_step ? "TD" : undefined} className={`cmd-option${selected ? " is-selected" : ""}`}
-          onMouseMove={() => { if (index !== current) setActive(index); }} onMouseDown={event => event.preventDefault()} onClick={() => void choose(option)}>
-          {option.kind === "view" ? <>
-            <span className="cmd-option-mark" aria-hidden="true">↗</span><b>{option.view.key}</b><span className="cmd-option-name">Ir para {option.view.label}</span><span className="cmd-option-hint">abrir</span>
-          </> : <>
-            <span className="cmd-option-mark" aria-hidden="true">{selected ? "✓" : "+"}</span>
-            <b>{option.stock.ticker}</b>
-            <span className="cmd-option-name">{option.stock.company || "Ativo"}<small>{assetBadge(option.stock)} · {option.stock.sector || "Mercado"}</small></span>
-            <span className="cmd-option-liq" title="Volume financeiro médio diário em 2 meses">{option.stock.liquidity === null ? option.stock.currency ?? "—" : formatCompactValue(option.stock.liquidity, "money", 1)}</span>
-            <span className="cmd-option-hint">{selected ? "remover" : "adicionar"}</span>
-            <button type="button" className="cmd-star" tabIndex={-1} aria-pressed={favorite} aria-label={favorite ? `Remover ${option.stock.ticker} dos favoritos` : `Adicionar ${option.stock.ticker} aos favoritos`}
-              onClick={event => { event.stopPropagation(); void toggleFavorite(option.stock.ticker).catch(reason => onFlash({ text: String(reason instanceof Error ? reason.message : reason), tone: "negative" })); }}>{favorite ? "★" : "☆"}</button>
-          </>}
-        </li>;
-      })}
-      <li className="cmd-results-foot" role="presentation">↑↓ navegar · Enter adiciona ou remove · Esc fecha · a seleção vale para todas as telas</li>
-    </ul>}
+    {open && <div className="cmd-dropdown">
+      <div className="picker-cats" role="group" aria-label="Filtrar por classe de ativo">
+        {filterPills.map(item => <button type="button" key={item.key || "all"} aria-pressed={picker.filter === item.key}
+          onMouseDown={event => event.preventDefault()} onClick={() => { picker.setFilter(item.key); setActive(0); input.current?.focus(); }}>{item.label}</button>)}
+      </div>
+      {picker.isFull && <p className="picker-full-note" role="status">Seleção cheia ({MAX_SELECTION}/{MAX_SELECTION}) — desmarque um ativo (✓) para abrir espaço.</p>}
+      {expanded ? <ul ref={list} className="cmd-results" id={`${id}-list`} role="listbox" aria-label="Resultados da busca">
+        {options.map((option, index) => {
+          const selected = option.kind === "stock" && selection.includes(option.stock.ticker);
+          const favorite = option.kind === "stock" && picker.watchlist.includes(option.stock.ticker);
+          const disabledOption = option.kind === "stock" && !selected && picker.isFull;
+          const key = option.kind === "batch" ? "__batch__" : option.kind === "view" ? option.view.key : option.stock.ticker;
+          return <li key={key} id={`${id}-${index}`} role="option" aria-selected={index === current} aria-disabled={disabledOption || undefined}
+            data-market={option.kind === "stock" && option.stock.share_step ? "TD" : undefined}
+            className={`cmd-option${selected ? " is-selected" : ""}${option.kind === "batch" ? " is-batch" : ""}`}
+            onMouseMove={() => { if (index !== current) setActive(index); }} onMouseDown={event => event.preventDefault()} onClick={() => void choose(option, false)}>
+            {option.kind === "batch" ? <>
+              <span className="cmd-option-mark" aria-hidden="true">+</span>
+              <b>+{option.stocks.length}</b>
+              <span className="cmd-option-name">
+                Adicionar {option.stocks.map(s => s.ticker).join(", ")}
+                {option.truncatedCount > 0 && <small>+{option.truncatedCount} acima do limite de {MAX_SELECTION}</small>}
+              </span>
+              <span className="cmd-option-liq" />
+              <span className="cmd-option-hint">adicionar</span>
+              <span />
+            </> : option.kind === "view" ? <>
+              <span className="cmd-option-mark" aria-hidden="true">↗</span><b>{option.view.key}</b><span className="cmd-option-name">Ir para {option.view.label}</span><span className="cmd-option-liq" /><span className="cmd-option-hint">abrir</span><span />
+            </> : <>
+              <span className="cmd-option-mark" aria-hidden="true">{selected ? "✓" : "+"}</span>
+              <b>{option.stock.ticker}</b>
+              <span className="cmd-option-name">{option.stock.company || "Ativo"}<small>{assetBadge(option.stock)} · {option.stock.sector || "Mercado"}</small></span>
+              <span className="cmd-option-liq" title="Volume financeiro médio diário em 2 meses">{option.stock.liquidity === null ? option.stock.currency ?? "—" : formatCompactValue(option.stock.liquidity, "money", 1)}</span>
+              <span className="cmd-option-hint">{selected ? "remover" : picker.isFull ? "cheia" : "adicionar"}</span>
+              <button type="button" className="cmd-star" tabIndex={-1} aria-pressed={favorite} aria-label={favorite ? `Remover ${option.stock.ticker} dos favoritos` : `Adicionar ${option.stock.ticker} aos favoritos`}
+                onMouseDown={event => event.preventDefault()}
+                onClick={event => { event.stopPropagation(); void toggleFavorite(option.stock.ticker).catch(reason => onFlash({ text: String(reason instanceof Error ? reason.message : reason), tone: "negative" })); }}>{favorite ? "★" : "☆"}</button>
+            </>}
+          </li>;
+        })}
+      </ul> : <p className="cmd-empty" role="status">{picker.searching ? "Buscando ativos…" : "Nenhum resultado. Tente outro código ou nome de empresa."}</p>}
+      <div className="picker-pager cmd-pager">
+        <span className="picker-pager-info">
+          {picker.searching ? "Buscando…" : `${picker.total} ${picker.total === 1 ? "ativo" : "ativos"}`}
+          {picker.totalPages > 1 ? ` · Pág. ${picker.page}/${picker.totalPages}` : ""}
+          {" · ↑↓ · Enter · PgUp/PgDn · Esc"}
+        </span>
+        {picker.totalPages > 1 && <span className="picker-pager-nav">
+          <button type="button" disabled={picker.page <= 1} onMouseDown={event => event.preventDefault()} onClick={() => { picker.prevPage(); input.current?.focus(); }}>← Anterior</button>
+          <button type="button" disabled={picker.page >= picker.totalPages} onMouseDown={event => event.preventDefault()} onClick={() => { picker.nextPage(); input.current?.focus(); }}>Próxima →</button>
+        </span>}
+      </div>
+    </div>}
   </div>;
 }
 
@@ -200,13 +281,101 @@ export function focusStockSearch() {
   window.dispatchEvent(new Event(local ? "b3lab:focus-picker" : "b3lab:focus-search"));
 }
 
+function TrayQuickAdd({ selection, onToggle, onAddMany }: { selection: readonly string[]; onToggle: (stock: Stock) => Promise<void>; onAddMany: (stocks: Stock[]) => Promise<void> }) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [active, setActive] = useState(0);
+  const [focused, setFocused] = useState(false);
+  const picker = useAssetPicker({ selection, pageSize: 6, enabled: true });
+  const hasBatch = Boolean(picker.batch && picker.batch.addable.length > 0);
+  const showResults = focused || picker.query.trim().length > 0;
+  const optionCount = (hasBatch ? 1 : 0) + picker.items.length;
+  const current = optionCount ? Math.max(0, clampActiveIndex(active, optionCount)) : -1;
+
+  function trigger(position: number, viaKeyboard = false) {
+    if (hasBatch && position === 0 && picker.batch) {
+      void onAddMany(picker.batch.addable).then(() => {
+        picker.clearQuery();
+        setActive(0);
+        if (viaKeyboard) input.current?.focus();
+      });
+      return;
+    }
+    const stock = picker.items[hasBatch ? position - 1 : position];
+    if (!stock) return;
+    void onToggle(stock).then(() => {
+      if (viaKeyboard && picker.query) window.requestAnimationFrame(() => input.current?.select());
+    });
+  }
+
+  return <div className="tray-search" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}>
+    <div className="picker-input-wrap">
+      <input
+        ref={input}
+        id={id}
+        type="search"
+        role="combobox"
+        autoComplete="off"
+        spellCheck={false}
+        aria-label="Adicionar ativo direto na seleção"
+        aria-autocomplete="list"
+        aria-expanded={showResults && optionCount > 0}
+        aria-controls={showResults && optionCount > 0 ? `${id}-list` : undefined}
+        placeholder="Adicionar ticker ou lista (ex. PETR4, VALE3)"
+        value={picker.query}
+        onFocus={() => setFocused(true)}
+        onChange={event => { picker.setQuery(event.target.value); setActive(0); setFocused(true); }}
+        onKeyDown={event => {
+          if (event.key === "ArrowDown" && optionCount) { event.preventDefault(); setFocused(true); setActive(Math.min(current + 1, optionCount - 1)); }
+          else if (event.key === "ArrowUp" && optionCount) { event.preventDefault(); setActive(Math.max(current - 1, 0)); }
+          else if (event.key === "PageDown" && picker.page < picker.totalPages) { event.preventDefault(); picker.nextPage(); }
+          else if (event.key === "PageUp" && picker.page > 1) { event.preventDefault(); picker.prevPage(); }
+          else if (event.key === "Enter" && showResults && current >= 0) { event.preventDefault(); trigger(current, true); }
+          else if (event.key === "Escape" && picker.query) { event.preventDefault(); event.stopPropagation(); picker.clearQuery(); setActive(0); }
+        }}
+      />
+      {picker.query && <button type="button" className="picker-clear" aria-label="Limpar busca" onMouseDown={event => event.preventDefault()} onClick={() => { picker.clearQuery(); setActive(0); input.current?.focus(); }}>×</button>}
+    </div>
+    {showResults && <div className="tray-results-box">
+      {optionCount > 0 ? <ul className="tray-results" id={`${id}-list`} role="listbox" aria-label="Sugestões para adicionar">
+        {hasBatch && picker.batch && <li key="__batch__" role="option" aria-selected={current === 0} className="is-batch"
+          onMouseMove={() => { if (current !== 0) setActive(0); }} onMouseDown={event => event.preventDefault()} onClick={() => trigger(0, false)}>
+          <span className="tray-mark" aria-hidden="true">+</span>
+          <b>+{picker.batch.addable.length}</b>
+          <span>{picker.batch.addable.map(s => s.ticker).join(", ")}</span>
+        </li>}
+        {picker.items.map((stock, idx) => {
+          const position = (hasBatch ? 1 : 0) + idx;
+          const selected = selection.includes(stock.ticker);
+          const rowDisabled = !selected && picker.isFull;
+          return <li key={stock.ticker} role="option" aria-selected={current === position} aria-disabled={rowDisabled || undefined}
+            className={selected ? "is-selected" : undefined}
+            onMouseMove={() => { if (current !== position) setActive(position); }} onMouseDown={event => event.preventDefault()} onClick={() => { if (!rowDisabled) trigger(position, false); }}>
+            <span className="tray-mark" aria-hidden="true">{selected ? "✓" : "+"}</span>
+            <b>{stock.ticker}</b>
+            <span>{stock.company || stock.sector || "Ativo"}</span>
+          </li>;
+        })}
+      </ul> : <p className="tray-search-empty" role="status">{picker.searching ? "Buscando…" : "Nenhum ativo encontrado."}</p>}
+      {picker.totalPages > 1 && <div className="picker-pager tray-pager">
+        <span className="picker-pager-info">Pág. {picker.page}/{picker.totalPages} ({picker.total})</span>
+        <span className="picker-pager-nav">
+          <button type="button" disabled={picker.page <= 1} onMouseDown={event => event.preventDefault()} onClick={() => { picker.prevPage(); input.current?.focus(); }}>←</button>
+          <button type="button" disabled={picker.page >= picker.totalPages} onMouseDown={event => event.preventDefault()} onClick={() => { picker.nextPage(); input.current?.focus(); }}>→</button>
+        </span>
+      </div>}
+    </div>}
+  </div>;
+}
+
 function SelectionChips({ onFlash }: { onFlash: (flash: Flash) => void }) {
-  const { session, stocks, setSelection } = useApp();
+  const { session, stocks, setSelection, upsertStocks } = useApp();
   const [open, setOpen] = useState(false);
   const [hidden, setHidden] = useState(0);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const selection = session?.selection ?? [];
+  const watchlist = session?.watchlist ?? [];
   const selectionKey = selection.join();
   useLayoutEffect(() => {
     const element = list.current;
@@ -214,6 +383,7 @@ function SelectionChips({ onFlash }: { onFlash: (flash: Flash) => void }) {
     // Chips wrap onto clipped lines when the bar is full; count them so the "+N" stays honest.
     const measure = () => {
       const chips = Array.from(element.children) as HTMLElement[];
+      if (!chips.length) { setHidden(0); return; }
       setHidden(chips.filter(chip => chip.offsetTop > chips[0].offsetTop).length);
     };
     measure();
@@ -236,6 +406,39 @@ function SelectionChips({ onFlash }: { onFlash: (flash: Flash) => void }) {
     catch (reason) { onFlash({ text: reason instanceof Error ? reason.message : String(reason), tone: "negative" }); }
   }
   const remove = (ticker: string) => void update(selection.filter(item => item !== ticker), `${ticker} removida da seleção.`);
+  const toggleStock = async (stock: Stock) => {
+    const removing = selection.includes(stock.ticker);
+    if (!removing && selection.length >= MAX_SELECTION) {
+      onFlash({ text: SELECTION_FULL_MESSAGE, tone: "negative" });
+      return;
+    }
+    if (!removing) upsertStocks([stock]);
+    const next = removing ? selection.filter(item => item !== stock.ticker) : [...selection, stock.ticker];
+    await update(next, removing ? `${stock.ticker} removida da seleção.` : `${stock.ticker} adicionada à seleção (${next.length}/${MAX_SELECTION}).`);
+  };
+  const addMany = async (items: Stock[]) => {
+    if (!items.length) return;
+    upsertStocks(items);
+    const next = [...selection];
+    let added = 0;
+    for (const item of items) {
+      if (!next.includes(item.ticker) && next.length < MAX_SELECTION) {
+        next.push(item.ticker);
+        added++;
+      }
+    }
+    if (!added) { onFlash({ text: SELECTION_FULL_MESSAGE, tone: "negative" }); return; }
+    await update(next, `${added} ${added === 1 ? "ativo adicionado" : "ativos adicionados"} à seleção (${next.length}/${MAX_SELECTION}).`);
+  };
+  const unaddedFavorites = watchlist.filter(ticker => !selection.includes(ticker));
+  const addFavorites = () => {
+    const capacity = Math.max(0, MAX_SELECTION - selection.length);
+    const toAdd = unaddedFavorites.slice(0, capacity);
+    if (!toAdd.length) { onFlash({ text: SELECTION_FULL_MESSAGE, tone: "negative" }); return; }
+    const next = [...selection, ...toAdd];
+    void update(next, `${toAdd.length} ${toAdd.length === 1 ? "favorito adicionado" : "favoritos adicionados"} à seleção (${next.length}/${MAX_SELECTION}).`);
+  };
+
   return <div className="cmd-selection" ref={root}>
     <button type="button" className="cmd-count" aria-expanded={open} aria-haspopup="true" onClick={() => setOpen(value => !value)} title="Editar a seleção de ativos">
       <span>Seleção</span><b>{selection.length}/{MAX_SELECTION}</b><span className="visually-hidden">{selection.length === 1 ? "ativo selecionado" : "ativos selecionados"}</span>
@@ -250,12 +453,15 @@ function SelectionChips({ onFlash }: { onFlash: (flash: Flash) => void }) {
     {hidden > 0 && <button type="button" className="cmd-more" aria-expanded={open} onClick={() => setOpen(value => !value)} aria-label={`Mais ${hidden} ${hidden === 1 ? "ativo" : "ativos"} na seleção`}>+{hidden}</button>}
     {open && <div className="tray" role="group" aria-label="Editar seleção">
       <p className="tray-head">Seleção · {selection.length}/{MAX_SELECTION}</p>
+      <TrayQuickAdd selection={selection} onToggle={toggleStock} onAddMany={addMany} />
       {selection.length ? <ol>{selection.map((ticker, index) => <li key={ticker}>
         <i style={{ background: tickerColor(index) }} aria-hidden="true" /><b>{ticker}</b><span>{known.get(ticker) ?? "Fora da lista B3"}</span>
         <button type="button" aria-label={`Remover ${ticker}`} onClick={() => remove(ticker)}>×</button>
-      </li>)}</ol> : <p className="tray-empty">Nenhum ativo. Digite um ticker na busca (Ctrl+K) e pressione Enter.</p>}
+      </li>)}</ol> : <p className="tray-empty">Nenhum ativo selecionado. Busque acima ou use Ctrl+K.</p>}
       <div className="tray-foot">
-        <button type="button" onClick={() => { setOpen(false); focusStockSearch(); }}>+ Adicionar</button>
+        {unaddedFavorites.length > 0 && selection.length < MAX_SELECTION && (
+          <button type="button" onClick={addFavorites}>★ Favoritos (+{Math.min(unaddedFavorites.length, MAX_SELECTION - selection.length)})</button>
+        )}
         {selection.length > 0 && <button type="button" onClick={() => void update([], "Seleção limpa.")}>Limpar</button>}
       </div>
     </div>}
