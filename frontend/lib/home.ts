@@ -64,9 +64,15 @@ export type Company = {
   health:{metrics:Metric[];diagnostics:{status:"negative"|"warning"|"positive";text:string}[]};
   synthesis:{sector:string|null;categorias:Record<string,{percentil:number;percentil_exato?:number;veredicto:string;indicadores_validos:number}>;categorias_validas:number;indicadores_validos:number;favorable_categories:number;details:SynthesisDetail[]};
 };
-export type HomeResult = {id:string;revision:number;requested_tickers:string[];missing_tickers:string[];companies:Company[];health_summary:string;consensus:Consensus;comparison_indicators:{key:string;label:string;unit:"multiple"|"percent"}[]};
+/** Which tickers still owe history or institutional targets after the core payload was published. */
+export type EnrichmentState = {state:"pending"|"complete";history_tickers:string[];consensus_tickers:string[]};
+/** Source age for the whole result or per source key; `stale` marks data served from an expired cache entry. */
+export type HomeFreshness = {stale?:boolean;fetched_at?:string|null;sources?:Record<string,{stale?:boolean;fetched_at?:string|null}>};
+export type HomeResult = {id:string;revision:number;requested_tickers:string[];missing_tickers:string[];companies:Company[];health_summary:string;consensus:Consensus;comparison_indicators:{key:string;label:string;unit:"multiple"|"percent"}[];enrichment?:EnrichmentState;freshness?:HomeFreshness};
 type Suggestions = {tickers:string[];count:number;autopick:string[];source:string};
-export const analyzeHome = (tickers:string[], revision:number) => api<HomeResult>("/api/home/analyze",{tickers,revision});
+export const analyzeHome = (tickers:string[], revision:number, mode:"full"|"core" = "full") => api<HomeResult>("/api/home/analyze",{tickers,revision,mode});
+/** Completes a core artifact in place: same `id`, history and consensus filled in. */
+export const enrichHome = (id:string, revision:number) => api<HomeResult>(`/api/home/${encodeURIComponent(id)}/enrich`,{revision});
 export const currentAnalysis = () => api<HomeResult|null>("/api/home/current");
 export const suggestions = (sectors:string[]) => api<Suggestions>("/api/universe/suggestions",{sectors});
 export const refreshFundamentus = () => api<{removed:number;scope:string}>("/api/fundamentus/refresh",{});

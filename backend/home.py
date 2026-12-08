@@ -1,13 +1,16 @@
 """Home fundamentals, consensus and source catalog. Detail units deliberately differ from peers."""
 from concurrent.futures import ThreadPoolExecutor
+import copy
 import datetime as dt
 import logging
 import math
+import threading
 import uuid
+from typing import Literal
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import Field
+from pydantic import Field, StrictInt
 
 from backend.hot_cache import HotJsonCache
 from backend.serialization import StrictModel, clean_json, csv_response
@@ -17,9 +20,10 @@ from utils.assets import (
     is_valid_asset_ticker, load_fii_market_data, market_asset_detail, normalize_ticker, parse_fixed_income_asset, provider_symbol,
     search_yahoo_assets, supports_share_allocation, uses_market_quote,
 )
-from utils.formatting import extract_debt_metric, get_ev_ebitda_context
+from utils.formatting import extract_debt_metric, get_ev_ebitda_context, normalize_numeric_text
 from utils.home_data import (EMPTY_SECTOR_CONTEXT, build_analyst_synthesis, clear_fundamentus_cache,
-                             compute_sector_ranking, get_fundamentus_data, get_sector_peers, sector_context)
+                             compute_sector_ranking, get_fundamentus_data, get_fundamentus_detail,
+                             get_sector_peers, sector_context)
 from utils.market_data import (clean_numeric_column, compute_target_upside, get_fii_market_data, get_liquidity_by_ticker,
                                get_listed_stocks, get_universe_changes, get_market_target_data, get_sorted_tickers_by_liquidity,
                                get_yahoo_info, get_yahoo_quotes)
@@ -61,11 +65,41 @@ INDICATORS = [
 ]
 MARKET = [("price", "Cotacao"), ("low_52w", "Min_52_sem"), ("high_52w", "Max_52_sem"),
           ("volume_2m", "Vol_med_2m"), ("market_cap", "Valor_de_mercado")]
+# History and consensus only apply to equities and REITs.
+ENRICH_CLASSES = EQUITY_CLASSES | {"reit"}
+STAGE_WORKERS = 8
+MAX_CONSENSUS_WORKERS = 8
+
+
+def empty_consensus() -> dict:
+    """The established empty consensus shape used while enrichment is pending."""
+    return {
+        "rows": [],
+        "failed_tickers": [],
+        "has_targets": False,
+        "source": "Yahoo Finance",
+        "institutions": [],
+        "has_institutional_targets": False,
+        "institutional_sources": [],
+    }
+
+
+def enrichment_state(history_tickers, consensus_tickers, state: str = "pending") -> dict:
+    return {
+        "state": state,
+        "history_tickers": list(history_tickers),
+        "consensus_tickers": list(consensus_tickers),
+    }
 
 
 class HomeRequest(StrictModel):
     tickers: list[str] = Field(min_length=1, max_length=20)
-    revision: int = Field(ge=0)
+    revision: StrictInt = Field(ge=0)
+    mode: Literal["full", "core"] = "full"
+
+
+class EnrichRequest(StrictModel):
+    revision: StrictInt = Field(ge=0)
 
 
 class SuggestionsRequest(StrictModel):
@@ -81,7 +115,20 @@ def positive(value):
 
 
 def numeric(value):
-    return clean_json(clean_numeric_column(pd.Series([value])).iloc[0])
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if math.isfinite(value) else None
+    normalized = normalize_numeric_text(value)
+    if normalized is None:
+        return None
+    if isinstance(normalized, (int, float)) and not isinstance(normalized, bool):
+        return float(normalized) if math.isfinite(normalized) else None
+    try:
+        parsed = float(normalized)
+    except (ValueError, TypeError):
+        return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def recommendation(key, score):
@@ -97,62 +144,157 @@ def recommendation(key, score):
     return "Compra forte" if value <= 1.5 else "Compra" if value <= 2.5 else "Manter" if value <= 3.5 else "Abaixo da média" if value <= 4.5 else "Venda"
 
 
-def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None, reference_prices=None, company_names=None):
-    eligible = [
+def consensus_eligible(tickers, asset_classes=None):
+    return [
         ticker for ticker in tickers
-        if (asset_classes[ticker] if asset_classes is not None else asset_metadata(ticker)["asset_class"]) in EQUITY_CLASSES | {"reit"}
+        if (asset_classes[ticker] if asset_classes is not None else asset_metadata(ticker)["asset_class"]) in ENRICH_CLASSES
     ]
+
+
+def _market_error() -> dict:
+    return {"_error": "Yahoo Finance indisponível"}
+
+
+def _parallel_map(function, items, prefix):
+    items = list(items)
+    if not items:
+        return []
+    if len(items) == 1:
+        return [function(items[0])]
+    with ThreadPoolExecutor(max_workers=min(MAX_CONSENSUS_WORKERS, len(items)),
+                            thread_name_prefix=prefix) as pool:
+        return list(pool.map(function, items))
+
+
+def fetch_consensus_markets(eligible, *, refresh=False, skip_yahoo=None):
+    """Fetch every eligible ticker's Yahoo target block in one parallel wave."""
     skip_yahoo = set(skip_yahoo or ())
-    reference_prices = reference_prices or {}
-    company_names = company_names or {}
-
-    if refresh and hasattr(get_institutional_targets, "clear"):
-        get_institutional_targets.clear()
-
-    if refresh:
-        # Evict in selection order so a refresh is reproducible regardless of thread timing.
-        for ticker in eligible:
-            get_market_target_data.clear(ticker)
-            get_yahoo_info.clear(provider_symbol(ticker))
 
     def _market_one(ticker):
         if not refresh and ticker in skip_yahoo:
-            return ticker, {"_error": "Yahoo Finance indisponível"}
+            return ticker, _market_error()
         return ticker, get_market_target_data(ticker) or {}
 
-    # Two waves instead of two serial calls per ticker: every Yahoo quote first,
-    # then every institutional-target lookup (which needs the quote) concurrently.
-    if len(eligible) > 1:
-        with ThreadPoolExecutor(max_workers=min(8, len(eligible))) as pool:
-            markets = dict(pool.map(_market_one, eligible))
-    else:
-        markets = dict(_market_one(ticker) for ticker in eligible)
+    return dict(_parallel_map(_market_one, eligible, "home-market"))
 
+
+def _apply_skip_yahoo(markets, eligible, skip_yahoo):
+    """Mark Nasdaq-backed tickers unavailable without discarding prefetched siblings."""
+    skip_yahoo = set(skip_yahoo or ())
+    adjusted = dict(markets)
+    for ticker in eligible:
+        if ticker in skip_yahoo:
+            adjusted[ticker] = _market_error()
+    return adjusted
+
+
+def _institutional_inputs(ticker, asset_classes, company_names):
+    meta = asset_metadata(ticker)
+    return {
+        "currency": str(meta["currency"]).upper(),
+        "company_name": (company_names or {}).get(ticker) or meta.get("company"),
+        "asset_class": asset_classes[ticker] if asset_classes is not None else meta["asset_class"],
+    }
+
+
+def _fetch_institutional_one(ticker, asset_classes=None, company_names=None):
+    inputs = _institutional_inputs(ticker, asset_classes, company_names)
+    try:
+        return get_institutional_targets(ticker, **inputs) or {"items": [], "sources": []}
+    except Exception:
+        logger.warning("Institutional targets unavailable for %s", ticker, exc_info=True)
+        return {"items": [], "sources": []}
+
+
+def finalize_institutional(inst, *, price, currency):
+    """Apply the resolved quote's currency, plausibility band and upside to evidence.
+
+    Raw evidence is fetched without a live price (its cache key is price-free);
+    this join is the only place a ticker's final quote decides what is usable.
+    """
+    inst = inst or {}
+    items = []
+    for entry in inst.get("items") or []:
+        item = dict(entry)
+        target = positive(item.get("target_price"))
+        item["target_price"] = target
+        item_currency = str(item.get("currency") or currency or "").upper()
+        if target is not None and item_currency != currency:
+            item["upside"] = None
+        elif target is not None and price is not None and (target < price * 0.15 or target > price * 5.0):
+            item["target_price"] = None
+            item["prior_target"] = None
+            item["upside"] = None
+            target = None
+        else:
+            item["upside"] = (
+                compute_target_upside(price, target)
+                if target is not None and price is not None and item_currency == currency
+                else None
+            )
+        if target is None and item.get("recommendation") is None and item.get("action") is None:
+            continue
+        items.append(item)
+    sources = list(dict.fromkeys(item["source"] for item in items if item.get("source")))
+    return {**inst, "items": items, "sources": sources}
+
+
+def _join_consensus_ticker(ticker, market, inst, reference_prices=None, company_names=None):
+    meta = asset_metadata(ticker)
+    price = (positive(market.get("price")) or positive(market.get("regular_price"))
+             or positive((reference_prices or {}).get(ticker)))
+    currency = str(market.get("currency") or meta["currency"]).upper()
+    return ticker, market, finalize_institutional(inst, price=price, currency=currency)
+
+
+def fetch_institutional_targets(eligible, markets, asset_classes=None, reference_prices=None, company_names=None):
+    """Research institutions per ticker; each ticker only waits on its own Yahoo quote."""
     def _fetch_one(ticker):
-        market = markets[ticker]
-        asset_class = asset_classes[ticker] if asset_classes is not None else asset_metadata(ticker)["asset_class"]
-        currency = str(market.get("currency") or asset_metadata(ticker)["currency"]).upper()
-        ref_price = positive(market.get("price")) or positive(market.get("regular_price")) or positive(reference_prices.get(ticker))
-        company = market.get("company_name") or company_names.get(ticker)
-        try:
-            inst = get_institutional_targets(
+        market = markets.get(ticker) or {}
+        inst = _fetch_institutional_one(ticker, asset_classes, company_names)
+        return _join_consensus_ticker(ticker, market, inst, reference_prices, company_names)
+
+    return _parallel_map(_fetch_one, eligible, "home-institutional")
+
+
+def fetch_consensus_concurrently(eligible, *, refresh=False, skip_yahoo=None, asset_classes=None,
+                                 reference_prices=None, company_names=None):
+    """Run Yahoo markets and institutional research at the same time, per ticker."""
+    eligible = list(eligible)
+    if not eligible:
+        return []
+    skip_yahoo = set(skip_yahoo or ())
+    market_pool = ThreadPoolExecutor(max_workers=min(MAX_CONSENSUS_WORKERS, len(eligible)),
+                                     thread_name_prefix="home-market")
+    institutional_pool = ThreadPoolExecutor(max_workers=min(MAX_CONSENSUS_WORKERS, len(eligible)),
+                                            thread_name_prefix="home-institutional")
+    try:
+        def _market_one(ticker):
+            if not refresh and ticker in skip_yahoo:
+                return _market_error()
+            return get_market_target_data(ticker) or {}
+
+        market_futures = {ticker: market_pool.submit(_market_one, ticker) for ticker in eligible}
+        institutional_futures = {
+            ticker: institutional_pool.submit(_fetch_institutional_one, ticker, asset_classes, company_names)
+            for ticker in eligible
+        }
+        return [
+            _join_consensus_ticker(
                 ticker,
-                current_price=ref_price,
-                currency=currency,
-                company_name=company,
-                asset_class=asset_class,
-            ) or {"items": [], "sources": []}
-        except Exception:
-            logger.warning("Institutional targets unavailable for %s", ticker, exc_info=True)
-            inst = {"items": [], "sources": []}
-        return ticker, market, inst
+                market_futures[ticker].result(),
+                institutional_futures[ticker].result(),
+                reference_prices,
+                company_names,
+            )
+            for ticker in eligible
+        ]
+    finally:
+        market_pool.shutdown(wait=False, cancel_futures=True)
+        institutional_pool.shutdown(wait=False, cancel_futures=True)
 
-    if len(eligible) > 1:
-        with ThreadPoolExecutor(max_workers=min(8, len(eligible))) as pool:
-            fetched = list(pool.map(_fetch_one, eligible))
-    else:
-        fetched = [_fetch_one(ticker) for ticker in eligible]
 
+def assemble_consensus(fetched):
     rows, failed, has_targets = [], [], False
     institutions, institutional_sources = [], []
     for ticker, market, inst in fetched:
@@ -183,6 +325,54 @@ def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None, refer
         "has_institutional_targets": has_institutional_targets,
         "institutional_sources": institutional_sources,
     }
+
+
+def _clear_cached(source, *args):
+    clear = getattr(source, "clear", None)
+    if clear is None:
+        return
+    try:
+        clear(*args, include_l2=True)
+    except TypeError:
+        clear(*args)
+
+
+def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None, reference_prices=None,
+              company_names=None, markets=None):
+    eligible = consensus_eligible(tickers, asset_classes)
+
+    if refresh:
+        # Selective invalidation: only this selection's discovery/evidence and
+        # Yahoo target inputs are dropped; shared URL resolutions and article
+        # bodies stay valid. L2 must be cleared too, otherwise a persisted Yahoo
+        # target survives an explicit refresh.
+        if eligible and hasattr(get_institutional_targets, "clear"):
+            get_institutional_targets.clear(eligible)
+        # Evict in selection order so a refresh is reproducible regardless of thread timing.
+        for ticker in eligible:
+            _clear_cached(get_market_target_data, ticker)
+            _clear_cached(get_yahoo_info, provider_symbol(ticker))
+
+    if markets is None:
+        fetched = fetch_consensus_concurrently(
+            eligible,
+            refresh=refresh,
+            skip_yahoo=skip_yahoo,
+            asset_classes=asset_classes,
+            reference_prices=reference_prices,
+            company_names=company_names,
+        )
+    else:
+        provided = markets if refresh else _apply_skip_yahoo(markets, eligible, skip_yahoo)
+        fetched = fetch_institutional_targets(
+            eligible,
+            provided,
+            asset_classes=asset_classes,
+            reference_prices=reference_prices,
+            company_names=company_names,
+        )
+    return assemble_consensus(fetched)
+
 
 
 def health(row):
@@ -347,15 +537,24 @@ def build_analysis(raw, peers, tickers, universe):
                        "sources": {"fundamentals": " / ".join(sources), "peer_units": "fractions", "detail_percentages": "percentage_points", "detail_multiples": "ratio (scraper /100 correction)"}})
 
 
-def _extra_fundamentals_frame(tickers: list[str], b3_stocks: dict[str, dict]) -> pd.DataFrame:
+def _extra_fundamentals_frame(tickers: list[str], b3_stocks: dict[str, dict], *,
+                              include_history: bool = True,
+                              fii_table: pd.DataFrame | None = None) -> pd.DataFrame:
     """Convert non-Fundamentus assets (FIIs, US stocks, REITs, Títulos/RF, ETFs) into build_analysis detail schema."""
     quote_only = {ticker for ticker in tickers if uses_market_quote(ticker)}
     needs_fii = any(ticker not in b3_stocks and asset_metadata(ticker)["asset_class"] == "fii" for ticker in tickers)
-    fii_table = load_fii_market_data() if needs_fii else pd.DataFrame()
+    if needs_fii and fii_table is None:
+        fii_table = load_fii_market_data()
+    fii_table = fii_table if needs_fii and fii_table is not None else pd.DataFrame()
     detail_tickers = [ticker for ticker in tickers if ticker not in quote_only]
 
     def _load_detail(ticker):
-        return ticker, get_extra_asset_fundamentals(ticker, fii_table=fii_table, b3_stock=b3_stocks.get(ticker))
+        return ticker, get_extra_asset_fundamentals(
+            ticker,
+            fii_table=fii_table,
+            b3_stock=b3_stocks.get(ticker),
+            include_history=include_history,
+        )
 
     def _load_quote_info(ticker):
         try:
@@ -446,14 +645,229 @@ def _extra_fundamentals_frame(tickers: list[str], b3_stocks: dict[str, dict]) ->
     return pd.DataFrame(rows, index=index)
 
 
-def validate_selection(ctx, body):
+def metadata_classes(tickers, universe):
+    return {ticker: asset_metadata(ticker, universe)["asset_class"] for ticker in tickers}
+
+
+def load_histories(tickers):
+    """Fetch history once per provider symbol while preserving each display identity."""
+    groups: dict[str, list[str]] = {}
+    for ticker in tickers:
+        groups.setdefault(provider_symbol(ticker), []).append(ticker)
+    if not groups:
+        return {}
+
+    def _one(item):
+        symbol, display = item
+        return symbol, get_equity_history(display[0], symbol)
+
+    if len(groups) > 1:
+        with ThreadPoolExecutor(max_workers=min(8, len(groups)), thread_name_prefix="home-history") as pool:
+            fetched = dict(pool.map(_one, groups.items()))
+    else:
+        fetched = dict(_one(item) for item in groups.items())
+    histories = {}
+    for symbol, block in fetched.items():
+        for ticker in groups[symbol]:
+            item = dict(block) if isinstance(block, dict) else block
+            if isinstance(item, dict):
+                item["ticker"] = ticker
+            histories[ticker] = item
+    return histories
+
+
+FRESHNESS_SECTIONS = ("fundamentals", "peers", "history", "consensus")
+
+
+def source_section(name: str) -> str | None:
+    if name.startswith("fundamentus_detail"):
+        return "fundamentals"
+    if name.startswith("sector_peers"):
+        return "peers"
+    if name.startswith("history"):
+        return "history"
+    if name.startswith(("yahoo_targets", "yahoo_info")):
+        return "consensus"
+    return None
+
+
+def _stale_timestamps(entries):
+    return [item.get("fetched_at") for item in entries.values()
+            if item.get("stale") and item.get("fetched_at")]
+
+
+def merge_freshness(*blocks):
+    sources = {}
+    for block in blocks:
+        sources.update((block or {}).get("sources") or {})
+    sections: dict[str, dict] = {name: {} for name in FRESHNESS_SECTIONS}
+    for name, item in sources.items():
+        section = source_section(name)
+        if section is not None:
+            sections[section][name] = item
+    stale = any(item.get("stale") for item in sources.values())
+    # Only stale sources may age the aggregate: a fresh source's timestamp says
+    # nothing about how old the stale data being shown is.
+    stamps = _stale_timestamps(sources)
+    result = {"stale": stale, "fetched_at": min(stamps) if stamps else None, "sources": sources}
+    for name, entries in sections.items():
+        section_stamps = _stale_timestamps(entries)
+        result[name] = {
+            "stale": any(item.get("stale") for item in entries.values()),
+            "fetched_at": min(section_stamps) if section_stamps else None,
+        }
+    return result
+
+
+def freshness_block(pairs):
+    sources = {}
+    for name, function, arguments in pairs:
+        getter = getattr(function, "freshness", None)
+        if getter is None:
+            continue
+        try:
+            meta = getter(*arguments)
+        except Exception:
+            continue
+        if not meta or meta.get("fetched_at") is None:
+            continue
+        sources[name] = {"stale": bool(meta.get("stale")), "fetched_at": meta.get("fetched_at")}
+    return merge_freshness({"sources": sources})
+
+
+def core_freshness(b3_tickers):
+    pairs = [("sector_peers", get_sector_peers, ())] if b3_tickers else []
+    pairs += [(f"fundamentus_detail:{ticker}", get_fundamentus_detail, (ticker,)) for ticker in b3_tickers]
+    return freshness_block(pairs)
+
+
+def enrichment_freshness(history_tickers, consensus_tickers):
+    pairs = []
+    for ticker in history_tickers:
+        pairs.append((f"history:{ticker}", get_equity_history, (ticker, provider_symbol(ticker))))
+    for ticker in consensus_tickers:
+        pairs.append((f"yahoo_targets:{ticker}", get_market_target_data, (ticker,)))
+        pairs.append((f"yahoo_info:{ticker}", get_yahoo_info, (provider_symbol(ticker),)))
+    return freshness_block(pairs)
+
+
+def reassemble_rows(frame, order):
+    """Restore requested row order while keeping every duplicate source row."""
+    if frame is None or frame.empty:
+        return frame
+    buckets: dict[str, list[int]] = {}
+    for position, ticker in enumerate(frame.index):
+        buckets.setdefault(ticker, []).append(position)
+    positions = []
+    for ticker in order:
+        bucket = buckets.get(ticker)
+        if bucket:
+            positions.append(bucket.pop(0))
+    leftovers = sorted(position for bucket in buckets.values() for position in bucket)
+    return frame.iloc[positions + leftovers]
+
+
+def export_frame(raw, result):
+    """Build the exact CSV frame owned by the core artifact (stable through enrichment)."""
+    export_fields = list(EXPORT_FIELDS)
+    for column, default in (("Classe", "acao_br"), ("Moeda", "BRL"), ("Fonte", "Fundamentus")):
+        if column in raw:
+            raw[column] = raw[column].fillna(default)
+    indicator_fields = {source for _, source, *_ in INDICATORS}
+    applicable_fields = {source for key, source, *_ in INDICATORS
+                         if any(key in company["indicators"] for company in result["companies"])}
+    export_fields = [field for field in export_fields
+                     if field not in indicator_fields or field in applicable_fields]
+    if any(company["fixed_income"] for company in result["companies"]):
+        export_fields += ["Remuneracao_modelo", "Taxa_modelo", "Unidade_taxa_modelo"]
+    if "Tesouro" in raw and raw["Tesouro"].apply(lambda value: isinstance(value, dict) and bool(value)).any():
+        treasury = raw["Tesouro"].apply(lambda value: value if isinstance(value, dict) else {})
+        for key, column in TREASURY_EXPORT_FIELDS.items():
+            raw[column] = treasury.map(lambda value, key=key: value.get(key))
+        export_fields += list(TREASURY_EXPORT_FIELDS.values())
+    return raw[[column for column in export_fields if column in raw]].copy()
+
+
+def enrichable_tickers(result):
+    history = [company["ticker"] for company in result["companies"] if company["asset_class"] in ENRICH_CLASSES]
+    consensus_tickers = [
+        company["ticker"] for company in result["companies"] if company["asset_class"] in ENRICH_CLASSES
+    ]
+    return history, consensus_tickers
+
+
+def consensus_skip_yahoo(result):
+    """Tickers whose core fundamentals already came from Nasdaq: Yahoo has no target block."""
+    return {
+        company["ticker"]
+        for company in result["companies"]
+        if company["asset_class"] in ENRICH_CLASSES and company["source"] == "Nasdaq"
+    }
+
+
+def complete_enrichment(result, *, histories=None, markets=None):
+    """Fill history and consensus on a core result: one pipeline for full and /enrich."""
+    history_tickers, consensus_tickers = enrichable_tickers(result)
+    asset_classes = {company["ticker"]: company["asset_class"] for company in result["companies"]}
+    reference_prices = {company["ticker"]: company["market"]["price"] for company in result["companies"]}
+    company_names = {company["ticker"]: company["identity"]["company"] for company in result["companies"]}
+    skip_yahoo = consensus_skip_yahoo(result)
+
+    if histories is not None and markets is not None:
+        # Both were launched at t=0; fill gaps, then consolidate consensus once.
+        missing_history = [ticker for ticker in history_tickers if ticker not in histories]
+        if missing_history:
+            histories.update(load_histories(missing_history))
+        missing_markets = [ticker for ticker in consensus_tickers if ticker not in markets]
+        if missing_markets:
+            markets.update(fetch_consensus_markets(missing_markets, skip_yahoo=skip_yahoo))
+        consensus_result = (
+            consensus(
+                consensus_tickers,
+                asset_classes=asset_classes,
+                skip_yahoo=skip_yahoo,
+                reference_prices=reference_prices,
+                company_names=company_names,
+                markets=markets,
+            )
+            if consensus_tickers else empty_consensus()
+        )
+    else:
+        # Progressive enrichment: history and consensus start together, and
+        # consensus overlaps each ticker's Yahoo market with its institutions.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="home-enrich") as pool:
+            history_future = pool.submit(load_histories, history_tickers) if history_tickers else None
+            consensus_future = pool.submit(
+                consensus,
+                consensus_tickers,
+                asset_classes=asset_classes,
+                skip_yahoo=skip_yahoo,
+                reference_prices=reference_prices,
+                company_names=company_names,
+            ) if consensus_tickers else None
+            histories = history_future.result() if history_future is not None else {}
+            consensus_result = consensus_future.result() if consensus_future is not None else empty_consensus()
+
+    for company in result["companies"]:
+        if company["ticker"] in history_tickers and company["ticker"] in histories:
+            company["history"] = histories[company["ticker"]]
+    result["consensus"] = consensus_result
+    result["enrichment"] = enrichment_state(history_tickers, consensus_tickers, "complete")
+    result["freshness"] = merge_freshness(
+        result.get("freshness"), enrichment_freshness(history_tickers, consensus_tickers),
+    )
+    return result
+
+
+def validate_selection(ctx, body, universe_frame=None):
     tickers = [normalize_ticker(t) for t in body.tickers]
     if len(set(tickers)) != len(tickers):
         raise HTTPException(422, "A seleção contém tickers repetidos.")
     with ctx.lock:
         if body.revision != ctx.revision or tickers != ctx.selection:
             raise HTTPException(409, "A seleção mudou; clique em Analisar novamente.")
-    known = set(get_listed_stocks()["Ticker"])
+    listed = universe_frame if universe_frame is not None else get_listed_stocks()
+    known = set(listed["Ticker"])
     if any(not is_valid_asset_ticker(t, known) for t in tickers):
         raise HTTPException(422, "A seleção contém ativos inválidos.")
     return tickers
@@ -605,51 +1019,73 @@ def refresh_fundamentus():
 @router.post("/analyze")
 def analyze(body: HomeRequest, request: Request):
     ctx = session(request)
-    tickers = validate_selection(ctx, body)
+    # Load the local universe once: validation, classification, and metadata share it.
+    universe_frame = get_listed_stocks()
+    tickers = validate_selection(ctx, body, universe_frame)
     generation = begin(ctx, "home", body.revision)
-    # Independent stages share one pool: the peer table loads while Fundamentus answers,
-    # and the consensus (Yahoo + institutional targets) runs while missing price
-    # histories are fetched. The published values are identical to the serial order.
-    stages = ThreadPoolExecutor(max_workers=4, thread_name_prefix="home-stage")
+    # Orchestration stages only submit/join work; every provider call runs on its
+    # own bounded I/O pool, so a stage can never wait on child work queued to the
+    # same saturated pool.
+    stages = ThreadPoolExecutor(max_workers=STAGE_WORKERS, thread_name_prefix="home-stage")
     try:
-        universe_frame = get_listed_stocks()
+        # Classify before launching any I/O.
         b3_set = set(universe_frame["Ticker"])
-        b3_tickers = [ticker for ticker in tickers if ticker in b3_set and asset_metadata(ticker, universe_frame)["asset_class"] == "acao_br"]
-        non_b3_tickers = [ticker for ticker in tickers if ticker not in set(b3_tickers)]
-        frames = []
-        covered_b3 = set()
-        non_b3_raw = pd.DataFrame()
-        peers_future = stages.submit(get_sector_peers) if b3_tickers else None
+        b3_tickers = [ticker for ticker in tickers
+                      if ticker in b3_set and asset_metadata(ticker, universe_frame)["asset_class"] == "acao_br"]
+        b3_selected = set(b3_tickers)
+        non_b3_tickers = [ticker for ticker in tickers if ticker not in b3_selected]
+        initial_classes = metadata_classes(tickers, universe_frame)
+        quote_only = [ticker for ticker in non_b3_tickers if uses_market_quote(ticker)]
+        quote_set = set(quote_only)
+        detail_non_b3 = [ticker for ticker in non_b3_tickers if ticker not in quote_set]
 
         def _load_b3_detail(batch):
-            """Fetch B3 detail rows and record which tickers the response covers."""
             try:
-                detail = get_fundamentus_data(batch)
+                return get_fundamentus_data(batch)
             except OSError:
                 raise
             except Exception:
                 logger.warning("Fundamentus detail unavailable for %s", ", ".join(batch), exc_info=True)
                 return None
-            if detail is not None and not detail.empty:
-                frames.append(detail)
-                covered_b3.update(normalize_detail(detail).index)
-            return detail
 
-        if b3_tickers and non_b3_tickers:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                non_b3_future = pool.submit(_extra_fundamentals_frame, non_b3_tickers, {})
-                _load_b3_detail(b3_tickers)
-                non_b3_raw = non_b3_future.result()
-        elif b3_tickers:
-            _load_b3_detail(b3_tickers)
-        elif non_b3_tickers:
-            non_b3_raw = _extra_fundamentals_frame(non_b3_tickers, {})
-        if not non_b3_raw.empty:
-            frames.append(non_b3_raw)
+        # Every independent stage starts at t=0.
+        peers_future = stages.submit(get_sector_peers) if b3_tickers else None
+        detail_future = stages.submit(_load_b3_detail, b3_tickers) if b3_tickers else None
+        non_b3_future = (stages.submit(_extra_fundamentals_frame, detail_non_b3, {}, include_history=False)
+                         if detail_non_b3 else None)
+        quote_future = (stages.submit(_extra_fundamentals_frame, quote_only, {}, include_history=False)
+                        if quote_only else None)
+        initial_enrichable = [ticker for ticker in tickers if initial_classes[ticker] in ENRICH_CLASSES]
+        history_future = markets_future = None
+        if body.mode == "full":
+            # Full mode gets the same t=0 parallelism for its enrichment stages.
+            # Institutional evidence is not prefetched with provisional metadata:
+            # consensus starts it next to each ticker's resolved Yahoo market.
+            if initial_enrichable:
+                history_future = stages.submit(load_histories, initial_enrichable)
+                markets_future = stages.submit(fetch_consensus_markets, initial_enrichable)
+
+        # Join the core stages.
+        detail = detail_future.result() if detail_future is not None else None
+        frames = []
+        covered_b3 = set()
+        if detail is not None and not detail.empty:
+            frames.append(detail)
+            covered_b3 = set(normalize_detail(detail).index)
+        non_b3_frames = []
+        for future in (non_b3_future, quote_future):
+            if future is not None:
+                frame = future.result()
+                if frame is not None and not frame.empty:
+                    non_b3_frames.append(frame)
+        if non_b3_frames:
+            # The two stages finish independently; restore the requested
+            # non-B3 order (keeping duplicate source rows) for the CSV.
+            frames.append(reassemble_rows(pd.concat(non_b3_frames), non_b3_tickers))
         missing_b3 = [ticker for ticker in b3_tickers if ticker not in covered_b3]
         if missing_b3:
             fallback_b3 = {ticker: asset_metadata(ticker, universe_frame) for ticker in missing_b3}
-            fallback_raw = _extra_fundamentals_frame(missing_b3, fallback_b3)
+            fallback_raw = _extra_fundamentals_frame(missing_b3, fallback_b3, include_history=False)
             if not fallback_raw.empty:
                 frames.append(fallback_raw)
         raw = pd.concat(frames) if frames else pd.DataFrame()
@@ -658,51 +1094,33 @@ def analyze(body: HomeRequest, request: Request):
             raise HTTPException(503, f"{source} não retornou dados para os ativos selecionados. Tente novamente.")
         peers = peers_future.result() if peers_future is not None else pd.DataFrame()
         result = build_analysis(raw, peers, tickers, universe_frame)
-        missing_history = [company["ticker"] for company in result["companies"]
-                           if company["asset_class"] in EQUITY_CLASSES | {"reit"} and not company.get("history")]
-        skip_yahoo = {
-            company["ticker"]
-            for company in result["companies"]
-            if company["asset_class"] in EQUITY_CLASSES | {"reit"} and company["source"] == "Nasdaq"
-        }
-        consensus_future = stages.submit(
-            consensus,
-            tickers,
-            asset_classes={item["ticker"]: item["asset_class"] for item in result["companies"]},
-            skip_yahoo=skip_yahoo,
-            reference_prices={item["ticker"]: item["market"]["price"] for item in result["companies"]},
-            company_names={item["ticker"]: item["identity"]["company"] for item in result["companies"]},
-        )
-        if missing_history:
-            with ThreadPoolExecutor(max_workers=min(8, len(missing_history))) as pool:
-                histories = dict(zip(missing_history, pool.map(
-                    lambda ticker: get_equity_history(ticker, provider_symbol(ticker)), missing_history)))
-            for company in result["companies"]:
-                if company["ticker"] in histories:
-                    company["history"] = histories[company["ticker"]]
-        if set(b3_tickers) - covered_b3:
-            clear_fundamentus_cache()
-        result["consensus"] = consensus_future.result()
+        history_tickers, consensus_tickers = enrichable_tickers(result)
+        for company in result["companies"]:
+            if company["ticker"] in history_tickers:
+                company["history"] = None
         result["id"] = uuid.uuid4().hex
         result["revision"] = body.revision
-        export_fields = list(EXPORT_FIELDS)
-        for column, default in (("Classe", "acao_br"), ("Moeda", "BRL"), ("Fonte", "Fundamentus")):
-            if column in raw:
-                raw[column] = raw[column].fillna(default)
-        indicator_fields = {source for _, source, *_ in INDICATORS}
-        applicable_fields = {source for key, source, *_ in INDICATORS
-                             if any(key in company["indicators"] for company in result["companies"])}
-        export_fields = [field for field in export_fields
-                         if field not in indicator_fields or field in applicable_fields]
-        if any(company["fixed_income"] for company in result["companies"]):
-            export_fields += ["Remuneracao_modelo", "Taxa_modelo", "Unidade_taxa_modelo"]
-        if "Tesouro" in raw and raw["Tesouro"].apply(lambda value: isinstance(value, dict) and bool(value)).any():
-            treasury = raw["Tesouro"].apply(lambda value: value if isinstance(value, dict) else {})
-            for key, column in TREASURY_EXPORT_FIELDS.items():
-                raw[column] = treasury.map(lambda value, key=key: value.get(key))
-            export_fields += list(TREASURY_EXPORT_FIELDS.values())
-        raw_export = raw[[column for column in export_fields if column in raw]].copy()
-        publish(ctx, "home", body.revision, generation, {"id": result["id"], "result": result, "export": raw_export})
+        result["consensus"] = empty_consensus()
+        result["freshness"] = core_freshness(b3_tickers)
+
+        if body.mode == "full":
+            histories = history_future.result() if history_future is not None else {}
+            markets = markets_future.result() if markets_future is not None else {}
+            complete_enrichment(result, histories=histories, markets=markets)
+        else:
+            pending = bool(history_tickers or consensus_tickers)
+            result["enrichment"] = enrichment_state(
+                history_tickers, consensus_tickers, "pending" if pending else "complete",
+            )
+
+        raw_export = export_frame(raw, result)
+        publish(ctx, "home", body.revision, generation, {
+            "id": result["id"],
+            "result": result,
+            "export": raw_export,
+            "generation": generation,
+            "mode": body.mode,
+        })
         return clean_json(result)
     except HTTPException:
         raise
@@ -717,6 +1135,83 @@ def analyze(body: HomeRequest, request: Request):
         stages.shutdown(wait=False, cancel_futures=True)
 
 
+@router.post("/{id}/enrich")
+def enrich_home(id: str, body: EnrichRequest, request: Request):
+    """Complete one core artifact's history/consensus under the same id."""
+    ctx = session(request)
+    with ctx.lock:
+        if body.revision != ctx.revision:
+            raise HTTPException(409, "A seleção mudou; clique em Analisar novamente.")
+        saved = ctx.artifacts.get("home")
+        if not saved or saved.get("id") != id:
+            raise HTTPException(404, "Resultado indisponível nesta sessão. Execute a análise novamente.")
+        result = saved["result"]
+        if result.get("revision") != body.revision or result.get("requested_tickers") != ctx.selection:
+            raise HTTPException(409, "A seleção mudou; clique em Analisar novamente.")
+        generation = ctx.generations.get("home", 0)
+        if saved.get("generation") not in (None, generation):
+            raise HTTPException(409, "Esta análise ficou desatualizada. Execute novamente para a seleção atual.")
+        enrichment = result.get("enrichment") or {}
+        if enrichment.get("state") == "complete":
+            return clean_json(result)
+        start_published_consensus_gen = saved.get("published_consensus_generation", 0)
+        run = ctx.enrichment_runs.get(id)
+        if run is None:
+            run = {"event": threading.Event(), "result": None, "error": None, "waiters": 0}
+            ctx.enrichment_runs[id] = run
+            leader = True
+        else:
+            run["waiters"] += 1
+            leader = False
+        snapshot = copy.deepcopy(result)
+
+    if not leader:
+        # Coalesce onto the leader's single in-flight computation.
+        run["event"].wait()
+        if run["error"] is not None:
+            raise run["error"]
+        if run["result"] is None:
+            raise HTTPException(503, "Não foi possível concluir o enriquecimento agora. Tente novamente.")
+        return run["result"]
+
+    try:
+        history_tickers = list(enrichment.get("history_tickers") or [])
+        merged = complete_enrichment(snapshot)
+
+        with ctx.lock:
+            if body.revision != ctx.revision or ctx.selection != merged.get("requested_tickers"):
+                raise HTTPException(409, "A seleção mudou; clique em Analisar novamente.")
+            current = ctx.artifacts.get("home")
+            if (not current or current.get("id") != id
+                    or current.get("generation") not in (None, ctx.generations.get("home", 0))):
+                raise HTTPException(409, "Esta análise ficou desatualizada. Execute novamente para a seleção atual.")
+            if current.get("published_consensus_generation", 0) > start_published_consensus_gen:
+                # An explicit consensus refresh published while this enrichment was
+                # running: keep its consensus block but still publish the history.
+                merged["consensus"] = current["result"].get("consensus", merged["consensus"])
+                merged["freshness"] = merge_freshness(
+                    current["result"].get("freshness"), enrichment_freshness(history_tickers, []),
+                )
+            current["result"] = merged
+        run["result"] = clean_json(merged)
+        return run["result"]
+    except HTTPException as exc:
+        run["error"] = exc
+        raise
+    except Exception as exc:
+        logger.exception("Home enrichment failed")
+        error = HTTPException(503, "Não foi possível concluir o enriquecimento agora. Tente novamente.")
+        run["error"] = error
+        raise error from exc
+    finally:
+        # Wake waiters before dropping the entry so a request arriving in the
+        # gap still joins this completed run instead of recomputing it.
+        run["event"].set()
+        with ctx.lock:
+            if ctx.enrichment_runs.get(id) is run:
+                del ctx.enrichment_runs[id]
+
+
 @router.post("/consensus/refresh")
 def refresh_consensus(body: HomeRequest, request: Request):
     ctx = session(request)
@@ -725,10 +1220,15 @@ def refresh_consensus(body: HomeRequest, request: Request):
         current = ctx.artifacts.get("home")
         if not current or current["result"]["requested_tickers"] != tickers or current["result"]["revision"] != body.revision:
             raise HTTPException(409, "Clique em Analisar antes de atualizar os consensos.")
+        artifact_id = current.get("id")
+        artifact_revision = current["result"].get("revision")
+        home_generation = current.get("generation")
         asset_classes = {item["ticker"]: item["asset_class"] for item in current["result"]["companies"]}
         reference_prices = {item["ticker"]: item["market"]["price"] for item in current["result"]["companies"]}
         company_names = {item["ticker"]: item["identity"]["company"] for item in current["result"]["companies"]}
-    generation = begin(ctx, "home-consensus", body.revision)
+        # Claim the generation before the I/O: a slower older refresh must never
+        # publish over one that started later and already finished.
+        consensus_gen = begin(ctx, "home-consensus", body.revision)
     result = consensus(
         tickers,
         refresh=True,
@@ -736,8 +1236,22 @@ def refresh_consensus(body: HomeRequest, request: Request):
         reference_prices=reference_prices,
         company_names=company_names,
     )
-    publish(ctx, "home-consensus", body.revision, generation, {"id": uuid.uuid4().hex, "result": result})
-    return clean_json(result)
+    cleaned = clean_json(result)
+    with ctx.lock:
+        if body.revision != ctx.revision:
+            raise HTTPException(409, "A seleção mudou; clique em Analisar novamente.")
+        current = ctx.artifacts.get("home")
+        if (not current or current.get("id") != artifact_id
+                or current.get("generation") != home_generation
+                or current["result"].get("revision") != artifact_revision
+                or home_generation not in (None, ctx.generations.get("home", 0))
+                or consensus_gen != ctx.generations.get("home-consensus")):
+            raise HTTPException(409, "Esta análise ficou desatualizada. Execute novamente para a seleção atual.")
+        # Write the refreshed block back into the same artifact and record the
+        # published generation so a late enrichment cannot overwrite it.
+        current["result"]["consensus"] = cleaned
+        current["published_consensus_generation"] = consensus_gen
+    return cleaned
 
 
 @router.get("/current")

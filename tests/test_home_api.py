@@ -1,8 +1,11 @@
 import io
+import threading
+import time
+import types
 
 import pandas as pd
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from backend import home
@@ -51,7 +54,8 @@ def test_partial_analysis_preserves_order_nulls_raw_export_and_corrected_units(h
     result = response.json()
     first, missing = result["companies"]
     assert result["missing_tickers"] == ["BBB4"]
-    assert cleared == [True]
+    # A partial B3 detail response must keep the successful sibling entries.
+    assert cleared == []
     assert first["identity"]["company"] == "A atual"
     assert first["market"]["price"] == 20
     assert first["indicators"]["pl"] == 12.5
@@ -346,6 +350,8 @@ def test_analysis_io_failure_does_not_wipe_process_shared_caches(home_api, monke
         raise OSError("fixture IO failure")
 
     monkeypatch.setattr(home, "get_fundamentus_data", failed)
+    monkeypatch.setattr(home, "get_sector_peers", lambda: pd.DataFrame())
+    monkeypatch.setattr(home, "get_market_target_data", lambda ticker: {})
     response = client.post("/api/home/analyze", json={"tickers": ctx.selection, "revision": 0})
     assert response.status_code == 503
     assert "cache" not in response.json()["detail"].lower()
@@ -457,9 +463,9 @@ def test_consensus_refresh_only_evicts_analyzed_selection(home_api, monkeypatch)
         def __call__(self, ticker):
             return self.values[ticker]
 
-        def clear(self, ticker):
-            self.evicted.append(ticker)
-            if ticker == "AAA3":
+        def clear(self, ticker, include_l2=False):
+            self.evicted.append((ticker, include_l2))
+            if include_l2 and ticker == "AAA3":
                 self.values[ticker] = {"price": 10, "target_mean": 8}
 
     source = Source()
@@ -471,13 +477,15 @@ def test_consensus_refresh_only_evicts_analyzed_selection(home_api, monkeypatch)
     assert initial["consensus"]["rows"][0]["upside"] == pytest.approx(20)
     refreshed = client.post("/api/home/consensus/refresh", json={"tickers": ctx.selection, "revision": 0}).json()
     assert refreshed["rows"][0]["upside"] == pytest.approx(-20)
-    assert source.evicted == ["AAA3", "BBB4"]
+    assert source.evicted == [("AAA3", True), ("BBB4", True)]
     assert source.values["UNSELECTED"]["target_mean"] == 9
 
 
 def test_empty_detail_source_reports_failure_not_zero_cards(home_api, monkeypatch):
     client, ctx, _ = home_api
     monkeypatch.setattr(home, "get_fundamentus_data", lambda tickers: pd.DataFrame())
+    monkeypatch.setattr(home, "get_sector_peers", lambda: pd.DataFrame())
+    monkeypatch.setattr(home, "get_market_target_data", lambda ticker: {})
     response = client.post("/api/home/analyze", json={"tickers": ctx.selection, "revision": 0})
     assert response.status_code == 503 and "não retornou dados" in response.json()["detail"]
     assert "home" not in ctx.artifacts
@@ -586,3 +594,528 @@ def test_universe_changes_route_reports_fractions_and_fails_with_503(home_api, m
     monkeypatch.setattr(home, "get_universe_changes", unavailable)
     response = client.get("/api/universe/changes")
     assert response.status_code == 503 and "Yahoo Finance não retornou cotações" in response.json()["detail"]
+
+
+# --- Progressive Home analysis (mode="core" + /enrich) ----------------------
+
+
+def progressive_providers(monkeypatch, *, markets=None, histories=None):
+    """Deterministic providers shared by the progressive-flow tests."""
+    monkeypatch.setattr(home, "get_fundamentus_data", lambda tickers: detail_frame())
+    monkeypatch.setattr(home, "get_sector_peers", lambda: pd.DataFrame())
+    monkeypatch.setattr(home, "get_market_target_data",
+                        markets or (lambda ticker: {"price": 10, "target_mean": 12}))
+    monkeypatch.setattr(home, "get_equity_history",
+                        histories or (lambda ticker, symbol=None: {
+                            "ticker": ticker, "available": True, "source": "Yahoo Finance"}))
+
+
+def _wait_until(predicate, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def test_core_returns_pending_enrichment_with_working_stable_csv(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    progressive_providers(monkeypatch)
+
+    core = client.post("/api/home/analyze",
+                       json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+
+    assert core["revision"] == 0
+    assert core["enrichment"] == {"state": "pending", "history_tickers": ["AAA3", "BBB4"],
+                                  "consensus_tickers": ["AAA3", "BBB4"]}
+    assert core["consensus"] == home.empty_consensus()
+    assert all(company["history"] is None for company in core["companies"])
+    assert client.get("/api/home/current").json()["id"] == core["id"]
+
+    before = client.get(f"/api/home/{core['id']}/fundamentals.csv").content
+    assert before.startswith(b"\xef\xbb\xbf")
+
+    enriched = client.post(f"/api/home/{core['id']}/enrich", json={"revision": 0}).json()
+
+    assert enriched["id"] == core["id"]
+    assert enriched["enrichment"]["state"] == "complete"
+    assert all(company["history"]["available"] for company in enriched["companies"])
+    after = client.get(f"/api/home/{core['id']}/fundamentals.csv").content
+    assert after == before
+
+
+def test_core_then_enrich_matches_full_mode(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    progressive_providers(monkeypatch)
+
+    core = client.post("/api/home/analyze",
+                       json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+    enriched = client.post(f"/api/home/{core['id']}/enrich", json={"revision": 0}).json()
+    full = client.post("/api/home/analyze",
+                       json={"tickers": ctx.selection, "revision": 0, "mode": "full"}).json()
+
+    for key in ("companies", "consensus", "enrichment", "missing_tickers",
+                "comparison_indicators", "sources", "health_summary"):
+        assert enriched[key] == full[key], key
+
+
+def test_concurrent_enrich_coalesces_and_completed_retry_returns_saved(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def history(ticker, symbol=None):
+        calls.append(ticker)
+        started.set()
+        assert release.wait(10)
+        return {"ticker": ticker, "available": True, "source": "Yahoo Finance"}
+
+    progressive_providers(monkeypatch, histories=history)
+    core = client.post("/api/home/analyze",
+                       json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+
+    responses = []
+
+    def run_enrich():
+        responses.append(client.post(f"/api/home/{core['id']}/enrich", json={"revision": 0}))
+
+    leader = threading.Thread(target=run_enrich)
+    leader.start()
+    assert started.wait(10)
+    waiter = threading.Thread(target=run_enrich)
+    waiter.start()
+    assert _wait_until(lambda: (lambda run: bool(run and run.get("waiters")))(ctx.enrichment_runs.get(core["id"])))
+    release.set()
+    leader.join(15)
+    waiter.join(15)
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert sorted(calls) == ["AAA3", "BBB4"], "one upstream execution per ticker"
+
+    retry = client.post(f"/api/home/{core['id']}/enrich", json={"revision": 0})
+    assert retry.status_code == 200
+    assert sorted(calls) == ["AAA3", "BBB4"]
+
+
+def test_same_revision_reanalysis_blocks_superseded_enrichment(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    started, release = threading.Event(), threading.Event()
+
+    def history(ticker, symbol=None):
+        started.set()
+        assert release.wait(10)
+        return {"ticker": ticker, "available": True}
+
+    progressive_providers(monkeypatch, histories=history)
+    first = client.post("/api/home/analyze",
+                        json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+    response = {}
+    thread = threading.Thread(
+        target=lambda: response.update(
+            result=client.post(f"/api/home/{first['id']}/enrich", json={"revision": 0})
+        )
+    )
+    thread.start()
+    assert started.wait(10)
+
+    second = client.post("/api/home/analyze",
+                         json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+    release.set()
+    thread.join(15)
+
+    assert response["result"].status_code == 409
+    assert client.get("/api/home/current").json()["id"] == second["id"]
+
+
+def test_enrich_validates_owner_mode_and_selection(home_api, monkeypatch):
+    import types
+
+    client, ctx, _ = home_api
+    progressive_providers(monkeypatch)
+    core = client.post("/api/home/analyze",
+                       json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+
+    invalid = client.post("/api/home/analyze",
+                          json={"tickers": ctx.selection, "revision": 0, "mode": "partial"})
+    assert invalid.status_code == 422
+
+    other_owner = SessionState(uid="other-owner")
+    request = types.SimpleNamespace(state=types.SimpleNamespace(session=other_owner))
+    with pytest.raises(HTTPException) as error:
+        home.enrich_home(core["id"], home.EnrichRequest(revision=0), request)
+    assert error.value.status_code == 404
+
+    replace_selection(ctx, ["AAA3"], 0)
+    changed = client.post(f"/api/home/{core['id']}/enrich", json={"revision": 0})
+    assert changed.status_code == 409
+
+
+def test_explicit_consensus_refresh_wins_over_late_enrichment(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    started, release = threading.Event(), threading.Event()
+
+    def history(ticker, symbol=None):
+        started.set()
+        assert release.wait(10)
+        return {"ticker": ticker, "available": True}
+
+    class Source:
+        def __init__(self):
+            self.value = 12
+            self.calls = []
+
+        def __call__(self, ticker):
+            self.calls.append(ticker)
+            return {"price": 10, "target_mean": self.value}
+
+        def clear(self, ticker, include_l2=False):
+            self.value = 8
+
+    source = Source()
+    progressive_providers(monkeypatch, markets=source, histories=history)
+    core = client.post("/api/home/analyze",
+                       json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+    response = {}
+    thread = threading.Thread(
+        target=lambda: response.update(
+            result=client.post(f"/api/home/{core['id']}/enrich", json={"revision": 0})
+        )
+    )
+    thread.start()
+    assert started.wait(10)
+    # The in-flight enrichment has already assembled its (older) consensus.
+    assert _wait_until(lambda: len(source.calls) >= 2)
+
+    refreshed = client.post("/api/home/consensus/refresh",
+                            json={"tickers": ctx.selection, "revision": 0})
+    assert refreshed.status_code == 200
+    assert refreshed.json()["rows"][0]["target_mean"] == 8
+
+    release.set()
+    thread.join(15)
+    enriched = response["result"].json()
+
+    assert enriched["enrichment"]["state"] == "complete"
+    assert enriched["consensus"]["rows"][0]["target_mean"] == 8, "explicit refresh must win"
+    assert all(company["history"] for company in enriched["companies"]), "history still publishes"
+
+
+def test_core_completes_immediately_for_inapplicable_selection(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    ctx.selection = ["TESOURO-SELIC"]
+    monkeypatch.setattr(home, "get_extra_asset_fundamentals", lambda ticker, **kwargs: {
+        "available": True, "asset_class": "titulo", "company": ticker, "sector": "Tesouro Direto",
+        "currency": "BRL", "price": 100.0, "source": "Tesouro Transparente",
+    })
+
+    result = client.post("/api/home/analyze",
+                         json={"tickers": ["TESOURO-SELIC"], "revision": 0, "mode": "core"}).json()
+
+    assert result["enrichment"] == {"state": "complete", "history_tickers": [], "consensus_tickers": []}
+    assert result["consensus"] == home.empty_consensus()
+
+
+def test_freshness_reports_stale_underlying_sources(home_api, monkeypatch):
+    client, ctx, _ = home_api
+
+    class StalePeers:
+        def __call__(self):
+            return pd.DataFrame()
+
+        def freshness(self):
+            return {"fetched_at": "2026-01-01T00:00:00+00:00", "age_seconds": 99999,
+                    "stale": True, "error": None}
+
+    class FreshDetail:
+        def __call__(self, ticker):
+            return pd.DataFrame()
+
+        def freshness(self, ticker):
+            return {"fetched_at": "2026-01-02T00:00:00+00:00", "age_seconds": 5,
+                    "stale": False, "error": None}
+
+    monkeypatch.setattr(home, "get_sector_peers", StalePeers())
+    monkeypatch.setattr(home, "get_fundamentus_detail", FreshDetail())
+    monkeypatch.setattr(home, "get_fundamentus_data", lambda tickers: detail_frame())
+    monkeypatch.setattr(home, "get_market_target_data", lambda ticker: {})
+
+    result = client.post("/api/home/analyze",
+                         json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+
+    assert result["freshness"]["stale"] is True
+    assert result["freshness"]["fetched_at"] == "2026-01-01T00:00:00+00:00"
+    assert result["freshness"]["sources"]["sector_peers"]["stale"] is True
+    assert result["freshness"]["sources"]["fundamentus_detail:AAA3"]["stale"] is False
+    assert result["freshness"]["peers"] == {"stale": True, "fetched_at": "2026-01-01T00:00:00+00:00"}
+    assert result["freshness"]["fundamentals"] == {"stale": False, "fetched_at": None}
+    assert result["freshness"]["history"] == {"stale": False, "fetched_at": None}
+    assert result["freshness"]["consensus"] == {"stale": False, "fetched_at": None}
+
+
+def test_freshness_stale_aggregate_ignores_fresh_source_timestamps(home_api, monkeypatch):
+    client, ctx, _ = home_api
+
+    class StalePeers:
+        def __call__(self):
+            return pd.DataFrame()
+
+        def freshness(self):
+            return {"fetched_at": "2026-02-01T00:00:00+00:00", "stale": True}
+
+    class FreshDetail:
+        def __call__(self, ticker):
+            return pd.DataFrame()
+
+        def freshness(self, ticker):
+            return {"fetched_at": "2025-01-01T00:00:00+00:00", "stale": False}
+
+    monkeypatch.setattr(home, "get_sector_peers", StalePeers())
+    monkeypatch.setattr(home, "get_fundamentus_detail", FreshDetail())
+    monkeypatch.setattr(home, "get_fundamentus_data", lambda tickers: detail_frame())
+    monkeypatch.setattr(home, "get_market_target_data", lambda ticker: {})
+
+    result = client.post("/api/home/analyze",
+                         json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+
+    # The fresh detail is older than the stale peers, but only stale data ages the aggregate.
+    assert result["freshness"]["fetched_at"] == "2026-02-01T00:00:00+00:00"
+    assert result["freshness"]["peers"] == {"stale": True, "fetched_at": "2026-02-01T00:00:00+00:00"}
+    assert result["freshness"]["fundamentals"] == {"stale": False, "fetched_at": None}
+
+
+def test_enrichment_freshness_populates_history_and_consensus_sections(home_api, monkeypatch):
+    client, ctx, _ = home_api
+
+    class StaleHistory:
+        def __call__(self, ticker, symbol=None):
+            return {"ticker": ticker, "available": True, "source": "Yahoo Finance"}
+
+        def freshness(self, *args):
+            return {"fetched_at": "2026-01-05T00:00:00+00:00", "stale": True}
+
+    class FreshMarkets:
+        def __call__(self, ticker):
+            return {"price": 10, "target_mean": 12}
+
+        def freshness(self, ticker):
+            return {"fetched_at": "2024-01-01T00:00:00+00:00", "stale": False}
+
+    class FreshInfo:
+        def __call__(self, symbol):
+            return {}
+
+        def freshness(self, symbol):
+            return {"fetched_at": "2024-01-02T00:00:00+00:00", "stale": False}
+
+    progressive_providers(monkeypatch, markets=FreshMarkets(), histories=StaleHistory())
+    monkeypatch.setattr(home, "get_yahoo_info", FreshInfo())
+    core = client.post("/api/home/analyze",
+                       json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+
+    enriched = client.post(f"/api/home/{core['id']}/enrich", json={"revision": 0}).json()
+
+    assert enriched["freshness"]["history"] == {"stale": True, "fetched_at": "2026-01-05T00:00:00+00:00"}
+    assert enriched["freshness"]["consensus"] == {"stale": False, "fetched_at": None}
+    assert enriched["freshness"]["fetched_at"] == "2026-01-05T00:00:00+00:00"
+
+
+def test_consensus_refresh_clears_yahoo_targets_including_l2(monkeypatch):
+    class MarketSource:
+        def __init__(self):
+            self.persisted = True
+            self.clears = []
+
+        def __call__(self, ticker):
+            return {"price": 10, "target_mean": 1 if self.persisted else 2}
+
+        def clear(self, ticker, include_l2=False):
+            self.clears.append((ticker, include_l2))
+            if include_l2:
+                self.persisted = False
+
+    class InfoSource:
+        def __init__(self):
+            self.persisted = True
+            self.clears = []
+
+        def __call__(self, symbol):
+            return {"target_mean": 1 if self.persisted else 2}
+
+        def clear(self, symbol, include_l2=False):
+            self.clears.append((symbol, include_l2))
+            if include_l2:
+                self.persisted = False
+
+    institutional_clears = []
+
+    def institutional(ticker, **kwargs):
+        return {"items": [], "sources": []}
+
+    institutional.clear = lambda tickers: institutional_clears.append(list(tickers))
+    market, info = MarketSource(), InfoSource()
+    monkeypatch.setattr(home, "get_market_target_data", market)
+    monkeypatch.setattr(home, "get_yahoo_info", info)
+    monkeypatch.setattr(home, "get_institutional_targets", institutional)
+
+    result = home.consensus(["AAA3"], refresh=True)
+
+    assert result["rows"][0]["target_mean"] == 2, "refresh must drop persisted L2 targets"
+    assert market.clears == [("AAA3", True)]
+    assert info.clears == [("AAA3", True)]
+    assert institutional_clears == [["AAA3"]]
+
+    home.consensus(["TESOURO-SELIC"], refresh=True)
+
+    assert market.clears == [("AAA3", True)]
+    assert info.clears == [("AAA3", True)]
+    assert institutional_clears == [["AAA3"]], "nothing eligible, nothing to invalidate"
+
+
+def test_consensus_starts_institutional_lookup_before_all_markets_finish(monkeypatch):
+    institutional_started = threading.Event()
+
+    def market(ticker):
+        if ticker == "AAA3":
+            assert institutional_started.wait(10), "institutions must start while its market is pending"
+            return {"price": 10, "target_mean": 12}
+        return {"price": 20, "target_mean": 24}
+
+    def institutional(ticker, **kwargs):
+        if ticker == "AAA3":
+            institutional_started.set()
+        return {"items": [], "sources": []}
+
+    monkeypatch.setattr(home, "get_market_target_data", market)
+    monkeypatch.setattr(home, "get_institutional_targets", institutional)
+
+    result = home.consensus(["AAA3", "BBB4"])
+
+    assert [row["ticker"] for row in result["rows"]] == ["AAA3", "BBB4"]
+
+
+def test_delayed_older_consensus_refresh_cannot_overwrite_newer(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    progressive_providers(monkeypatch)
+    core = client.post("/api/home/analyze",
+                       json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+    assert core["enrichment"]["state"] == "pending"
+
+    started, release = threading.Event(), threading.Event()
+    counter, guard = 0, threading.Lock()
+
+    def market(ticker):
+        nonlocal counter
+        with guard:
+            position = counter
+            counter += 1
+        if position == 0:
+            started.set()
+            assert release.wait(10)
+            return {"price": 10, "target_mean": 111}
+        return {"price": 10, "target_mean": 222}
+
+    monkeypatch.setattr(home, "get_market_target_data", market)
+    request = types.SimpleNamespace(state=types.SimpleNamespace(session=ctx))
+    responses = []
+
+    def refresh():
+        try:
+            responses.append(("ok", home.refresh_consensus(
+                home.HomeRequest(tickers=ctx.selection, revision=0), request)))
+        except HTTPException as exc:
+            responses.append(("error", exc.status_code))
+
+    older = threading.Thread(target=refresh)
+    older.start()
+    assert started.wait(10)
+    newer = threading.Thread(target=refresh)
+    newer.start()
+    newer.join(15)
+    release.set()
+    older.join(15)
+
+    assert not older.is_alive() and not newer.is_alive()
+    assert ("error", 409) in responses
+    assert ctx.artifacts["home"]["result"]["consensus"]["rows"][0]["target_mean"] == 222
+
+
+def test_full_and_progressive_modes_match_for_mixed_b3_and_nasdaq(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    ctx.selection = ["AAA3", "AAPL"]
+
+    def extra(ticker, **kwargs):
+        return {"available": True, "asset_class": "acao_us", "source": "Nasdaq",
+                "company": "Apple Inc.", "sector": "Tecnologia (EUA)", "currency": "USD",
+                "price": 200.0, "indicators": {"pl": 30.0, "dy": 0.5}}
+
+    monkeypatch.setattr(home, "get_extra_asset_fundamentals", extra)
+    monkeypatch.setattr(home, "get_fundamentus_data", lambda tickers: detail_frame())
+    monkeypatch.setattr(home, "get_sector_peers", lambda: pd.DataFrame())
+    monkeypatch.setattr(home, "get_equity_history",
+                        lambda ticker, symbol=None: {"ticker": ticker, "available": True, "source": "Yahoo Finance"})
+
+    def market(ticker):
+        return {"price": 10 if ticker == "AAA3" else 200,
+                "target_mean": 12 if ticker == "AAA3" else 240,
+                "currency": "BRL" if ticker == "AAA3" else "USD"}
+
+    monkeypatch.setattr(home, "get_market_target_data", market)
+
+    core = client.post("/api/home/analyze",
+                       json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+    enriched = client.post(f"/api/home/{core['id']}/enrich", json={"revision": 0}).json()
+    full = client.post("/api/home/analyze",
+                       json={"tickers": ctx.selection, "revision": 0, "mode": "full"}).json()
+
+    for key in ("companies", "consensus", "enrichment", "missing_tickers",
+                "comparison_indicators", "sources", "health_summary"):
+        assert enriched[key] == full[key], key
+
+
+def test_mixed_non_b3_csv_preserves_selection_order(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    ctx.selection = ["^BVSP", "AAPL"]
+    monkeypatch.setattr(home, "get_yahoo_quotes",
+                        lambda symbols: {"^BVSP": {"price": 1000.0, "currency": "BRL"}})
+    monkeypatch.setattr(home, "get_yahoo_info", lambda symbol: {})
+
+    def extra(ticker, **kwargs):
+        return {"available": True, "asset_class": "acao_us", "source": "Nasdaq",
+                "company": "Apple Inc.", "sector": "Tecnologia (EUA)", "currency": "USD",
+                "price": 200.0, "indicators": {"pl": 30.0}}
+
+    monkeypatch.setattr(home, "get_extra_asset_fundamentals", extra)
+
+    result = client.post("/api/home/analyze",
+                         json={"tickers": ctx.selection, "revision": 0, "mode": "core"}).json()
+    exported = pd.read_csv(
+        io.BytesIO(client.get(f"/api/home/{result['id']}/fundamentals.csv").content), index_col=0)
+
+    assert list(exported.index) == ["^BVSP", "AAPL"]
+
+
+@pytest.mark.parametrize("revision", [False, "0", 0.0])
+def test_enrich_rejects_non_integer_revision(home_api, revision):
+    client, _, _ = home_api
+
+    response = client.post("/api/home/anything/enrich", json={"revision": revision})
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("revision", [False, "0", 0.0])
+def test_analyze_rejects_non_integer_revision(home_api, revision):
+    client, _, _ = home_api
+
+    response = client.post("/api/home/analyze", json={"tickers": ["AAA3"], "revision": revision})
+
+    assert response.status_code == 422
+
+
+def test_home_enrich_takes_an_analysis_capacity_slot():
+    from backend import app as api_module
+
+    assert api_module.analysis_capacity_path("/api/home/abc123/enrich")
+    assert api_module.analysis_capacity_path("/api/home/analyze")
+    assert not api_module.analysis_capacity_path("/api/home/abc123/fundamentals.csv")

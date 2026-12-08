@@ -102,7 +102,7 @@ def clean_numeric_column(col):
     return pd.to_numeric(col.map(normalize_numeric_text), errors="coerce")
 
 
-@cache_data(ttl=900, max_entries=512, cache_if=bool)
+@cache_data(ttl=900, max_entries=512, cache_if=bool, persist=True)
 def get_yahoo_info(symbol):
     """Share the full Yahoo response between analysis, screener, and analyst consensus."""
     return _yahoo_info(symbol)
@@ -732,7 +732,11 @@ def compute_target_upside(current_price, target_price):
     return (target / current - 1) * 100
 
 
-@cache_data(ttl=3600, cache_if=lambda data: "_error" not in data)
+@cache_data(
+    ttl=3600,
+    persist=True,
+    cache_if=lambda data: isinstance(data, dict) and "_error" not in data,
+)
 def get_market_target_data(ticker_b3):
     """Fetch Yahoo Finance's target-price and recommendation data for a ticker."""
     from utils.assets import asset_metadata, is_synthetic_fixed_income, provider_symbol

@@ -871,12 +871,24 @@ def test_contract_validation_rejects_wrong_shape_and_empty_failure_placeholders(
     assert res_treasury["skipped"] == 1
     assert get_treasury_history.peek() is None
 
-    # Empty failure placeholder on export: get_sector_peers returning empty DataFrame
+    # Empty failure placeholder: get_sector_peers rejects caching/seeding empty DataFrames
+    # and snapshot hydration also rejects an empty sector_peers entry.
     cache.clear_all()
-    assert get_sector_peers.seed(pd.DataFrame(), fetched_at=timestamp()) is True
+    assert get_sector_peers.seed(pd.DataFrame(), fetched_at=timestamp()) is False
     _, summary = snapshot.export_snapshot_bytes(today=TODAY)
     assert "sector_peers" not in summary["exported"]
     assert "sector_peers" in summary["missing"]
+    raw_empty_peers = snapshot.dumps_snapshot({
+        "schema_version": snapshot.SCHEMA_VERSION,
+        "generated_at": timestamp(),
+        "entries": {
+            "sector_peers": {"fetched_at": timestamp(), "args": [], "data": snapshot.encode_value(pd.DataFrame())},
+        },
+    })
+    res_peers = snapshot.hydrate_snapshot_bytes(raw_empty_peers, today=TODAY)
+    assert res_peers["hydrated"] == 0
+    assert res_peers["skipped"] == 1
+    assert get_sector_peers.peek() is None
 
 
 def test_universe_hydration_validates_against_bundled_listing_on_cold_boot():

@@ -33,6 +33,8 @@ class SessionState:
     lock: object = field(default_factory=threading.RLock)
     generations: dict[str, int] = field(default_factory=dict)
     artifacts: dict[str, object] = field(default_factory=dict)
+    # One coalesced progressive-enrichment run per published Home artifact id.
+    enrichment_runs: dict[str, object] = field(default_factory=dict)
     portfolio: PortfolioSnapshot | None = None
     model_retry_at: float = 0.0
     last_seen: float = field(default_factory=time.time)

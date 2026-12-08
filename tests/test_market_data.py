@@ -387,6 +387,80 @@ def test_monitor_quotes_keep_market_prices_and_fill_treasury_and_rates(monkeypat
     assert placeholders.isdisjoint(quote["price"] for quote in result["quotes"].values())
 
 
+def test_yahoo_info_hydrates_from_l2_with_its_real_fetch_time(monkeypatch, tmp_path):
+    monkeypatch.setenv("B3LAB_CACHE_DB", str(tmp_path / "cache.db"))
+    market_data.get_yahoo_info.clear(include_l2=True)
+    calls = []
+
+    def live(symbol):
+        calls.append(symbol)
+        return {"regularMarketPrice": 225.0}
+
+    monkeypatch.setattr(market_data, "_yahoo_info", live)
+    first = market_data.get_yahoo_info("L2INFO")
+    fetched_at = market_data.get_yahoo_info.freshness("L2INFO")["fetched_at"]
+    market_data.get_yahoo_info.clear()  # L1 only: a new process' empty memory
+
+    def unexpected(symbol):
+        raise AssertionError(f"upstream called for {symbol}")
+
+    monkeypatch.setattr(market_data, "_yahoo_info", unexpected)
+    second = market_data.get_yahoo_info("L2INFO")
+
+    assert second == first == {"regularMarketPrice": 225.0}
+    assert calls == ["L2INFO"]
+    assert market_data.get_yahoo_info.freshness("L2INFO")["fetched_at"] == fetched_at
+    market_data.get_yahoo_info.clear(include_l2=True)
+
+
+def test_market_target_hydrates_from_l2_with_its_real_fetch_time(monkeypatch, tmp_path):
+    monkeypatch.setenv("B3LAB_CACHE_DB", str(tmp_path / "cache.db"))
+    market_data.get_market_target_data.clear(include_l2=True)
+    info = {
+        "longName": "Petrobras",
+        "currency": "BRL",
+        "currentPrice": 30.0,
+        "targetMeanPrice": 40.0,
+        "numberOfAnalystOpinions": 9,
+    }
+    calls = []
+    monkeypatch.setattr(
+        market_data,
+        "get_yahoo_info",
+        lambda symbol: (calls.append(symbol), info.copy())[1],
+    )
+    first = market_data.get_market_target_data("PETR4")
+    fetched_at = market_data.get_market_target_data.freshness("PETR4")["fetched_at"]
+    market_data.get_market_target_data.clear()  # L1 only: a new process' empty memory
+
+    def unexpected(symbol):
+        raise AssertionError(f"upstream called for {symbol}")
+
+    monkeypatch.setattr(market_data, "get_yahoo_info", unexpected)
+    second = market_data.get_market_target_data("PETR4")
+
+    assert second == first
+    assert calls == ["PETR4.SA"]
+    assert market_data.get_market_target_data.freshness("PETR4")["fetched_at"] == fetched_at
+    market_data.get_market_target_data.clear(include_l2=True)
+
+
+def test_market_target_error_is_not_persisted(monkeypatch, tmp_path):
+    monkeypatch.setenv("B3LAB_CACHE_DB", str(tmp_path / "cache.db"))
+    market_data.get_market_target_data.clear(include_l2=True)
+
+    def failing(symbol):
+        raise RuntimeError("Yahoo offline")
+
+    monkeypatch.setattr(market_data, "get_yahoo_info", failing)
+
+    result = market_data.get_market_target_data("VALE3")
+
+    assert "_error" in result
+    assert market_data.get_market_target_data.peek("VALE3") is None
+    market_data.get_market_target_data.clear(include_l2=True)
+
+
 def test_monitor_quotes_leave_a_failed_provider_blank(monkeypatch):
     monkeypatch.setattr(market_data, "get_yahoo_moves", lambda symbols: {
         "IMAB11.SA": {"price": 98.4, "change": 0.001, "currency": "BRL", "digits": 2, "as_of": "2026-11-19", "source": "Yahoo Finance"},

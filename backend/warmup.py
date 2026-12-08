@@ -18,8 +18,8 @@ from zoneinfo import ZoneInfo
 
 from backend import snapshot
 from backend.news import _market_headlines
-from utils import http_client, l2_cache, yahoo_http
-from utils.home_data import get_sector_peers
+from utils import home_data, http_client, l2_cache, yahoo_http
+from utils.home_data import get_fundamentus_detail, get_sector_peers
 from utils.market_data import (
     get_fii_market_data,
     get_liquidity_by_ticker,
@@ -46,6 +46,11 @@ SEED_BATCH_PAUSE_SECONDS = 1.5
 SEED_YIELD_PAUSE_SECONDS = 0.5
 SEED_FRESH_TTL_SECONDS = 18 * 3600
 POST_CLOSE_TIME = datetime.time(18, 35)
+# The eight Home shortcut equities, primed one detail at a time on idle boots.
+HOME_SHORTCUT_TICKERS = ("WEGE3", "PETR4", "VALE3", "ITUB4", "RENT3", "ABEV3", "EGIE3", "RADL3")
+SHORTCUT_WARMUP_ENV = "B3LAB_DISABLE_SHORTCUT_WARMUP"
+SHORTCUT_FRESH_SECONDS = 4 * 3600
+SHORTCUT_YIELD_PAUSE_SECONDS = 0.5
 
 
 def _warm_market_strip() -> None:
@@ -193,6 +198,66 @@ def _is_live_request_active() -> bool:
         return bool(app_module.live_request_active())
     except Exception:
         return False
+
+
+def _shortcut_detail_fetcher():
+    """The serial warm path, never the SWR loader that can spawn background fetches."""
+    return getattr(home_data, "warm_fundamentus_detail", None)
+
+
+def warm_home_shortcuts(
+    stopping: threading.Event | None = None,
+    *,
+    tickers=HOME_SHORTCUT_TICKERS,
+    yield_check=None,
+    fetcher=None,
+    pause: float = SHORTCUT_YIELD_PAUSE_SECONDS,
+) -> dict[str, int]:
+    """Prime the eight Home shortcut details on idle, one ticker at a time.
+
+    Uses the synchronous warm loader (at most one detail permit at a time),
+    skips entries that are already fresh, and yields before each ticker
+    whenever a live user request is active. Never touches RSS, article bodies
+    or all-universe history.
+    """
+    if os.environ.get(SHORTCUT_WARMUP_ENV, "").strip() == "1":
+        return {"fetched": 0, "skipped": 0}
+    fetch = fetcher if fetcher is not None else _shortcut_detail_fetcher()
+    if fetch is None:
+        return {"fetched": 0, "skipped": 0}
+    is_busy = yield_check or _is_live_request_active
+    fetched = skipped = 0
+    for ticker in tickers:
+        if stopping is not None and stopping.is_set():
+            break
+        while is_busy():
+            if stopping is not None:
+                if stopping.wait(pause):
+                    return {"fetched": fetched, "skipped": skipped}
+            else:
+                time.sleep(max(0.0, pause))
+        entry = None
+        peek = getattr(fetch, "peek", None) or getattr(get_fundamentus_detail, "peek", None)
+        if peek is not None:
+            try:
+                entry = peek(ticker)
+            except Exception:
+                entry = None
+        if entry is not None:
+            fetched_at = entry[1] if isinstance(entry, tuple) and len(entry) > 1 else None
+            try:
+                age = time.time() - float(fetched_at)
+            except (TypeError, ValueError):
+                age = None
+            if age is not None and age < SHORTCUT_FRESH_SECONDS:
+                skipped += 1
+                continue
+        try:
+            fetch(ticker)
+            fetched += 1
+        except Exception:
+            logger.debug("Home shortcut warm-up failed for %s", ticker, exc_info=True)
+    return {"fetched": fetched, "skipped": skipped}
 
 
 def _liquid_seed_symbols() -> list[str]:
@@ -363,4 +428,12 @@ def run(stopping: threading.Event) -> None:
 def start() -> threading.Event:
     stopping = threading.Event()
     threading.Thread(target=run, args=(stopping,), name="cache-warmup", daemon=True).start()
+    # One low-priority idle pass over the Home shortcut details; it yields to
+    # live traffic and can be disabled for cold-start benchmarks.
+    threading.Thread(
+        target=warm_home_shortcuts,
+        args=(stopping,),
+        name="home-shortcut-warmup",
+        daemon=True,
+    ).start()
     return stopping

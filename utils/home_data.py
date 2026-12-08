@@ -4,64 +4,274 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from io import StringIO
 
-import fundamentus
-import fundamentus.detalhes as fundamentus_detalhes
 import numpy as np
 import pandas as pd
-import requests
+from fundamentus import utils as fundamentus_utils
 from scipy.stats import trim_mean
 from utils.cache import cache_data
 
 from utils import db as _db
 from utils import http_client
 from utils.charts import CHART_ACCENT, CHART_DANGER, CHART_MUTED, CHART_POSITIVE
-from utils.market_data import (
-    FUNDAMENTUS_REQUEST_LOCK,
-    clean_numeric_column,
-    get_full_market_data,
-)
+from utils.market_data import clean_numeric_column, get_full_market_data
 
 logger = logging.getLogger(__name__)
 
-# The detail scraper calls requests.get() without a timeout, so a stalled
-# connection could hold FUNDAMENTUS_REQUEST_LOCK indefinitely. The scraper's
-# module-level client is swapped for a bounded proxy during the serialized call.
+FUNDAMENTUS_DETAIL_URL = "http://fundamentus.com.br/detalhes.php"
 FUNDAMENTUS_TIMEOUT_SECONDS = 20
-# Tests replace ``requests.get`` (sometimes by swapping this module's ``requests``
-# attribute entirely), so the shared pooled session is used only while the
-# default client is in place.
-_DEFAULT_REQUESTS_GET = requests.get
+# Detail GETs are I/O-bound and rate-limited: four process-wide, shared by
+# foreground analysis and idle warmup.
+FUNDAMENTUS_DETAIL_WORKERS = 4
+FUNDAMENTUS_DETAIL_SEMAPHORE = threading.BoundedSemaphore(FUNDAMENTUS_DETAIL_WORKERS)
+FUNDAMENTUS_DETAIL_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows; U; Windows NT 6.1; rv:2.2) Gecko/20110201",
+    "Accept": "text/html, text/plain, text/css, text/sgml, */*;q=0.01",
+    "Accept-Encoding": "gzip, deflate",
+}
+# One transient transport failure is retried per ticker, never a whole batch.
+DETAIL_FETCH_ATTEMPTS = 2
+# A 429 asking to wait longer than this is not retried immediately: hammering a
+# rate-limited upstream is worse than leaving the ticker for the next request.
+DETAIL_RETRY_AFTER_MAX_SECONDS = 2
+FUNDAMENTUS_DETAIL_TTL = 14400
+FUNDAMENTUS_DETAIL_STALE = 72000
+
+_detail_invalidation_epoch = 0
+_detail_invalidation_lock = threading.Lock()
 
 
-class _BoundedRequests:
-    """Proxy that gives the Fundamentus detail scraper's untimed GET an explicit timeout."""
-
-    def get(self, url, **kwargs):
-        kwargs.setdefault("timeout", FUNDAMENTUS_TIMEOUT_SECONDS)
-        if requests.get is _DEFAULT_REQUESTS_GET:
-            response = http_client.http_get(url, **kwargs)
-            # The scraper checks ``from_cache`` on the requests-cache session it
-            # installs; the pooled transport always answers from the network.
-            response.from_cache = False
-            return response
-        return requests.get(url, **kwargs)
+def _detail_epoch() -> int:
+    with _detail_invalidation_lock:
+        return _detail_invalidation_epoch
 
 
-def _fetch_one(ticker):
-    try:
-        with FUNDAMENTUS_REQUEST_LOCK:
-            original = fundamentus_detalhes.requests
-            fundamentus_detalhes.requests = _BoundedRequests()
-            try:
-                return fundamentus.get_papel(ticker)
-            finally:
-                fundamentus_detalhes.requests = original
-    except Exception:
-        logger.warning("fundamentus fetch failed for ticker=%s", ticker, exc_info=True)
+def _invalidate_detail_epoch() -> None:
+    global _detail_invalidation_epoch
+    with _detail_invalidation_lock:
+        _detail_invalidation_epoch += 1
+
+
+def _canonical_ticker(ticker) -> str:
+    text = str(ticker or "").strip().upper()
+    return text[:-3] if text.endswith(".SA") else text
+
+
+def _parse_detail_html(html: str, ticker: str) -> pd.DataFrame | None:
+    """Parse the five detail tables exactly like ``fundamentus==0.2.0``.
+
+    The pinned scraper's conversion helpers and its quirks (Portuguese labels,
+    decimal/thousands conventions, percentage formatting, date conversion) are
+    reused verbatim so every cell matches the package output.
+    """
+    tables = pd.read_html(StringIO(html), flavor="lxml", decimal=",", thousands=".")
+    if len(tables) != 5:
+        logger.debug("Fundamentus detail HTML rendered %d tables instead of 5", len(tables))
         return None
+
+    # Table 0: header/summary; Table 1: valor de mercado; Table 2: indicadores;
+    # Table 3: balanço patrimonial; Table 4: DRE (12m / 3m).
+    t0 = tables[0]
+    t1 = tables[1]
+    t2 = tables[2].drop(0)
+    t3 = tables[3].drop(0)
+    t4 = tables[4].drop([0, 1])
+
+    # Batch Portuguese label normalization into one Series pass instead of 9 separate regex passes.
+    raw_label_groups = [
+        list(t0[0]), list(t0[2]),
+        list(t1[0]), list(t1[2]),
+        list(t2[2]), list(t2[4]),
+        list(t3[0]), list(t3[2]),
+        list(t4[0]), list(t4[2]),
+    ]
+    flat_labels = [item for grp in raw_label_groups for item in grp]
+    clean_labels = list(fundamentus_utils.from_pt_br(pd.Series(flat_labels, dtype=object)))
+
+    # Batch decimal formatting for Table 2 indicator columns into one pass.
+    t2_v1 = list(t2[3])
+    t2_v2 = list(t2[5])
+    clean_t2_vals = list(fundamentus_utils.fmt_dec(pd.Series(t2_v1 + t2_v2, dtype=object)))
+    n_t2 = len(t2_v1)
+
+    # Apply Table 4 suffixes (_12m / _3m) to the last two label groups.
+    n_t4_0 = len(raw_label_groups[-2])
+    n_t4_2 = len(raw_label_groups[-1])
+    t4_start = len(clean_labels) - n_t4_0 - n_t4_2
+    for idx in range(t4_start, t4_start + n_t4_0):
+        if pd.notna(clean_labels[idx]):
+            clean_labels[idx] = f"{clean_labels[idx]}_12m"
+    for idx in range(t4_start + n_t4_0, len(clean_labels)):
+        if pd.notna(clean_labels[idx]):
+            clean_labels[idx] = f"{clean_labels[idx]}_3m"
+
+    keys = clean_labels
+    vals = (
+        list(t0[1]) + list(t0[3])
+        + list(t1[1]) + list(t1[3])
+        + clean_t2_vals[:n_t2] + clean_t2_vals[n_t2:]
+        + list(t3[1]) + list(t3[3])
+        + list(t4[1]) + list(t4[3])
+    )
+
+    # The pinned package keeps only rows with a non-NaN label, preserving its
+    # key/value alignment (and its behavior for missing cells) exactly.
+    hf = OrderedDict()
+    for i, k in enumerate(keys):
+        if pd.notna(k):
+            hf[k] = vals[i]
+    hf["Data_ult_cot"] = fundamentus_utils.dt_iso8601(hf["Data_ult_cot"])
+    hf["Ult_balanco_processado"] = fundamentus_utils.dt_iso8601(hf["Ult_balanco_processado"])
+    return pd.DataFrame(hf, index=[ticker])
+
+
+def _fetch_detail_html(ticker: str):
+    return http_client.http_get(
+        FUNDAMENTUS_DETAIL_URL,
+        params={"papel": ticker},
+        headers=FUNDAMENTUS_DETAIL_HEADERS,
+        timeout=FUNDAMENTUS_TIMEOUT_SECONDS,
+    )
+
+
+def _should_retry_detail_error(exc: BaseException) -> bool:
+    """Whether a failed detail GET is transient enough for its one retry.
+
+    A permanent HTTP answer (404, 403, ...) is not retried; timeouts,
+    connection errors (``requests`` exceptions inherit from ``OSError``) and
+    429/5xx responses are.
+    """
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        return status == 429 or status >= 500
+    return isinstance(exc, (TimeoutError, ConnectionError, OSError))
+
+
+def _retry_after_seconds(exc: BaseException) -> int | None:
+    """Integer ``Retry-After`` seconds advertised by an HTTP error, if any."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if not headers:
+        return None
+    raw = headers.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        seconds = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds >= 0 else None
+
+
+def _fetch_detail_frame(ticker: str) -> pd.DataFrame | None:
+    """Fetch one detail page, retrying a transient failure at most once."""
+    for attempt in range(DETAIL_FETCH_ATTEMPTS):
+        try:
+            with FUNDAMENTUS_DETAIL_SEMAPHORE:
+                response = _fetch_detail_html(ticker)
+            html = response.text
+        except Exception as exc:
+            logger.warning(
+                "Fundamentus detail request failed for %s (attempt %d/%d)",
+                ticker,
+                attempt + 1,
+                DETAIL_FETCH_ATTEMPTS,
+                exc_info=True,
+            )
+            if not _should_retry_detail_error(exc):
+                return None
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status == 429:
+                retry_after = _retry_after_seconds(exc)
+                if retry_after is not None:
+                    if retry_after > DETAIL_RETRY_AFTER_MAX_SECONDS:
+                        logger.warning(
+                            "Fundamentus asked to wait %ss for %s; skipping the immediate retry",
+                            retry_after,
+                            ticker,
+                        )
+                        return None
+                    if attempt + 1 < DETAIL_FETCH_ATTEMPTS:
+                        time.sleep(retry_after)
+            continue
+        try:
+            return _parse_detail_html(html, ticker)
+        except Exception:
+            logger.warning("Fundamentus detail parse failed for %s", ticker, exc_info=True)
+            return None
+    return None
+
+
+def _has_detail_rows(frame) -> bool:
+    return isinstance(frame, pd.DataFrame) and not frame.empty
+
+
+@cache_data(
+    ttl=FUNDAMENTUS_DETAIL_TTL,
+    stale=FUNDAMENTUS_DETAIL_STALE,
+    max_entries=512,
+    persist=True,
+    cache_if=_has_detail_rows,
+)
+def get_fundamentus_detail(ticker: str) -> pd.DataFrame:
+    """Fetch and parse one B3 ticker's detail page, cached by canonical ticker.
+
+    Concurrent callers for the same ticker share one single-flight fetch, and a
+    successful raw frame persists in SQLite L2 for the next process.
+    """
+    ticker = _canonical_ticker(ticker)
+    started_epoch = _detail_epoch()
+    frame = _fetch_detail_frame(ticker)
+    if frame is None or frame.empty:
+        return pd.DataFrame()
+    if _detail_epoch() != started_epoch:
+        # A global invalidation happened while this request was in flight: the
+        # caller asked for fresh data, so never let the old answer repopulate L1/L2.
+        logger.info("Discarding Fundamentus detail for %s fetched before cache invalidation", ticker)
+        return pd.DataFrame()
+    return frame
+
+
+def warm_fundamentus_detail(ticker: str) -> bool:
+    """Fetch one ticker synchronously when it is not fresh, never via SWR.
+
+    Warmup is strictly serial: it checks ``peek`` first and, when the entry is
+    missing or past its TTL, performs the detail GET itself and seeds the cache
+    with the result. Returns ``True`` only when a usable frame was fetched and
+    stored by this call.
+    """
+    canonical = _canonical_ticker(ticker)
+    if not canonical:
+        return False
+    cached = get_fundamentus_detail.peek(canonical)
+    if cached is not None:
+        try:
+            age = time.time() - float(cached[1])
+        except (TypeError, ValueError, IndexError):
+            age = None
+        if age is not None and age < FUNDAMENTUS_DETAIL_TTL:
+            return False
+    started_epoch = _detail_epoch()
+    frame = _fetch_detail_frame(canonical)
+    if frame is None or frame.empty:
+        return False
+    if _detail_epoch() != started_epoch:
+        logger.info("Discarding warmed Fundamentus detail for %s fetched before invalidation", canonical)
+        return False
+    return bool(
+        get_fundamentus_detail.seed(
+            frame,
+            fetched_at=time.time(),
+            max_age=FUNDAMENTUS_DETAIL_TTL + FUNDAMENTUS_DETAIL_STALE,
+            args=(canonical,),
+        )
+    )
 
 # Mapa de renomeação de colunas do fundamentus para identificadores internos
 FUNDAMENTUS_RENAME = {
@@ -150,14 +360,23 @@ def build_analyst_synthesis(
         return empty_result
 
     raw_percentiles = dict(ranking.attrs.get("raw_percentiles") or {})
-    ranking = ranking.copy()
-    for column in ("Valor", "Percentil", "Peers (n)"):
-        ranking[column] = pd.to_numeric(ranking[column], errors="coerce")
-    eligible = ranking[
-        (ranking["Peers (n)"] >= 3)
-        & ranking["Valor"].notna()
-        & ranking["Percentil"].notna()
-    ].copy()
+    eligible_by_category: dict[str, list[tuple[str, float, int, float]]] = {}
+    eligible_count = 0
+    for row in ranking.to_dict("records"):
+        try:
+            peers_num = float(row.get("Peers (n)"))
+            val_num = float(row.get("Valor"))
+            pct_num = float(row.get("Percentil"))
+        except (TypeError, ValueError):
+            continue
+        if not (np.isfinite(peers_num) and np.isfinite(val_num) and np.isfinite(pct_num)):
+            continue
+        if peers_num < 3:
+            continue
+        eligible_count += 1
+        eligible_by_category.setdefault(str(row.get("Categoria") or ""), []).append(
+            (str(row.get("Múltiplo")), val_num, int(peers_num), pct_num)
+        )
 
     positive_points = []
     negative_points = []
@@ -165,13 +384,13 @@ def build_analyst_synthesis(
     categories = {}
     raw_category_percentiles = {}
     for category in dict.fromkeys(config[3] for config in MULTIPLES_CFG):
-        category_rows = eligible[eligible["Categoria"] == category]
-        if category_rows.empty:
+        category_rows = eligible_by_category.get(category)
+        if not category_rows:
             continue
 
         raw_metric_values = [
-            float(raw_percentiles.get(str(name), float(pct)))
-            for name, pct in category_rows[["Múltiplo", "Percentil"]].itertuples(index=False, name=None)
+            float(raw_percentiles.get(name, pct))
+            for name, _val, _peers, pct in category_rows
         ]
         raw_category_pct = float(np.median(raw_metric_values))
         percentile = round(raw_category_pct, 1)
@@ -188,14 +407,8 @@ def build_analyst_synthesis(
         }
         raw_category_percentiles[category] = raw_category_pct
 
-        for name, value, peers_count, metric_percentile in category_rows[
-            ["Múltiplo", "Valor", "Peers (n)", "Percentil"]
-        ].itertuples(index=False, name=None):
-            name = str(name)
-            value = float(value)
-            peers_count = int(peers_count)
+        for name, value, peers_count, metric_percentile in category_rows:
             other_issuers = peers_count - 1
-            metric_percentile = float(metric_percentile)
             raw_metric_pct = float(raw_percentiles.get(name, metric_percentile))
             is_percentage = name.endswith(" (%)")
             display_name = name[:-4] if is_percentage else name
@@ -242,7 +455,7 @@ def build_analyst_synthesis(
         "alertas": neutral_points,
         "categorias": categories,
         "categorias_percentil_exato": raw_category_percentiles,
-        "indicadores_validos": len(eligible),
+        "indicadores_validos": eligible_count,
         "categorias_validas": categories_valid,
         "veredicto": verdict,
         "cor_veredicto": color,
@@ -250,59 +463,63 @@ def build_analyst_synthesis(
     }
 
 
-@cache_data(ttl=3600, persist=True)
 def get_fundamentus_data(tickers):
-    """Busca dados fundamentalistas com SQLite cache (4h) + retry automático."""
-    cache_key = f"fund_{'_'.join(sorted(tickers))}"
-    cached = _db.cache_get(cache_key, ttl=14400)
-    if cached:
-        try:
-            df = pd.read_json(cached)
-            if not df.empty:
-                return df
-        except Exception:
-            logger.debug("get_fundamentus_data cache parse failed for key=%s", cache_key, exc_info=True)
-    last_exc = None
-    for attempt in range(3):
-        try:
-            with ThreadPoolExecutor(max_workers=min(len(tickers), 5)) as ex:
-                raw = list(ex.map(_fetch_one, tickers))
-            results = [r for r in raw if r is not None and not r.empty]
-            if not results:
-                raise RuntimeError(
-                    f"Nenhum dado retornado pelo Fundamentus para: {', '.join(tickers)}. "
-                    "Verifique se os tickers estão corretos."
-                )
-            result = pd.concat(results)
-            if len(results) == len(tickers):
-                _db.cache_set(cache_key, result.to_json())
-            else:
-                logger.warning(
-                    "fundamentus returned partial data for %s; skipping cache",
-                    tickers,
-                )
-            return result
-        except Exception as exc:
-            last_exc = exc
-            logger.warning("fundamentus fetch attempt %d/3 failed for %s: %s", attempt + 1, tickers, exc)
-            if attempt < 2:
-                time.sleep(1)
-                continue
-    raise last_exc
+    """Busca dados fundamentalistas por ticker, com cache L1/L2 por papel.
+
+    Selection-level batches are deliberately never cached: each unique ticker
+    goes through the cached single-ticker loader (at most four concurrent
+    workers), so a partial batch can never mask a later per-ticker
+    revalidation. Frames are concatenated as copies in the requested order, so
+    a repeated ticker keeps its duplicate rows. A ticker that fails is omitted
+    without clearing its successful siblings' entries.
+    """
+    requested = [_canonical_ticker(ticker) for ticker in tickers]
+    unique = list(dict.fromkeys(requested))
+    if not unique:
+        raise RuntimeError("Nenhum ticker informado para o Fundamentus.")
+    with ThreadPoolExecutor(max_workers=min(FUNDAMENTUS_DETAIL_WORKERS, len(unique))) as pool:
+        frames = dict(zip(unique, pool.map(get_fundamentus_detail, unique)))
+    results = {ticker: frame for ticker, frame in frames.items() if _has_detail_rows(frame)}
+    if not results:
+        raise RuntimeError(
+            f"Nenhum dado retornado pelo Fundamentus para: {', '.join(requested)}. "
+            "Verifique se os tickers estão corretos."
+        )
+    missing = [ticker for ticker in unique if ticker not in results]
+    if missing:
+        logger.warning(
+            "fundamentus returned partial data for %s; keeping successful sibling entries",
+            ", ".join(missing),
+        )
+    return pd.concat([results[ticker].copy() for ticker in requested if ticker in results])
 
 
 def clear_fundamentus_cache() -> int:
-    """Clear process (L1) and persistent (L2) Fundamentus caches."""
-    get_fundamentus_data.clear(include_l2=True)
+    """Clear process (L1) and persistent (L2) Fundamentus caches.
+
+    The monotonic epoch is bumped first so a detail fetch that started before
+    this call cannot write its stale answer back into L1/L2 afterwards.
+    """
+    _invalidate_detail_epoch()
+    get_fundamentus_detail.clear(include_l2=True)
     get_full_market_data.clear(include_l2=True)
     get_sector_peers.clear(include_l2=True)
+    # Legacy selection-level entries used the ``fund_`` L2 prefix.
     return _db.cache_clear_prefix("fund_")
 
 
 
-@cache_data(ttl=3600, persist=True)
+@cache_data(
+    ttl=3600,
+    persist=True,
+    cache_if=lambda df: isinstance(df, pd.DataFrame) and not df.empty,
+)
 def get_sector_peers():
-    """Fetch the whole-market snapshot; ranking applies sector membership."""
+    """Fetch the whole-market snapshot; ranking applies sector membership.
+
+    An empty frame means the source failed, so ``cache_if`` never stores it as
+    a successful snapshot.
+    """
     try:
         raw = get_full_market_data()
         df2 = pd.DataFrame(index=raw.index)
@@ -349,8 +566,14 @@ def _share_class_arrays(frame: pd.DataFrame, multiple: str) -> tuple[np.ndarray,
     order = sorted(range(positions.size), key=lambda idx: (float(liq_keys[idx]), ticker_keys[idx]))
     ordered = positions[order]
     issuers = _issuer_roots(frame.index)
-    duplicated = pd.Series(issuers[ordered]).duplicated(keep="first").to_numpy()
-    chosen = ordered[~duplicated]
+    seen_issuers: set[str] = set()
+    chosen_list: list[int] = []
+    for pos in ordered:
+        iss = issuers[pos]
+        if iss not in seen_issuers:
+            seen_issuers.add(iss)
+            chosen_list.append(pos)
+    chosen = np.array(chosen_list, dtype=int)
     return issuers[chosen], frame.index.to_numpy()[chosen], frame[multiple].to_numpy(dtype=float)[chosen]
 
 
@@ -372,13 +595,14 @@ class SectorContext:
     analysis cheap.
     """
 
-    __slots__ = ("peers", "columns", "sectors", "_sector_one_class")
+    __slots__ = ("peers", "columns", "sectors", "_sector_one_class", "_sector_frames")
 
     def __init__(self, peers, columns, sectors):
         self.peers = peers
         self.columns = columns
         self.sectors = sectors
         self._sector_one_class: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._sector_frames: dict[str, pd.DataFrame] = {}
 
     @property
     def empty(self) -> bool:
@@ -395,8 +619,12 @@ class SectorContext:
             empty = np.array([], dtype=object)
             result = (empty, empty, np.array([], dtype=float))
         else:
-            in_sector = self.peers.index.isin(members)
-            result = _share_class_arrays(self.peers.loc[in_sector], multiple)
+            sector_frame = self._sector_frames.get(setor)
+            if sector_frame is None:
+                in_sector = self.peers.index.isin(members)
+                sector_frame = self.peers.loc[in_sector]
+                self._sector_frames[setor] = sector_frame
+            result = _share_class_arrays(sector_frame, multiple)
         self._sector_one_class[key] = result
         return result
 

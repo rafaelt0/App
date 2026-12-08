@@ -6,8 +6,10 @@ fiscal-year end returns null for that block instead of a zero or an estimate.
 
 from __future__ import annotations
 
+import concurrent.futures
 import datetime as dt
 import logging
+import threading
 from typing import Any
 
 import pandas as pd
@@ -22,6 +24,18 @@ logger = logging.getLogger(__name__)
 HISTORY_TTL = 6 * 3600
 MAX_PERIODS = 5
 MAX_DIVIDEND_YEARS = 5
+
+# Yahoo history properties are fetched concurrently; this process-wide cap keeps
+# one analysis burst from opening an unbounded number of upstream connections.
+_HISTORY_WORKERS = 8
+_UPSTREAM_HISTORY_SEMAPHORE = threading.BoundedSemaphore(_HISTORY_WORKERS)
+_HISTORY_PROPERTIES = ("dividends", "income_stmt", "cashflow", "balance_sheet")
+# One shared bounded pool for every request: spawning a fresh pool per call
+# would let concurrent analyses create unbounded threads even though the
+# upstream calls themselves are capped by the semaphore.
+_HISTORY_POOL = concurrent.futures.ThreadPoolExecutor(
+    max_workers=_HISTORY_WORKERS, thread_name_prefix="equity-history",
+)
 
 _INCOME_LABELS = {
     "revenue": ("Total Revenue", "Operating Revenue"),
@@ -41,6 +55,12 @@ _BALANCE_LABELS = {
 def _ticker(symbol: str):
     """Yahoo handle; tests replace this single seam."""
     return yf.Ticker(symbol)
+
+
+def _bounded(call):
+    """Run one upstream history call under the process-wide concurrency cap."""
+    with _UPSTREAM_HISTORY_SEMAPHORE:
+        return call()
 
 
 def _safe_frame(handle, name: str) -> pd.DataFrame | None:
@@ -118,9 +138,16 @@ def _dividends(handle) -> dict[str, Any] | None:
 
 
 def _statements(handle) -> list[dict[str, Any]]:
-    income = _safe_frame(handle, "income_stmt")
-    cash = _safe_frame(handle, "cashflow")
-    balance = _safe_frame(handle, "balance_sheet")
+    return _assemble_statements(
+        _safe_frame(handle, "income_stmt"),
+        _safe_frame(handle, "cashflow"),
+        _safe_frame(handle, "balance_sheet"),
+    )
+
+
+def _assemble_statements(
+    income: pd.DataFrame | None, cash: pd.DataFrame | None, balance: pd.DataFrame | None,
+) -> list[dict[str, Any]]:
     income_periods = _periods(income)
     cash_periods = _periods(cash)
     balance_periods = _periods(balance)
@@ -157,7 +184,8 @@ def _empty(ticker: str, note: str | None = None) -> dict[str, Any]:
     }
 
 
-@cache_data(ttl=HISTORY_TTL, stale=86400, max_entries=512, cache_if=lambda block: block.get("available"))
+@cache_data(ttl=HISTORY_TTL, stale=86400, max_entries=512, persist=True,
+            cache_if=lambda block: block.get("available"))
 def get_equity_history(ticker: str, symbol: str | None = None) -> dict[str, Any]:
     """Dividends and annual statements for one listed equity; never raises."""
     canonical = str(ticker or "").strip().upper()
@@ -165,10 +193,23 @@ def get_equity_history(ticker: str, symbol: str | None = None) -> dict[str, Any]
     if not canonical or not yahoo_symbol:
         return _empty(canonical, "Ticker inválido para histórico.")
     try:
-        handle = _ticker(yahoo_symbol)
-        info = get_yahoo_info(yahoo_symbol) or {}
-        dividends = _dividends(handle)
-        statements = _statements(handle)
+        # One handle per concurrently accessed property: a single yf.Ticker
+        # instance is not safe to query from several threads at once.
+        handles = {name: _ticker(yahoo_symbol) for name in _HISTORY_PROPERTIES}
+        info_future = _HISTORY_POOL.submit(_bounded, lambda: get_yahoo_info(yahoo_symbol))
+        dividends_future = _HISTORY_POOL.submit(_bounded, lambda: _dividends(handles["dividends"]))
+        income_future = _HISTORY_POOL.submit(
+            _bounded, lambda: _safe_frame(handles["income_stmt"], "income_stmt")
+        )
+        cash_future = _HISTORY_POOL.submit(_bounded, lambda: _safe_frame(handles["cashflow"], "cashflow"))
+        balance_future = _HISTORY_POOL.submit(
+            _bounded, lambda: _safe_frame(handles["balance_sheet"], "balance_sheet")
+        )
+        info = info_future.result() or {}
+        dividends = dividends_future.result()
+        statements = _assemble_statements(
+            income_future.result(), cash_future.result(), balance_future.result(),
+        )
     except Exception:
         logger.warning("Yahoo Finance history unavailable for %s", yahoo_symbol, exc_info=True)
         return _empty(canonical, "Yahoo Finance não retornou o histórico deste ativo.")

@@ -1,6 +1,8 @@
 """Deterministic checks for the Yahoo Finance dividend and statement history."""
 
 import datetime as dt
+import threading
+import time
 
 import pandas as pd
 import pytest
@@ -107,3 +109,205 @@ def test_extra_fundamentals_attaches_history(monkeypatch):
     detail = assets.get_extra_asset_fundamentals("AAPL")
 
     assert detail["history"] == {"ticker": "AAPL", "available": True, "statements": [], "dividends": None}
+
+
+def test_extra_fundamentals_can_skip_history(monkeypatch):
+    monkeypatch.setattr(assets, "get_yahoo_info", lambda symbol: {
+        "currency": "USD", "regularMarketPrice": 100.0, "marketCap": 1_000_000,
+        "returnOnEquity": 0.2, "profitMargins": 0.1, "operatingMargins": 0.15,
+    })
+    calls = []
+    monkeypatch.setattr(assets, "get_equity_history", lambda ticker, symbol=None: calls.append(ticker) or {
+        "ticker": ticker, "available": True, "statements": [], "dividends": None,
+    })
+
+    detail = assets.get_extra_asset_fundamentals("AAPL", include_history=False)
+
+    assert "history" not in detail
+    assert calls == []
+
+
+def test_history_uses_an_independent_handle_per_concurrent_property(monkeypatch):
+    seen = {}
+    handles = []
+    lock = threading.Lock()
+
+    def record(name, handle):
+        with lock:
+            seen[name] = id(handle)
+
+    class RecordingTicker:
+        @property
+        def dividends(self):
+            record("dividends", self)
+            return pd.Series([1.0], index=pd.to_datetime(["2025-06-01"]))
+
+        @property
+        def income_stmt(self):
+            record("income_stmt", self)
+            return _statement([pd.Timestamp("2025-12-31")], [(500.0, 50.0, 70.0)])
+
+        @property
+        def cashflow(self):
+            record("cashflow", self)
+            return pd.DataFrame({pd.Timestamp("2025-12-31"): [80.0]}, index=["Operating Cash Flow"])
+
+        @property
+        def balance_sheet(self):
+            record("balance_sheet", self)
+            return pd.DataFrame({pd.Timestamp("2025-12-31"): [900.0]}, index=["Total Assets"])
+
+    def make_ticker(symbol):
+        handle = RecordingTicker()
+        handles.append(handle)
+        return handle
+
+    monkeypatch.setattr(equity_history, "_ticker", make_ticker)
+    monkeypatch.setattr(equity_history, "get_yahoo_info", lambda symbol: {"currency": "BRL"})
+
+    block = equity_history.get_equity_history("PETR4", "PETR4.SA")
+
+    assert block["available"] is True
+    assert set(seen) == {"dividends", "income_stmt", "cashflow", "balance_sheet"}
+    assert len({seen[name] for name in seen}) == 4, "each concurrent property needs its own yfinance handle"
+    assert {handle_id for handle_id in seen.values()} <= {id(handle) for handle in handles}
+
+
+def test_history_upstream_property_calls_are_bounded_by_the_semaphore(monkeypatch):
+    release = threading.Event()
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0}
+
+    def enter(value):
+        with lock:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        try:
+            release.wait(5)
+        finally:
+            with lock:
+                state["active"] -= 1
+        return value
+
+    class SlowTicker:
+        @property
+        def dividends(self):
+            return enter(pd.Series(dtype=float))
+
+        @property
+        def income_stmt(self):
+            return enter(pd.DataFrame())
+
+        @property
+        def cashflow(self):
+            return enter(pd.DataFrame())
+
+        @property
+        def balance_sheet(self):
+            return enter(pd.DataFrame())
+
+    monkeypatch.setattr(equity_history, "_ticker", lambda symbol: SlowTicker())
+    monkeypatch.setattr(equity_history, "get_yahoo_info", lambda symbol: enter({}))
+
+    threads = [
+        threading.Thread(target=equity_history.get_equity_history, args=(ticker, f"{ticker}.SA"))
+        for ticker in ("AAA3", "BBB3", "CCC3", "DDD3")
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        deadline = time.monotonic() + 5
+        while state["active"] < 8 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert state["peak"] == 8, "the process-wide semaphore must cap upstream property calls at 8"
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(10)
+
+    assert all(not thread.is_alive() for thread in threads)
+    assert state["peak"] <= 8
+
+
+def test_history_bounds_yahoo_info_with_the_shared_semaphore(monkeypatch):
+    acquired = []
+
+    class RecordingSemaphore:
+        def __enter__(self):
+            acquired.append(True)
+
+        def __exit__(self, *exc_info):
+            return False
+
+    monkeypatch.setattr(equity_history, "_UPSTREAM_HISTORY_SEMAPHORE", RecordingSemaphore())
+    monkeypatch.setattr(equity_history, "_ticker", lambda symbol: FakeTicker())
+    monkeypatch.setattr(equity_history, "get_yahoo_info", lambda symbol: {"currency": "BRL"})
+
+    equity_history.get_equity_history("BOUND3", "BOUND3.SA")
+
+    assert len(acquired) == 5, "info and the four history properties share one semaphore"
+
+
+def test_history_keeps_dividends_when_a_statement_fails(monkeypatch):
+    class PartialTicker:
+        @property
+        def dividends(self):
+            return pd.Series([0.5], index=pd.to_datetime(["2025-06-01"]))
+
+        @property
+        def income_stmt(self):
+            raise RuntimeError("income unavailable")
+
+        @property
+        def cashflow(self):
+            return pd.DataFrame({pd.Timestamp("2025-12-31"): [80.0]}, index=["Operating Cash Flow"])
+
+        @property
+        def balance_sheet(self):
+            raise RuntimeError("balance unavailable")
+
+    monkeypatch.setattr(equity_history, "_ticker", lambda symbol: PartialTicker())
+    monkeypatch.setattr(equity_history, "get_yahoo_info", lambda symbol: {"currency": "BRL"})
+
+    block = equity_history.get_equity_history("PETR4", "PETR4.SA")
+
+    assert block["available"] is True
+    assert block["dividends"] is not None
+    assert block["dividends"]["annual"] == [{"year": 2025, "total": 0.5}]
+    assert [row["period_end"] for row in block["statements"]] == ["2025-12-31"]
+    assert block["statements"][0]["operating_cash_flow"] == pytest.approx(80.0)
+    assert block["statements"][0]["revenue"] is None
+
+
+def test_history_hydrates_from_l2_after_restart_without_upstream_calls(monkeypatch, tmp_path):
+    monkeypatch.setenv("B3LAB_CACHE_DB", str(tmp_path / "cache.db"))
+    equity_history.get_equity_history.clear(include_l2=True)
+    calls = {"ticker": 0, "info": 0}
+
+    class PersistedTicker(FakeTicker):
+        pass
+
+    def make_ticker(symbol):
+        calls["ticker"] += 1
+        return PersistedTicker(
+            dividends=pd.Series([0.5], index=pd.to_datetime(["2025-06-01"])),
+            income=_statement([pd.Timestamp("2025-12-31")], [(500.0, 50.0, 70.0)]),
+        )
+
+    def load_info(symbol):
+        calls["info"] += 1
+        return {"currency": "BRL"}
+
+    monkeypatch.setattr(equity_history, "_ticker", make_ticker)
+    monkeypatch.setattr(equity_history, "get_yahoo_info", load_info)
+
+    first = equity_history.get_equity_history("PETR4", "PETR4.SA")
+    assert first["available"] is True
+    assert calls == {"ticker": 4, "info": 1}
+
+    equity_history.get_equity_history.clear()  # simulated process restart: L1 gone, L2 kept
+    second = equity_history.get_equity_history("PETR4", "PETR4.SA")
+
+    assert second == first
+    assert calls == {"ticker": 4, "info": 1}, "a persisted history block must not touch Yahoo again"
+    equity_history.get_equity_history.clear(include_l2=True)

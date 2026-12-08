@@ -468,6 +468,23 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .load p { font-size: 13px; }
 .load-bar { display: inline-block; flex: none; width: 14px; height: 14px; border: 1.5px solid var(--border-hover); border-top-color: var(--brand-primary); border-radius: var(--radius-pill); animation: spin 700ms linear infinite; }
 
+/* Progressive Home enrichment: inline status, retry notice, empty coverage and cache age. */
+.enrich-status { display: flex; align-items: center; gap: 8px; padding: 6px 0; color: var(--text-2); font: 12.5px/1.4 var(--sans); }
+.enrich-spinner { flex: none; width: 14px; height: 14px; border: 1.5px solid var(--border-hover); border-top-color: var(--brand-primary); border-radius: var(--radius-pill); animation: spin 700ms linear infinite; }
+/* Optional-source failure: the 3px semantic rule and tint keep it an inline alert, never a blocking panel. */
+.enrich-failure { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 9px; border: 1px solid rgb(242 117 122 / .22); border-left: 3px solid var(--brand-danger); border-radius: var(--radius-md); background: var(--danger-tint); color: var(--text-2); font-size: 12.5px; }
+.enrich-failure-glyph { flex: none; color: var(--brand-danger); font: 600 11px/18px var(--mono); }
+.enrich-failure p { flex: 1 1 220px; }
+.enrich-failure button { min-height: 44px; padding: 0 14px; font-size: 11.5px; }
+.enrich-empty { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; color: var(--text-2); font-size: 12.5px; }
+.enrich-empty b { color: var(--text-primary); font-weight: 600; }
+.enrich-empty span { color: var(--text-3); }
+.freshness-note { margin: 0; color: var(--text-3); font: 11.5px/1.45 var(--mono); }
+.pane-freshness { padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); }
+@media (prefers-reduced-motion: reduce) {
+  .enrich-spinner { animation: none; border-top-color: var(--border-hover); }
+}
+
 /* No compact intro on the welcome route, so only the shell bands are reserved. */
 .welcome { display: grid; align-items: center; min-height: calc(100dvh - var(--cmd-h) - var(--tape-h) - var(--status-h)); padding: 32px 20px; background: var(--pane); }
 .welcome-content { width: min(100%, 720px); margin-inline: auto; border-top: 1px solid var(--border-default); padding-top: 24px; }
