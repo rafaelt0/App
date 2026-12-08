@@ -257,3 +257,156 @@ def test_market_feed_failure_can_retry_and_differs_from_empty(client, monkeypatc
     assert data["articles"] == []
     assert data["sections"]["brazil"] == {"ok": True, "articles": []}
     assert data["sections"]["global"] == {"ok": True, "articles": []}
+
+
+# --- Task 5: Home sections, ranking and backfill -----------------------------
+
+
+def _duplicate_heavy_feed(prefix, provider):
+    """Ten eligible items with four duplicates, so six distinct stories remain."""
+    items = []
+    for pair in range(4):
+        title = f"{prefix} manchete {pair}"
+        items.append(story(title, pair * 2, f"https://{provider}/a{pair}", provider=provider))
+        items.append(story(title, pair * 2, f"https://{provider}/b{pair}", provider=provider))
+    items.extend(
+        story(f"{prefix} manchete {index}", index + 4, f"https://{provider}/{index}", provider=provider)
+        for index in range(4, 6)
+    )
+    return items
+
+
+def test_market_sections_backfill_six_distinct_headlines_after_deduplication(client, monkeypatch):
+    monkeypatch.setattr(news, "_fetch_news_query", lambda query: _duplicate_heavy_feed("BR", "valor.globo.com"))
+    monkeypatch.setattr(news, "_fetch_international_news_query",
+                        lambda query: _duplicate_heavy_feed("GL", "reuters.com"))
+
+    data = client.post("/api/news/market").json()
+
+    for scope, prefix in (("brazil", "BR"), ("global", "GL")):
+        titles = [article["title"] for article in data["sections"][scope]["articles"]]
+        assert len(titles) == 6
+        assert len(set(titles)) == 6
+        # The older distinct stories are backfilled instead of being cut before dedup.
+        assert {f"{prefix} manchete {index}" for index in range(6)} == set(titles)
+
+
+def test_market_opaque_google_url_variants_with_equivalent_headlines_collapse(client, monkeypatch):
+    brazil = [
+        story("Ibovespa fecha em alta", 0, "https://news.google.com/rss/articles/AAA?oc=5",
+              provider="Valor Econômico"),
+        story("Ibovespa fecha em alta!", 1, "https://news.google.com/rss/articles/BBB?oc=5",
+              provider="InfoMoney"),
+    ]
+    monkeypatch.setattr(news, "_fetch_news_query", lambda query: brazil)
+    monkeypatch.setattr(news, "_fetch_international_news_query", lambda query: [story("Wall Street sobe", 0)])
+
+    data = client.post("/api/news/market").json()
+
+    assert [article["title"] for article in data["sections"]["brazil"]["articles"]] == ["Ibovespa fecha em alta"]
+
+
+def test_market_same_event_words_collapse_within_each_scope(client, monkeypatch):
+    brazil = [
+        story("Copom mantém Selic em 15%", 0, "https://valor.globo.com/a", provider="Valor Econômico"),
+        story("Banco Central mantém taxa Selic em 15%", 1, "https://infomoney.com.br/b",
+              provider="InfoMoney"),
+    ]
+    global_items = [
+        story("Fed holds rates at 5.25%", 0, "https://www.reuters.com/a", provider="Reuters"),
+        story("Federal Reserve leaves rates unchanged at 5.25%", 1, "https://www.cnbc.com/b",
+              provider="CNBC"),
+    ]
+    monkeypatch.setattr(news, "_fetch_news_query", lambda query: brazil)
+    monkeypatch.setattr(news, "_fetch_international_news_query", lambda query: global_items)
+
+    data = client.post("/api/news/market").json()
+
+    assert len(data["sections"]["brazil"]["articles"]) == 1
+    assert len(data["sections"]["global"]["articles"]) == 1
+
+
+def test_market_same_macro_decision_can_appear_once_per_scope(client, monkeypatch):
+    brazil = [story("Fed mantém juros em 5,25%", 0, "https://valor.globo.com/a",
+                    provider="Valor Econômico")]
+    global_items = [story("Fed holds interest rates at 5.25%", 1, "https://www.reuters.com/b",
+                          provider="Reuters")]
+    monkeypatch.setattr(news, "_fetch_news_query", lambda query: brazil)
+    monkeypatch.setattr(news, "_fetch_international_news_query", lambda query: global_items)
+
+    data = client.post("/api/news/market").json()
+
+    assert [article["title"] for article in data["sections"]["brazil"]["articles"]] == [
+        "Fed mantém juros em 5,25%"
+    ]
+    assert [article["title"] for article in data["sections"]["global"]["articles"]] == [
+        "Fed holds interest rates at 5.25%"
+    ]
+
+
+def test_out_of_window_richer_copy_cannot_suppress_in_window_copy(client, monkeypatch):
+    in_window = story("Copom mantém Selic em 15%", 2, "https://valor.globo.com/a",
+                      provider="Valor Econômico")
+    old = story("Copom mantém Selic em 15%", 49, "https://valor.globo.com/a",
+                provider="Valor Econômico")
+    old["summary"] = "Resultado com lucro, dividendo e guidance detalhados."
+    monkeypatch.setattr(news, "_fetch_news_query", lambda query: [old, in_window])
+    monkeypatch.setattr(news, "_fetch_international_news_query", lambda query: [story("Wall Street sobe", 0)])
+
+    data = client.post("/api/news/market").json()
+
+    brazil = data["sections"]["brazil"]["articles"]
+    assert [article["title"] for article in brazil] == ["Copom mantém Selic em 15%"]
+    assert brazil[0]["published"] == in_window["published"].isoformat()
+
+
+def test_market_output_is_order_independent_and_flat_list_joins_both_sections(client, monkeypatch):
+    brazil = [
+        story("Bolsa sobe", 0, "https://valor.globo.com/a", provider="Valor Econômico"),
+        story("Copom mantém Selic em 15%", 1, "https://infomoney.com.br/b", provider="InfoMoney"),
+        story("Dólar recua", 2, "https://estadao.com.br/c", provider="Estadão"),
+    ]
+    global_items = [
+        story("Wall Street rallies", 0, "https://www.reuters.com/a", provider="Reuters"),
+        story("Fed holds rates at 5.25%", 1, "https://www.cnbc.com/b", provider="CNBC"),
+    ]
+    monkeypatch.setattr(news, "_fetch_news_query", lambda query: brazil)
+    monkeypatch.setattr(news, "_fetch_international_news_query", lambda query: global_items)
+    first = client.post("/api/news/market").json()
+
+    news._market_headlines.clear()
+    monkeypatch.setattr(news, "_fetch_news_query", lambda query: list(reversed(brazil)))
+    monkeypatch.setattr(news, "_fetch_international_news_query", lambda query: list(reversed(global_items)))
+    second = client.post("/api/news/market").json()
+
+    assert first["sections"] == second["sections"]
+    section_ids = {article["id"] for section in first["sections"].values()
+                   for article in section["articles"]}
+    assert section_ids
+    assert {article["id"] for article in first["articles"]} == section_ids
+
+
+def test_market_deduplication_makes_two_feed_requests_and_no_per_item_calls(client, monkeypatch):
+    calls = []
+
+    def fetch_brazil(query):
+        calls.append("brazil")
+        return [story("Bolsa sobe", 0, "https://valor.globo.com/a", provider="Valor Econômico")]
+
+    def fetch_global(query):
+        calls.append("global")
+        return [story("Wall Street rallies", 0, "https://www.reuters.com/a", provider="Reuters")]
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("deduplication must not resolve links, fetch bodies or call the model")
+
+    monkeypatch.setattr(news, "_fetch_news_query", fetch_brazil)
+    monkeypatch.setattr(news, "_fetch_international_news_query", fetch_global)
+    monkeypatch.setattr(news, "extract_article_text", unexpected)
+    monkeypatch.setattr(news, "_cached_article_text", unexpected)
+    monkeypatch.setattr(news, "_cached_sentiment", unexpected)
+
+    response = client.post("/api/news/market")
+
+    assert response.status_code == 200
+    assert calls == ["brazil", "global"]

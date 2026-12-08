@@ -25,10 +25,10 @@ from utils.news import (
     NEWS_IMPORTANCE_LABELS, _article_url_key, aggregate_ticker_sentiment,
     analise_sentimento_pln, build_brazil_market_news_query,
     build_global_market_news_query, build_international_news_query,
-    build_news_query, extract_article_text, has_scoring_evidence,
-    is_international_news_asset, is_relevant_company_news,
-    is_trusted_international_news_source, merge_shared_articles,
-    parse_rss_items, rank_news_importance, recent_rss_sample,
+    build_news_query, deduplicate_news_items, extract_article_text,
+    has_scoring_evidence, is_international_news_asset, is_relevant_company_news,
+    is_trusted_international_news_source, parse_rss_candidates,
+    rank_news_importance, sample_portfolio_news,
     sentiment_intensity, ticker_tone_rows,
 )
 
@@ -85,8 +85,8 @@ def _read_rss(url, *, source_validator=None):
     if len(xml) > RSS_MAX_BYTES:
         raise ValueError("RSS excede 2 MB; feed indisponível, nenhum item pontuado")
     if source_validator is None:
-        return parse_rss_items(xml, trusted_only=True)
-    return parse_rss_items(xml, trusted_only=True, source_validator=source_validator)
+        return parse_rss_candidates(xml, trusted_only=True)
+    return parse_rss_candidates(xml, trusted_only=True, source_validator=source_validator)
 
 
 def _fetch_news_query(query):
@@ -122,23 +122,22 @@ MARKET_SCOPES = ("brazil", "global")
 
 
 def _market_headline_items(items, scope, now, cutoff):
-    """Rank one feed's items inside the 48h window, deduplicated and tagged with their scope."""
-    seen = set()
+    """Rank one feed's items inside the 48h window, deduplicated and tagged with their scope.
+
+    The window is applied before grouping so an out-of-window richer copy cannot
+    suppress or replace its in-window version.
+    """
+    eligible = [item for item in items if cutoff <= item["published"] <= now]
     articles = []
-    for item in items:
-        if not cutoff <= item["published"] <= now:
-            continue
+    for item in deduplicate_news_items(eligible):
         identity = _article_url_key(item["link"]) or " ".join(item["title"].casefold().split())
-        if identity in seen:
-            continue
-        seen.add(identity)
         importance = rank_news_importance(item["title"], item.get("summary", ""))
         articles.append({"id": hashlib.sha256(f"{scope}:{identity}".encode()).hexdigest(),
                          "title": item["title"], "link": _safe_link(item["link"]),
                          "provider": item["provider"] or "Fonte não informada",
                          "published": item["published"].isoformat(), "scope": scope,
                          "importance_rank": importance, "importance_label": NEWS_IMPORTANCE_LABELS[importance]})
-    articles.sort(key=lambda item: (item["importance_rank"], item["published"]), reverse=True)
+    articles.sort(key=lambda item: (item["importance_rank"], item["published"], item["id"]), reverse=True)
     return articles
 
 
@@ -170,7 +169,7 @@ def _market_headlines():
     # The flat list keeps snapshot/warmup consumers working; sections drive the UI.
     combined = sorted(
         (article for section in sections.values() for article in section["articles"]),
-        key=lambda item: (item["importance_rank"], item["published"]), reverse=True,
+        key=lambda item: (item["importance_rank"], item["published"], item["id"]), reverse=True,
     )
     return {"ok": True, "as_of": now.isoformat(), "window_hours": 48,
             "articles": combined[:len(MARKET_SCOPES) * MARKET_HEADLINES_PER_SCOPE],
@@ -373,16 +372,18 @@ def summarize(articles, tickers, weights, feed_status):
 
 
 def analyze_portfolio(ctx, portfolio):
-    fetched = []
-    feeds = []
     with ThreadPoolExecutor(max_workers=min(8, len(portfolio.tickers))) as executor:
         results = list(executor.map(get_portfolio_news, portfolio.tickers))
     now = dt.datetime.now(dt.timezone.utc)
-    for ticker, feed in zip(portfolio.tickers, results):
-        items = recent_rss_sample(feed["items"], now)
-        feeds.append({"ticker": ticker, "ok": feed["ok"], "recent_count": len(items), **({"modeled": True} if feed.get("modeled") else {})})
-        fetched.extend({**item, "ticker": ticker} for item in items)
-    merged = merge_shared_articles(fetched)
+    feed_rows = list(zip(portfolio.tickers, results))
+    # Group and select once across every eligible row, before any per-ticker cap.
+    sample = sample_portfolio_news({ticker: feed["items"] for ticker, feed in feed_rows}, now)
+    feeds = [
+        {"ticker": ticker, "ok": feed["ok"], "recent_count": sample.counts[ticker],
+         **({"modeled": True} if feed.get("modeled") else {})}
+        for ticker, feed in feed_rows
+    ]
+    merged = sample.articles
     articles = []
     if merged:
         with ThreadPoolExecutor(max_workers=min(4, len(merged))) as executor:

@@ -55,7 +55,7 @@ def story(title, url, age=0, summary=""):
 
 
 def test_shared_story_classified_once_and_weighted_per_asset(client, monkeypatch):
-    shared = story("lucro lucro", "https://publisher.example/shared?utm_source=one")
+    shared = story("lucro recorde", "https://publisher.example/shared?utm_source=one")
     duplicate = {**shared, "link": "HTTPS://PUBLISHER.EXAMPLE/shared#top"}
     negative = story("prejuizo prejuizo", "https://publisher.example/negative", age=1)
     feeds = {"PETR4": [shared, negative], "VALE3": [duplicate], "WEGE3": []}
@@ -119,8 +119,8 @@ def test_selection_change_during_fetch_rejects_publication(client, context, monk
 
 
 def test_cached_rss_rolling_cutoff_and_per_asset_ten_before_shared_merge(context, monkeypatch):
-    entries = [story("lucro lucro", f"https://publisher.example/{index}", age=index) for index in range(12)]
-    entries += [story("prejuizo prejuizo", "https://publisher.example/expired", age=169)]
+    entries = [story(f"lucro recorde {index}", f"https://publisher.example/{index}", age=index) for index in range(12)]
+    entries += [story("prejuizo na operacao", "https://publisher.example/expired", age=169)]
     context.portfolio.tickers = ["PETR4"]
     context.portfolio.weights = {"PETR4": 1}
     monkeypatch.setattr(news, "get_brazilian_news", lambda ticker: {"ok": True, "items": entries})
@@ -346,7 +346,7 @@ def test_single_term_lexical_items_are_shown_but_excluded_from_the_note(client, 
 
 def test_only_limited_evidence_reports_no_note_instead_of_neutral(client, monkeypatch):
     monkeypatch.setattr(news, "get_brazilian_news",
-                        lambda ticker: {"ok": True, "items": [story("lucro", f"https://publisher.example/{ticker}")]})
+                        lambda ticker: {"ok": True, "items": [story(f"lucro no setor {ticker}", f"https://publisher.example/{ticker}")]})
     monkeypatch.setattr(news, "_cached_article_text", lambda url: "")
     summary = client.post("/api/news/analyze", json={"revision": 0}).json()["summary"]
     assert summary["score100"] is None
@@ -602,3 +602,310 @@ def test_e2e_unavailable_international_source_partial_failure_and_refresh(client
     assert any(article["provider"] == "Financial Times" for article in refreshed["articles"])
     assert calls.count("en-US") == 2
     assert calls.count("pt-BR") == 2
+
+
+# ---------------------------------------------------------------------------
+# Distinct-story sampling at the portfolio endpoint
+# ---------------------------------------------------------------------------
+
+def rss_item(title, link, provider, source_url, published, summary=""):
+    import email.utils
+    import html as html_module
+    description = f"<description>{html_module.escape(summary)}</description>" if summary else ""
+    return (
+        f"<item><title>{html_module.escape(title)}</title><link>{link}</link>"
+        f'<source url="{source_url}">{html_module.escape(provider)}</source>'
+        f"<pubDate>{email.utils.format_datetime(published)}</pubDate>{description}</item>"
+    )
+
+
+def rss_feed(items):
+    return f"<rss><channel>{''.join(items)}</channel></rss>".encode()
+
+
+class RssResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def read(self, size):
+        return self.payload[:size]
+
+
+def feed_router(feeds_by_marker):
+    import urllib.parse
+
+    def urlopen(request, timeout):
+        assert timeout == 8
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)["q"][0]
+        for marker, payload in feeds_by_marker.items():
+            if marker in query:
+                return RssResponse(payload)
+        raise AssertionError(f"unexpected feed query: {query}")
+
+    return urlopen
+
+
+def test_portfolio_xml_shared_story_yields_one_representative_and_one_observation_per_ticker(
+    client, context, monkeypatch,
+):
+    now = dt.datetime.now(dt.timezone.utc)
+    context.selection = ["PETR3", "PETR4"]
+    context.portfolio.tickers = ["PETR3", "PETR4"]
+    context.portfolio.weights = {"PETR3": .5, "PETR4": .5}
+    feeds = {
+        '"PETR3"': rss_feed([rss_item(
+            "Petrobras aprova dividendos de R$ 0,50 por ação", "https://valor.globo.com/a",
+            "Valor Econômico", "https://valor.globo.com", now - dt.timedelta(minutes=5))]),
+        '"PETR4"': rss_feed([rss_item(
+            "Conselho da Petrobras aprova dividendo de R$ 0,50 por ação", "https://infomoney.com.br/b",
+            "InfoMoney", "https://infomoney.com.br", now - dt.timedelta(minutes=10))]),
+    }
+    monkeypatch.setattr(news.urllib.request, "urlopen", feed_router(feeds))
+    monkeypatch.setattr(news, "extract_article_text", lambda url: "")
+
+    data = client.post("/api/news/analyze", json={"revision": 0}).json()
+
+    assert len(data["articles"]) == 1
+    assert data["articles"][0]["tickers"] == ["PETR3", "PETR4"]
+    assert data["summary"]["observation_count"] == 2
+    feed_rows = {feed["ticker"]: feed for feed in data["feeds"]}
+    assert feed_rows["PETR3"]["recent_count"] == 1
+    assert feed_rows["PETR4"]["recent_count"] == 1
+
+
+def test_irrelevant_or_untrusted_duplicate_cannot_displace_an_eligible_copy(client, context, monkeypatch):
+    now = dt.datetime.now(dt.timezone.utc)
+    context.selection = ["PETR4", "VALE3"]
+    context.portfolio.tickers = ["PETR4", "VALE3"]
+    context.portfolio.weights = {"PETR4": .5, "VALE3": .5}
+    title = "Petrobras aprova dividendos de R$ 0,50 por ação"
+    eligible = rss_item(title, "https://valor.globo.com/a", "Valor Econômico",
+                        "https://valor.globo.com", now - dt.timedelta(hours=2))
+    # Newer, richer copies that would win representation if they were allowed in.
+    untrusted = rss_item(title, "https://blog.example/dup", "Blog Desconhecido",
+                         "https://blog.example", now, summary="Cobertura completa do evento.")
+    irrelevant = rss_item(title, "https://infomoney.com.br/dup", "InfoMoney",
+                          "https://infomoney.com.br", now - dt.timedelta(minutes=5),
+                          summary="Petrobras paga proventos aos acionistas.")
+    # Same article in one feed: the newer, richer copy is irrelevant, while the
+    # older copy carries the ticker in its summary. Relevance must see both.
+    unclear_title = "Companhia anuncia resultados do trimestre"
+    relevant_copy = rss_item(unclear_title, "https://valor.globo.com/vale-resultado",
+                             "Valor Econômico", "https://valor.globo.com",
+                             now - dt.timedelta(hours=3), summary="VALE3 registra lucro no trimestre.")
+    richer_irrelevant_copy = rss_item(unclear_title, "https://valor.globo.com/vale-resultado",
+                                      "Valor Econômico", "https://valor.globo.com",
+                                      now - dt.timedelta(minutes=10),
+                                      summary="Campeonato de futebol feminino movimenta o fim de semana.")
+    feeds = {"PETR4": rss_feed([eligible]),
+             "VALE3": rss_feed([untrusted, irrelevant, relevant_copy, richer_irrelevant_copy])}
+    monkeypatch.setattr(news.urllib.request, "urlopen", feed_router(feeds))
+    monkeypatch.setattr(news, "extract_article_text", lambda url: "")
+
+    data = client.post("/api/news/analyze", json={"revision": 0}).json()
+
+    assert len(data["articles"]) == 2
+    petr = next(article for article in data["articles"] if article["tickers"] == ["PETR4"])
+    assert petr["link"] == "https://valor.globo.com/a"
+    assert petr["provider"] == "Valor Econômico"
+    feed_rows = {feed["ticker"]: feed for feed in data["feeds"]}
+    assert feed_rows["VALE3"]["recent_count"] == 1
+
+
+def test_mixed_pt_en_case_preserves_attribution_and_english_fallback(client, context, monkeypatch):
+    now = dt.datetime.now(dt.timezone.utc)
+    context.selection = ["AAPL", "PETR4"]
+    context.portfolio.tickers = ["AAPL", "PETR4"]
+    context.portfolio.weights = {"AAPL": .5, "PETR4": .5}
+    feeds = {
+        '"AAPL"': rss_feed([rss_item(
+            "Apple reports record quarterly revenue", "https://www.reuters.com/tech/apple",
+            "Reuters", "https://www.reuters.com", now - dt.timedelta(minutes=5))]),
+        '"PETR4"': rss_feed([rss_item(
+            "Petrobras reporta lucro e dividendos", "https://valor.globo.com/petr",
+            "Valor Econômico", "https://valor.globo.com", now - dt.timedelta(minutes=10))]),
+    }
+    monkeypatch.setattr(news.urllib.request, "urlopen", feed_router(feeds))
+    monkeypatch.setattr(news, "extract_article_text", lambda url: "")
+
+    fallback = client.post("/api/news/analyze", json={"revision": 0}).json()
+    by_ticker = {article["tickers"][0]: article for article in fallback["articles"]}
+    assert by_ticker["AAPL"]["provider"] == "Reuters"
+    assert by_ticker["AAPL"]["engine"] == "PLN Léxico (fallback)"
+    assert by_ticker["AAPL"]["sentiment"] == "Neutro"
+    assert by_ticker["AAPL"]["evidence_count"] == 0
+    assert by_ticker["PETR4"]["sentiment"] == "Otimista"
+
+    monkeypatch.setenv("TYPESAFE_API_KEY", "server-secret")
+    seen = []
+
+    def post(url, **kwargs):
+        seen.append((
+            kwargs["json"]["state"]["article"],
+            kwargs["json"]["questions"]["sentiment"]["instructions"],
+        ))
+        return jev_response()
+
+    monkeypatch.setattr(news.requests, "post", post)
+    client.post("/api/news/analyze", json={"revision": 0})
+    apple_instruction = next(instruction for article, instruction in seen if "Apple" in article)
+    assert "English financial" in apple_instruction
+
+
+def test_syndication_does_not_change_counts_means_coverage_or_score(context, monkeypatch):
+    context.portfolio.tickers = ["PETR4"]
+    context.portfolio.weights = {"PETR4": 1}
+
+    def entry(title, link, provider, hours):
+        item = story(title, link, age=hours)
+        item["provider"] = provider
+        return item
+
+    earnings = "Petrobras registra lucro no 3T25"
+    opposing = "Petrobras registra prejuizo no 3T25"
+    baseline_items = [
+        entry(earnings, "https://valor.globo.com/a", "Valor Econômico", 1),
+        entry(opposing, "https://folha.uol.com.br/b", "Folha de S.Paulo", 2),
+    ]
+    syndicated_items = baseline_items + [
+        entry("Petrobras reporta lucro no terceiro trimestre de 2025",
+              "https://infomoney.com.br/c", "InfoMoney", 3),
+        entry("Petrobras anuncia lucro do 3T25", "https://estadao.com.br/d", "Estadão", 4),
+    ]
+
+    def controlled(items, texts, ctx):
+        results = []
+        for item in items:
+            negative = "prejuizo" in item["title"].casefold()
+            results.append({
+                "sentiment": "Pessimista" if negative else "Otimista",
+                "score": -1.0 if negative else 1.0,
+                "scores": [], "is_jev": False, "engine": "PLN Léxico (fallback)",
+                "pos_terms": [] if negative else ["lucro"],
+                "neg_terms": ["prejuizo"] if negative else [],
+                "evidence_count": 2, "raw_text_length": 6,
+            })
+        return results
+
+    runs = []
+
+    def run(items):
+        monkeypatch.setattr(news, "get_brazilian_news",
+                            lambda ticker: {"ok": True, "items": items})
+        extracted = []
+        monkeypatch.setattr(news, "_cached_article_text", lambda url: extracted.append(url) or "")
+        classified = []
+
+        def classify(rows, texts, ctx):
+            classified.append(len(rows))
+            return controlled(rows, texts, ctx)
+
+        monkeypatch.setattr(news, "_classify_articles", classify)
+        data = news.analyze_portfolio(context, context.portfolio)
+        runs.append((data, extracted, classified))
+        return data, extracted, classified
+
+    baseline, base_extracted, base_classified = run(baseline_items)
+    syndicated, syn_extracted, syn_classified = run(syndicated_items)
+
+    def metrics(data):
+        summary = data["summary"]
+        return {
+            "counts": summary["counts"],
+            "direction_totals": {
+                key: sum(row[key] for row in summary["distribution"])
+                for key in ("positive", "neutral", "negative")
+            },
+            "per_ticker_means": [row["mean"] for row in summary["tone"]],
+            "coverage": summary["coverage"],
+            "observation_count": summary["observation_count"],
+            "weighted_score": summary["raw_score"],
+            "score100": summary["score100"],
+        }
+
+    assert metrics(syndicated) == metrics(baseline)
+    assert len(baseline["articles"]) == 2
+    assert len(syndicated["articles"]) == 2
+    assert len(base_extracted) == len(baseline["articles"])
+    assert len(syn_extracted) == len(syndicated["articles"])
+    assert base_classified == syn_classified == [2]
+
+
+def test_one_extraction_and_classification_per_selected_story_and_no_extra_fetches(client, context, monkeypatch):
+    now = dt.datetime.now(dt.timezone.utc)
+    context.selection = ["PETR3", "PETR4", "WEGE3"]
+    context.portfolio.tickers = ["PETR3", "PETR4", "WEGE3"]
+    context.portfolio.weights = {"PETR3": .3, "PETR4": .4, "WEGE3": .3}
+    shared = "Petrobras aprova dividendos de R$ 0,50 por ação"
+    feeds = {
+        '"PETR3"': rss_feed([
+            rss_item(shared, "https://valor.globo.com/a", "Valor Econômico",
+                     "https://valor.globo.com", now - dt.timedelta(minutes=5)),
+            rss_item(shared, "https://valor.globo.com/a?utm_source=google", "Valor Econômico",
+                     "https://valor.globo.com", now - dt.timedelta(minutes=6)),
+        ]),
+        '"PETR4"': rss_feed([
+            rss_item(shared, "https://infomoney.com.br/a", "InfoMoney",
+                     "https://infomoney.com.br", now - dt.timedelta(minutes=7)),
+            rss_item("Petrobras anuncia dividendos de R$ 0,75 por ação", "https://estadao.com.br/unique",
+                     "Estadão", "https://estadao.com.br", now - dt.timedelta(minutes=8)),
+        ]),
+        '"WEGE3"': rss_feed([]),
+    }
+    fetched = []
+    router = feed_router(feeds)
+
+    def urlopen(request, timeout):
+        fetched.append(request.full_url)
+        return router(request, timeout)
+
+    monkeypatch.setattr(news.urllib.request, "urlopen", urlopen)
+    extracted = []
+    monkeypatch.setattr(news, "_cached_article_text", lambda url: extracted.append(url) or "")
+    real_classify = news._classify_articles
+    classified = []
+
+    def classify(items, texts, ctx):
+        classified.append(len(items))
+        return real_classify(items, texts, ctx)
+
+    monkeypatch.setattr(news, "_classify_articles", classify)
+
+    data = client.post("/api/news/analyze", json={"revision": 0}).json()
+
+    assert len(fetched) == 3  # one RSS request per ticker, no per-item or resolver calls
+    assert len(data["articles"]) == 2
+    assert len(extracted) == len(data["articles"])
+    assert classified == [len(data["articles"])]
+    feed_rows = {feed["ticker"]: feed for feed in data["feeds"]}
+    assert feed_rows["PETR3"]["recent_count"] == 1
+    assert feed_rows["PETR4"]["recent_count"] == 2
+    assert feed_rows["WEGE3"]["recent_count"] == 0
+
+
+def test_english_event_across_two_outlets_collapses_cleanly(client, context, monkeypatch):
+    now = dt.datetime.now(dt.timezone.utc)
+    context.selection = ["AAPL"]
+    context.portfolio.tickers = ["AAPL"]
+    context.portfolio.weights = {"AAPL": 1}
+    feeds = {'"AAPL"': rss_feed([
+        rss_item("Apple reports Q3 2025 earnings", "https://www.reuters.com/tech/apple",
+                 "Reuters", "https://www.reuters.com", now - dt.timedelta(minutes=5)),
+        rss_item("Apple posts third quarter 2025 results", "https://www.cnbc.com/tech/apple",
+                 "CNBC", "https://www.cnbc.com", now - dt.timedelta(minutes=10)),
+    ])}
+    monkeypatch.setattr(news.urllib.request, "urlopen", feed_router(feeds))
+    monkeypatch.setattr(news, "extract_article_text", lambda url: "")
+
+    data = client.post("/api/news/analyze", json={"revision": 0}).json()
+
+    assert len(data["articles"]) == 1
+    assert data["articles"][0]["tickers"] == ["AAPL"]
+    assert data["summary"]["observation_count"] == 1
+    assert data["feeds"][0]["recent_count"] == 1

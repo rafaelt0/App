@@ -1870,7 +1870,7 @@ def test_invariant_merge_shared_articles_keeps_every_covered_ticker():
     ]
     merged = merge_shared_articles(items)
     assert len(merged) == 2
-    assert merged[0]["tickers"] == ["PETR4", "PETR3"]
+    assert merged[0]["tickers"] == ["PETR3", "PETR4"]
     assert len(merged[0]["tickers"]) == len(set(merged[0]["tickers"]))
     assert sum(len(item["tickers"]) for item in merged) == 3
 

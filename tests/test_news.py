@@ -1,5 +1,7 @@
 import datetime
 import email.utils
+import html
+import itertools
 
 import pytest
 
@@ -21,6 +23,7 @@ from utils.news import (
     is_trusted_international_news_source,
     is_trusted_news_source,
     merge_shared_articles,
+    parse_rss_candidates,
     parse_rss_items,
     rank_news_importance,
     recent_rss_sample,
@@ -54,7 +57,7 @@ def test_rss_filters_recent_parseable_items_deduplicates_and_sorts():
       <item><title>Older</title><link>https://x/old</link><pubDate>Tue, 31 Dec 2024 12:00:00 GMT</pubDate></item>
       <item><title>First</title><link>HTTPS://x/a</link><pubDate>Tue, 07 Jan 2025 09:00:00 -0300</pubDate></item>
       <item><title>First duplicate URL</title><link>https://x/a</link><pubDate>Tue, 07 Jan 2025 10:00:00 GMT</pubDate></item>
-      <item><title>First</title><link>https://x/other</link><pubDate>Tue, 07 Jan 2025 11:00:00 GMT</pubDate></item>
+      <item><title>Second</title><link>https://x/other</link><pubDate>Tue, 07 Jan 2025 11:00:00 GMT</pubDate></item>
       <item><title>Unparseable</title><link>https://x/no-date</link><pubDate>yesterday</pubDate></item>
       <item><title>Newest</title><link>https://x/new</link><pubDate>Wed, 08 Jan 2025 11:00:00 +0000</pubDate></item>
       <item><title>At cutoff</title><link>https://x/cutoff</link><pubDate>Wed, 01 Jan 2025 12:00:00 GMT</pubDate></item>
@@ -81,19 +84,189 @@ def test_rss_duplicate_url_keeps_newest_item_even_when_older_item_appears_first(
     assert [item["title"] for item in items] == ["Updated headline"]
 
 
-def test_rss_same_headline_with_distinct_query_ids_is_not_deduplicated():
+def test_rss_equivalent_headlines_collapse_across_query_ids_but_distinct_titles_survive():
     now = datetime.datetime(2025, 1, 8, 12, tzinfo=datetime.timezone.utc)
     xml = b'''<rss><channel>
       <item><title>Same headline</title><link>https://x/story?id=1&amp;utm_source=a</link><pubDate>Wed, 08 Jan 2025 11:00:00 GMT</pubDate></item>
-      <item><title>Same headline</title><link>https://x/story?id=2</link><pubDate>Wed, 08 Jan 2025 10:00:00 GMT</pubDate></item>
-      <item><title>Same headline</title><link>https://x/story?utm_medium=rss&amp;id=1</link><pubDate>Wed, 08 Jan 2025 09:00:00 GMT</pubDate></item>
+      <item><title>Different headline</title><link>https://x/story?id=2</link><pubDate>Wed, 08 Jan 2025 10:00:00 GMT</pubDate></item>
+      <item><title>Same headline</title><link>https://x/story?id=3</link><pubDate>Wed, 08 Jan 2025 09:00:00 GMT</pubDate></item>
+      <item><title>same HEADLINE!</title><link>https://x/story?id=4</link><pubDate>Wed, 08 Jan 2025 08:00:00 GMT</pubDate></item>
     </channel></rss>'''
 
     items = parse_rss_items(xml, now=now)
 
-    assert [item["link"] for item in items] == [
-        "https://x/story?id=1&utm_source=a", "https://x/story?id=2"
+    assert [item["title"] for item in items] == ["Same headline", "Different headline"]
+    # The same-title component keeps its newest member as representative.
+    assert items[0]["link"] == "https://x/story?id=1&utm_source=a"
+
+
+def _rss_xml(entries):
+    body = "".join(
+        "<item><title>{title}</title><link>{link}</link><pubDate>{date}</pubDate>"
+        "<source url=\"{source_url}\">{provider}</source>"
+        "<description>{description}</description></item>".format(
+            title=html.escape(title), link=html.escape(link), date=date,
+            provider=html.escape(provider), source_url=html.escape(source_url),
+            description=html.escape(description),
+        )
+        for title, link, date, provider, source_url, description in entries
+    )
+    return f"<rss><channel>{body}</channel></rss>".encode()
+
+
+def test_rss_tracking_variants_and_opaque_google_links_with_equivalent_titles_collapse():
+    now = datetime.datetime(2025, 1, 8, 12, tzinfo=datetime.timezone.utc)
+    xml = _rss_xml([
+        ("Petrobras aprova dividendos - Valor Econômico",
+         "https://news.google.com/rss/articles/AAA?oc=5&utm_source=feed",
+         "Wed, 08 Jan 2025 11:00:00 GMT", "Valor Econômico", "https://valor.globo.com", ""),
+        ("Petrobras aprova dividendos | InfoMoney",
+         "https://news.google.com/rss/articles/BBB?oc=5",
+         "Wed, 08 Jan 2025 10:00:00 GMT", "InfoMoney", "https://infomoney.com.br", ""),
+        ("PETROBRAS APROVA DIVIDENDOS!",
+         "https://news.google.com/rss/articles/CCC?oc=5",
+         "Wed, 08 Jan 2025 09:00:00 GMT", "Estadão", "https://estadao.com.br", ""),
+    ])
+
+    items = parse_rss_items(xml, now=now)
+
+    assert len(items) == 1
+    assert items[0]["link"].startswith("https://news.google.com/rss/articles/AAA")
+
+
+def test_rss_three_row_url_title_bridge_collapses_in_every_permutation():
+    now = datetime.datetime(2025, 1, 8, 12, tzinfo=datetime.timezone.utc)
+    rows = [
+        ("Alpha story", "https://x/a", "Wed, 08 Jan 2025 11:00:00 GMT"),
+        ("Beta story", "https://x/a", "Wed, 08 Jan 2025 10:00:00 GMT"),
+        ("Beta story", "https://x/b", "Wed, 08 Jan 2025 09:00:00 GMT"),
     ]
+    representatives = set()
+    for permutation in itertools.permutations(rows):
+        entries = [(title, link, date, "", "", "") for title, link, date in permutation]
+        items = parse_rss_items(_rss_xml(entries), now=now)
+        assert len(items) == 1
+        representatives.add((items[0]["title"], items[0]["link"], items[0]["published"]))
+
+    # A/B share a URL, B/C share a title: one component, one deterministic representative.
+    assert representatives == {("Alpha story", "https://x/a", datetime.datetime(
+        2025, 1, 8, 11, tzinfo=datetime.timezone.utc))}
+
+
+def test_rss_six_day_gap_still_collapses_exact_reposts():
+    now = datetime.datetime(2025, 1, 8, 12, tzinfo=datetime.timezone.utc)
+    xml = _rss_xml([
+        ("Mesma matéria", "https://x/repost?utm_source=a", "Thu, 02 Jan 2025 12:00:00 GMT", "", "", ""),
+        ("Mesma matéria", "https://x/repost", "Wed, 08 Jan 2025 11:00:00 GMT", "", "", ""),
+    ])
+
+    items = parse_rss_items(xml, now=now)
+
+    assert len(items) == 1
+    assert items[0]["link"] == "https://x/repost"
+
+
+def test_parse_rss_candidates_keeps_duplicates_for_later_grouping():
+    now = datetime.datetime(2025, 1, 8, 12, tzinfo=datetime.timezone.utc)
+    xml = _rss_xml([
+        ("Story", "https://x/a", "Wed, 08 Jan 2025 11:00:00 GMT", "", "", ""),
+        ("Story", "https://x/a", "Wed, 08 Jan 2025 10:00:00 GMT", "", "", ""),
+    ])
+
+    assert len(parse_rss_candidates(xml, now=now)) == 2
+    assert len(parse_rss_items(xml, now=now)) == 1
+
+
+def test_shared_article_representative_metadata_and_tickers_are_permutation_invariant():
+    rows = [
+        {"ticker": "PETR4", "title": "Petrobras lucra", "link": "https://x/s?utm_source=a",
+         "published": datetime.datetime(2025, 1, 8, 11, tzinfo=datetime.timezone.utc),
+         "summary": "", "provider": "Valor Econômico"},
+        {"ticker": "PETR3", "title": "Petrobras lucra!", "link": "https://x/s",
+         "published": datetime.datetime(2025, 1, 8, 10, tzinfo=datetime.timezone.utc),
+         "summary": "Lede substancial da história", "provider": "InfoMoney"},
+        {"ticker": "VALE3", "title": "Vale cai", "link": "https://x/v",
+         "published": datetime.datetime(2025, 1, 8, 9, tzinfo=datetime.timezone.utc)},
+    ]
+    seen = set()
+    for permutation in itertools.permutations(rows):
+        merged = merge_shared_articles(list(permutation))
+        shared = next(item for item in merged if "Petrobras" in item["title"])
+        seen.add((shared["link"], shared["title"], shared["provider"], shared["summary"],
+                  tuple(shared["tickers"])))
+
+    # The richer RSS lede wins over the newer bare copy, identically in every order.
+    assert seen == {("https://x/s", "Petrobras lucra!", "InfoMoney",
+                     "Lede substancial da história", ("PETR3", "PETR4"))}
+
+
+def test_empty_comparison_keys_never_bridge_unrelated_rows():
+    rows = [
+        {"ticker": "A", "title": "", "link": "https://x/a"},
+        {"ticker": "B", "title": "!!! ???", "link": "https://x/b"},
+        {"ticker": "C", "title": "Same", "link": "not a url"},
+        {"ticker": "D", "title": "Same", "link": ""},
+    ]
+
+    merged = merge_shared_articles(rows)
+
+    assert len(merged) == 3
+    shared = next(item for item in merged if item["title"] == "Same")
+    assert shared["tickers"] == ["C", "D"]
+
+
+def test_unsafe_links_are_not_identity_keys():
+    rows = [
+        {"ticker": "A", "title": "Primeira", "link": "javascript:alert(1)"},
+        {"ticker": "B", "title": "Segunda", "link": "javascript:alert(1)"},
+    ]
+
+    assert len(merge_shared_articles(rows)) == 2
+
+
+def test_distinct_semantic_query_ids_with_distinct_titles_stay_separate():
+    rows = [
+        {"ticker": "A", "title": "Petrobras aprova dividendos", "link": "https://x/s?id=1"},
+        {"ticker": "B", "title": "Petrobras anuncia recompra", "link": "https://x/s?id=2"},
+    ]
+
+    assert len(merge_shared_articles(rows)) == 2
+
+
+def test_genuine_trailing_dash_clause_is_not_stripped_as_a_publisher():
+    rows = [
+        {"ticker": "A", "title": "Petrobras anuncia plano - analistas veem risco", "link": "https://x/a"},
+        {"ticker": "B", "title": "Petrobras anuncia plano", "link": "https://x/b"},
+    ]
+
+    assert len(merge_shared_articles(rows)) == 2
+
+
+def test_delimited_known_masthead_suffix_is_stripped_for_identity_only():
+    rows = [
+        {"ticker": "A", "title": "Petrobras anuncia plano - Valor Econômico",
+         "link": "https://x/a", "provider": "Valor Econômico"},
+        {"ticker": "B", "title": "Petrobras anuncia plano", "link": "https://x/b"},
+    ]
+
+    merged = merge_shared_articles(rows)
+
+    assert len(merged) == 1
+    assert merged[0]["title"] == "Petrobras anuncia plano - Valor Econômico"
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("Lucro cresce 1.5% no trimestre", "Lucro cresce 15% no trimestre"),
+    ("Ação recua -2% no dia", "Ação recua +2% no dia"),
+    ("Receita de R$ 1,5 bi", "Receita de R$ 15 bi"),
+])
+def test_financially_meaningful_numeric_differences_remain_distinct(left, right):
+    rows = [
+        {"ticker": "A", "title": left, "link": "https://x/a"},
+        {"ticker": "B", "title": right, "link": "https://x/b"},
+    ]
+
+    assert len(merge_shared_articles(rows)) == 2
 
 
 def test_shared_articles_are_displayed_once_but_count_for_each_asset():
@@ -206,10 +379,10 @@ def test_rss_description_is_plain_text_and_utc():
 
 
 def test_distinct_queries_do_not_merge_but_tracking_does():
-    rows = [{'ticker': ticker, 'title': 'Same', 'link': link} for ticker, link in [
-        ('A', 'https://example.com/story?id=1&utm_source=x'),
-        ('B', 'https://example.com/story?id=2'),
-        ('C', 'https://example.com/story?utm_medium=rss&id=1'),
+    rows = [{'ticker': ticker, 'title': title, 'link': link} for ticker, title, link in [
+        ('A', 'Same', 'https://example.com/story?id=1&utm_source=x'),
+        ('B', 'Different', 'https://example.com/story?id=2'),
+        ('C', 'Same', 'https://example.com/story?utm_medium=rss&id=1'),
     ]]
     merged = merge_shared_articles(rows)
     assert len(merged) == 2
@@ -859,3 +1032,129 @@ def test_international_company_relevance_filters_english_business_and_ambiguous_
     assert is_relevant_company_news("AAPL", "Best apple pie recipes for autumn baking") is False
     assert is_relevant_company_news("O", "Realty Income Corporation (0KUE.L) | Stock Price & Latest News") is False
     assert is_relevant_company_news("MSFT", "Premier League highlights and weekend football fixtures") is False
+
+
+# ---------------------------------------------------------------------------
+# Review regressions: compiled matcher, title identity, subject/outlet lookup
+# ---------------------------------------------------------------------------
+
+
+def test_compiled_news_subject_lookup_reuses_compiled_matcher_and_caches(monkeypatch):
+    from utils import news, news_events
+
+    sentinel = object()
+    calls = []
+
+    def fake_compile(lookup):
+        calls.append(lookup)
+        return sentinel
+
+    monkeypatch.setattr(news_events, "compile_subject_lookup", fake_compile, raising=False)
+    news._compiled_news_subject_lookup.cache_clear()
+    try:
+        assert news._compiled_news_subject_lookup() is sentinel
+        assert calls == [news._news_subject_lookup()]
+        # The lru_cache means the matcher is compiled once, not per headline.
+        assert news._compiled_news_subject_lookup() is sentinel
+        assert len(calls) == 1
+    finally:
+        news._compiled_news_subject_lookup.cache_clear()
+
+
+def test_compiled_news_subject_lookup_falls_back_to_raw_lookup(monkeypatch):
+    from utils import news, news_events
+
+    monkeypatch.delattr(news_events, "compile_subject_lookup", raising=False)
+    news._compiled_news_subject_lookup.cache_clear()
+    try:
+        assert news._compiled_news_subject_lookup() == news._news_subject_lookup()
+    finally:
+        news._compiled_news_subject_lookup.cache_clear()
+
+
+def test_event_evidence_uses_the_compiled_subject_lookup(monkeypatch):
+    from utils import news
+
+    seen = []
+
+    def fake_compiled():
+        seen.append(True)
+        return {}
+
+    monkeypatch.setattr(news, "_compiled_news_subject_lookup", fake_compiled)
+    news._cached_event_evidence.cache_clear()
+    try:
+        news._cached_event_evidence("petrobras registra lucro no 3t25")
+        assert seen == [True]
+    finally:
+        news._cached_event_evidence.cache_clear()
+
+
+def test_title_key_preserves_unicode_and_dash_minus_signs():
+    from utils import news
+
+    ascii_minus = news._article_title_key("Ação recua -0,25% no dia")
+    assert news._article_title_key("Ação recua −0,25% no dia") == ascii_minus
+    assert news._article_title_key("Ação recua –0,25% no dia") == ascii_minus
+    # A negative number never collapses into the unsigned or positive one.
+    assert ascii_minus != news._article_title_key("Ação recua 0,25% no dia")
+    assert ascii_minus != news._article_title_key("Ação recua +0,25% no dia")
+
+
+def test_title_key_keeps_currency_symbols_distinct():
+    from utils import news
+
+    euro = news._article_title_key("€100 milhões")
+    dollar = news._article_title_key("$100 milhões")
+    real = news._article_title_key("R$ 100 milhões")
+
+    assert euro != dollar
+    assert euro != real
+    assert dollar != real
+    # Symbols and their ISO codes describe the same currency.
+    assert dollar == news._article_title_key("US$ 100 milhões")
+    assert dollar == news._article_title_key("USD 100 milhões")
+    assert real == news._article_title_key("BRL 100 milhões")
+    assert euro == news._article_title_key("EUR 100 milhões")
+
+
+def test_title_key_strips_known_publisher_after_colon_pipe_and_double_colon():
+    from utils import news
+
+    base = news._article_title_key("Petrobras anuncia plano")
+    for separator in (" - ", " | ", ": ", " :: "):
+        assert news._article_title_key(
+            f"Petrobras anuncia plano{separator}Valor Econômico", "Valor Econômico"
+        ) == base
+
+
+def test_news_subject_lookup_gives_each_issuer_alias_one_canonical_owner():
+    from utils import news
+
+    lookup = news._news_subject_lookup()
+    owners = {}
+    for canonical, aliases in lookup.items():
+        for alias in aliases:
+            owners.setdefault(alias, set()).add(canonical)
+
+    for alias in ("embraer", "eletrobras", "axia", "casas bahia", "gerdau", "motiva", "ccr"):
+        assert len(owners[alias]) == 1, (alias, owners[alias])
+
+
+def test_news_subject_lookup_central_bank_aliases_are_complete_and_disjoint():
+    from utils import news
+
+    lookup = news._news_subject_lookup()
+    assert {"banco central do brasil", "copom", "bcb", "banco central"} <= set(lookup["bcb"])
+    assert {"banco central europeu", "european central bank", "bce", "ecb"} <= set(lookup["ecb"])
+    assert "banco central europeu" not in lookup["bcb"]
+    assert "banco central do brasil" not in lookup["ecb"]
+
+
+def test_title_key_preserves_sign_before_currency_and_spaced_minus():
+    from utils import news
+
+    assert news._article_title_key("−R$ 100 milhões") != news._article_title_key("R$ 100 milhões")
+    assert news._article_title_key("-US$ 50 milhões") != news._article_title_key("US$ 50 milhões")
+    assert news._article_title_key("− 0,25%") != news._article_title_key("0,25%")
+    assert news._article_title_key("− 0,25%") == news._article_title_key("-0,25%")
