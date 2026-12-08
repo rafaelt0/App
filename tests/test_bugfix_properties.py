@@ -1467,7 +1467,7 @@ def test_company_relevance_accepts_business_news(issuer):  # b1f6b25
 
 
 @FAST
-@given(st.sampled_from(["infomoney.com.br", "valor.globo.com", "moneytimes.com.br"]))
+@given(st.sampled_from(["infomoney.com.br", "valor.globo.com", "exame.com"]))
 def test_trusted_news_source_accepts_known_domains_and_rejects_lookalikes(domain):  # b1f6b25
     """b1f6b25: source filtering uses exact hosts/subdomains, not substring tricks.
 

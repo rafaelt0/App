@@ -734,17 +734,17 @@ def test_rss_body_enrichment_resolves_google_news_batchexecute_end_to_end(monkey
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
     <rss version="2.0"><channel>
       <item>
-        <title>UBS BB passa a tesoura nas ações da Vale (VALE3); veja preço-alvo - Money Times</title>
+        <title>UBS BB passa a tesoura nas ações da Vale (VALE3); veja preço-alvo - InfoMoney</title>
         <link>{link}</link>
         <pubDate>Tue, 10 Nov 2026 10:00:00 GMT</pubDate>
-        <source url="https://www.moneytimes.com.br">Money Times</source>
+        <source url="https://www.infomoney.com.br">InfoMoney</source>
       </item>
     </channel></rss>""".encode("utf-8")
 
     page = '<c-wiz><div data-n-a-ts="1796402082" data-n-a-sg="sig123456"></div></c-wiz>'
     batch = (
         ')]}\'\n\n[["wrb.fr","Fbv4je",'
-        '"[\\"garturlres\\",\\"https://www.moneytimes.com.br/vale-ubs-bb/\\"]",'
+        '"[\\"garturlres\\",\\"https://www.infomoney.com.br/vale-ubs-bb/\\"]",'
         'null,null,null,"generic"]]'
     )
 
@@ -763,7 +763,7 @@ def test_rss_body_enrichment_resolves_google_news_batchexecute_end_to_end(monkey
         lambda url, **kw: (
             "O UBS BB reduziu o preço-alvo das ações da Vale (VALE3) de R$ 77 para R$ 73, "
             "mantendo recomendação neutra para o papel."
-            if url == "https://www.moneytimes.com.br/vale-ubs-bb/"
+            if url == "https://www.infomoney.com.br/vale-ubs-bb/"
             else ""
         ),
     )
@@ -782,7 +782,7 @@ def test_rss_body_enrichment_resolves_google_news_batchexecute_end_to_end(monkey
     assert items[0]["currency"] == "BRL"
     assert items[0]["recommendation"] == "Neutro"
     assert items[0]["action"] == "Reduziu"
-    assert items[0]["source"] == "Money Times"
+    assert items[0]["source"] == "InfoMoney"
 
 
 def _rss_item_xml(ticker, link, *, title=None, institution="XP", days_ago=1):

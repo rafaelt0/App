@@ -115,44 +115,30 @@ TICKER_TO_COMPANY = {
     "ETH-USD": "Ethereum",
 }
 
-# Validated financial and business news outlets recognized by the Brazilian market.
+# Curated Brazilian financial mastheads: the only BR publishers accepted as news sources.
 TRUSTED_NEWS_SOURCES = {
     "valor.globo.com": "Valor Econômico",
-    "valorinveste.globo.com": "Valor Investe",
-    "infomoney.com.br": "InfoMoney",
-    "moneytimes.com.br": "Money Times",
-    "seudinheiro.com": "Seu Dinheiro",
-    "suno.com.br": "Suno",
-    "investidor10.com.br": "Investidor10",
-    "einvestidor.estadao.com.br": "E-Investidor",
-    "estadao.com.br": "Estadão",
-    "exame.com": "Exame",
     "braziljournal.com": "Brazil Journal",
-    "neofeed.com.br": "NeoFeed",
     "bloomberglinea.com.br": "Bloomberg Línea",
-    "forbes.com.br": "Forbes Brasil",
-    "investnews.com.br": "InvestNews",
-    "economia.uol.com.br": "UOL Economia",
-    "br.investing.com": "Investing.com",
-    "br.advfn.com": "ADVFN",
-    "conteudos.xpi.com.br": "XP Investimentos",
-    "borainvestir.b3.com.br": "Bora Investir",
-    "investalk.bb.com.br": "InvesTalk",
-    "analisa.genialinvestimentos.com.br": "Genial Analisa",
-    "timesbrasil.com.br": "Times Brasil",
+    "estadao.com.br": "Estadão",
+    "folha.uol.com.br": "Folha de S.Paulo",
+    "oglobo.globo.com": "O Globo",
+    "exame.com": "Exame",
+    "neofeed.com.br": "NeoFeed",
+    "infomoney.com.br": "InfoMoney",
 }
 
-# Validated English-language international and US financial publishers for non-BR portfolio assets.
+# Retail verticals hosted under an approved masthead are rejected before the allowlist match.
+_EXCLUDED_TRUSTED_NEWS_DOMAINS = frozenset({"einvestidor.estadao.com.br"})
+
+# Curated English-language global financial publishers for non-BR portfolio assets.
 INTERNATIONAL_TRUSTED_NEWS_SOURCES = {
     "reuters.com": "Reuters",
-    "apnews.com": "AP News",
+    "bloomberg.com": "Bloomberg",
+    "ft.com": "Financial Times",
+    "wsj.com": "The Wall Street Journal",
     "cnbc.com": "CNBC",
     "marketwatch.com": "MarketWatch",
-    "ft.com": "Financial Times",
-    "bbc.com": "BBC",
-    "bbc.co.uk": "BBC",
-    "bloomberg.com": "Bloomberg",
-    "wsj.com": "The Wall Street Journal",
     "barrons.com": "Barron's",
 }
 
@@ -380,24 +366,13 @@ def resolve_google_news_url(link: str) -> str:
 
 _TRUSTED_PROVIDER_NAMES = {
     **{_fold_text(name): name for name in TRUSTED_NEWS_SOURCES.values()},
-    "suno - investimentos inteligentes": "Suno",
-    "investing.com brasil - financas, cambio e investimentos": "Investing.com",
-    "investing.com brasil": "Investing.com",
     "bloomberg linea brasil": "Bloomberg Línea",
-    "times brasil | cnbc": "Times Brasil",
-    "xp": "XP Investimentos",
-    "e-investidor": "E-Investidor",
-    "estadao e-investidor": "E-Investidor",
+    "folha de sao paulo": "Folha de S.Paulo",
 }
 
 _INTERNATIONAL_TRUSTED_PROVIDER_NAMES = {
     **{_fold_text(name): name for name in INTERNATIONAL_TRUSTED_NEWS_SOURCES.values()},
     "reuters.com": "Reuters",
-    "ap": "AP News",
-    "associated press": "AP News",
-    "ap business": "AP News",
-    "bbc news": "BBC",
-    "bbc business": "BBC",
     "bloomberg.com": "Bloomberg",
     "bloomberg news": "Bloomberg",
     "wsj": "The Wall Street Journal",
@@ -408,14 +383,20 @@ _INTERNATIONAL_TRUSTED_PROVIDER_NAMES = {
 }
 
 
-def _matches_trusted_sources(sources, provider_names, source_url="", provider="", link=""):
+def _matches_trusted_sources(sources, provider_names, source_url="", provider="", link="",
+                             excluded_domains=frozenset()):
+    hosts = []
     for candidate in (source_url, link):
         try:
             host = (urllib.parse.urlsplit(str(candidate or "").strip()).hostname or "").lower().removeprefix("www.")
         except ValueError:
             host = ""
-        if host and any(host == domain or host.endswith(f".{domain}") for domain in sources):
-            return True
+        if host:
+            hosts.append(host)
+    if any(host == domain or host.endswith(f".{domain}") for host in hosts for domain in excluded_domains):
+        return False
+    if any(host == domain or host.endswith(f".{domain}") for host in hosts for domain in sources):
+        return True
     if not str(source_url or "").strip():
         return _fold_text(provider).strip() in provider_names
     return False
@@ -426,6 +407,7 @@ def is_trusted_news_source(source_url="", provider="", link=""):
     return _matches_trusted_sources(
         TRUSTED_NEWS_SOURCES, _TRUSTED_PROVIDER_NAMES,
         source_url=source_url, provider=provider, link=link,
+        excluded_domains=_EXCLUDED_TRUSTED_NEWS_DOMAINS,
     )
 
 
@@ -832,6 +814,28 @@ def build_international_news_query(ticker: str) -> str:
         subject = f"({subject})"
     sites = " OR ".join(f"site:{domain}" for domain in INTERNATIONAL_TRUSTED_NEWS_SOURCES)
     return f"{subject} ({sites}) when:7d"
+
+
+def _site_scoped_market_query(subject, domains):
+    """One Google News query bounded to curated domains and the 48-hour market window."""
+    sites = " OR ".join(f"site:{domain}" for domain in domains)
+    return f"({subject}) ({sites}) when:2d"
+
+
+def build_brazil_market_news_query():
+    """Brazilian market terms scoped to the curated BR mastheads within 48 hours."""
+    return _site_scoped_market_query(
+        'Ibovespa OR "bolsa brasileira" OR "Banco Central" OR Selic OR "mercado financeiro"',
+        TRUSTED_NEWS_SOURCES,
+    )
+
+
+def build_global_market_news_query():
+    """Global macro and market terms scoped to the curated global publishers within 48 hours."""
+    return _site_scoped_market_query(
+        '"Federal Reserve" OR "Wall Street" OR "S&P 500" OR "Treasury yields" OR "interest rates" OR "global markets" OR "stock market"',
+        INTERNATIONAL_TRUSTED_NEWS_SOURCES,
+    )
 
 
 NEWS_IMPORTANCE_LABELS = {1: "Baixa", 2: "Média", 3: "Alta"}

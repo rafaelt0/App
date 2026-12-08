@@ -5,7 +5,7 @@ import { Change, stripQuote, tickerColor, useMarket } from "../components/Shell"
 import StockLogo from "../components/StockLogo";
 import { formatBrasilia, formatCompactValue, formatValue, Loading, Notice, Pane, relativeAge, ScrollX, useMedia, ValueText } from "../components/ui";
 import { quickTickers, quickTickersByClass, universeChanges, type HomeResult, type UniverseChanges } from "../lib/home";
-import { loadMarketNews, type MarketNews } from "../lib/marketNews";
+import { loadMarketNews, type MarketHeadline, type MarketNews, type MarketScope } from "../lib/marketNews";
 import { assetBadge } from "../lib/tickerSearch";
 import { nestedSquarify } from "../lib/treemap";
 import { rankSectors, type RankedSector } from "../lib/sectorRanking";
@@ -17,7 +17,7 @@ const CHANGES_TTL_MS = 60_000;
 const NEWS_TTL_MS = 120_000;
 const QUOTES_CACHE_KEY = (tickers: string) => `home:quotes:${tickers}`;
 const CHANGES_CACHE_KEY = "home:universe-changes";
-const NEWS_CACHE_KEY = "home:market-news";
+const NEWS_CACHE_KEY = "b3lab:home:news:v2";
 /** Background refresh marker that lives in `.pane-meta`, never above the content. */
 function Revalidating() {
   return <span className="is-revalidating" aria-live="polite"><span className="loading-ring" aria-hidden="true" />Atualizando…</span>;
@@ -432,7 +432,36 @@ export function Macro() {
 
 type Feed = { kind: "loading" } | { kind: "ready"; data: MarketNews; pending: boolean; staleError?: string | null } | { kind: "error"; message: string };
 
-/** Market headlines ranked by keyword relevance; the list links out to the publisher. */
+const marketScopes: { key: MarketScope; label: string; empty: string; unavailable: string }[] = [
+  { key: "brazil", label: "Brasil", empty: "Nenhuma manchete brasileira", unavailable: "Manchetes do Brasil indisponíveis no momento." },
+  { key: "global", label: "Global", empty: "Nenhuma manchete global", unavailable: "Manchetes globais indisponíveis no momento." },
+];
+
+function HeadlineItem({ article }: { article: MarketHeadline }) {
+  return <li>
+    <time dateTime={article.published} title={formatBrasilia(article.published)}>{brasiliaTime.format(new Date(article.published))}</time>
+    {article.importance_label === "Alta" ? <span className="flag" title="Importância alta por palavras-chave">Alta</span> : <span className="flag is-dim" title={`Importância ${article.importance_label.toLocaleLowerCase("pt-BR")}`}>{article.importance_label}</span>}
+    <span className="heads-title">{article.link ? <a href={article.link} target="_blank" rel="noopener noreferrer">{article.title}<span className="visually-hidden"> (abre em nova aba)</span></a> : article.title}<small>{article.provider} · {relativeAge(article.published)}</small></span>
+  </li>;
+}
+
+/** Both curated sections stay visible; an unavailable feed is labelled, never filled in. */
+function MarketSections({ data }: { data: MarketNews }) {
+  return <div className="heads-scroll">
+    {marketScopes.map(({ key, label, empty, unavailable }) => {
+      const section = data.sections[key];
+      return <section className="heads-section" key={key} aria-labelledby={`heads-${key}`}>
+        <h3 className="heads-head" id={`heads-${key}`}>{label}</h3>
+        {!section.ok ? <p className="heads-empty">{unavailable}</p>
+          : section.articles.length
+            ? <ol className="heads" aria-labelledby={`heads-${key}`}>{section.articles.map(article => <HeadlineItem key={article.id} article={article} />)}</ol>
+            : <p className="heads-empty">{empty} nas últimas {data.window_hours} horas.</p>}
+      </section>;
+    })}
+  </div>;
+}
+
+/** Curated Brazilian and global market headlines, each section ranked by keyword relevance. */
 export function Headlines() {
   const [feed, setFeed] = useState<Feed>(() => {
     const hit = getTtlCache<MarketNews>(NEWS_CACHE_KEY, NEWS_TTL_MS);
@@ -464,11 +493,7 @@ export function Headlines() {
     actions={<button type="button" disabled={feed.kind === "loading"} onClick={() => void load()}>Atualizar</button>} flush>
     {feed.kind === "loading" && <Loading>Buscando manchetes…</Loading>}
     {feed.kind === "error" && <Notice tone="negative">{feed.message}</Notice>}
-    {feed.kind === "ready" && (feed.data.articles.length ? <ol className="heads">{feed.data.articles.map(article => <li key={article.id}>
-      <time dateTime={article.published} title={formatBrasilia(article.published)}>{brasiliaTime.format(new Date(article.published))}</time>
-      {article.importance_label === "Alta" ? <span className="flag" title="Importância alta por palavras-chave">Alta</span> : <span className="flag is-dim" title={`Importância ${article.importance_label.toLocaleLowerCase("pt-BR")}`}>{article.importance_label}</span>}
-      <span className="heads-title">{article.link ? <a href={article.link} target="_blank" rel="noopener noreferrer">{article.title}<span className="visually-hidden"> (abre em nova aba)</span></a> : article.title}<small>{article.provider} · {relativeAge(article.published)}</small></span>
-    </li>)}</ol> : <p className="pane-lead">Nenhuma manchete nas últimas {feed.data.window_hours} horas.</p>)}
-    <p className="pane-foot">Google News · fontes financeiras validadas · relevância por palavras-chave.</p>
+    {feed.kind === "ready" && <MarketSections data={feed.data} />}
+    <p className="pane-foot">Google News · fontes financeiras curadas do Brasil e globais · relevância por palavras-chave.</p>
   </Pane>;
 }

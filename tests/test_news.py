@@ -9,6 +9,8 @@ from utils.news import (
     TRUSTED_NEWS_SOURCES,
     aggregate_ticker_sentiment,
     analise_sentimento_pln,
+    build_brazil_market_news_query,
+    build_global_market_news_query,
     build_international_news_query,
     build_news_query,
     google_news_article_id,
@@ -418,6 +420,113 @@ def test_trusted_news_sources_accept_only_validated_financial_publishers():
     assert [item["provider"] for item in items] == ["Valor Econômico"]
 
 
+CURATED_BR_SOURCES = {
+    "valor.globo.com": "Valor Econômico",
+    "braziljournal.com": "Brazil Journal",
+    "bloomberglinea.com.br": "Bloomberg Línea",
+    "estadao.com.br": "Estadão",
+    "folha.uol.com.br": "Folha de S.Paulo",
+    "oglobo.globo.com": "O Globo",
+    "exame.com": "Exame",
+    "neofeed.com.br": "NeoFeed",
+    "infomoney.com.br": "InfoMoney",
+}
+
+CURATED_GLOBAL_SOURCES = {
+    "reuters.com": "Reuters",
+    "bloomberg.com": "Bloomberg",
+    "ft.com": "Financial Times",
+    "wsj.com": "The Wall Street Journal",
+    "cnbc.com": "CNBC",
+    "marketwatch.com": "MarketWatch",
+    "barrons.com": "Barron's",
+}
+
+REMOVED_BR_SOURCES = (
+    "valorinveste.globo.com",
+    "einvestidor.estadao.com.br",
+    "moneytimes.com.br",
+    "seudinheiro.com",
+    "suno.com.br",
+    "investidor10.com.br",
+    "forbes.com.br",
+    "investnews.com.br",
+    "economia.uol.com.br",
+    "br.investing.com",
+    "br.advfn.com",
+    "conteudos.xpi.com.br",
+    "borainvestir.b3.com.br",
+    "investalk.bb.com.br",
+    "analisa.genialinvestimentos.com.br",
+    "timesbrasil.com.br",
+)
+
+
+def test_curated_brazilian_allowlist_is_exactly_the_nine_approved_mastheads():
+    assert TRUSTED_NEWS_SOURCES == CURATED_BR_SOURCES
+    for domain, label in CURATED_BR_SOURCES.items():
+        assert is_trusted_news_source(source_url=f"https://{domain}") is True
+        assert is_trusted_news_source(source_url=f"https://www.{domain}") is True
+        assert is_trusted_news_source(link=f"https://noticias.{domain}/materia") is True
+        assert is_trusted_news_source(provider=label) is True
+
+    # Legitimate subdomains of an approved masthead stay accepted.
+    for url in ("https://www.valor.globo.com/financas", "https://economia.estadao.com.br/noticias",
+                "https://www1.folha.uol.com.br/mercado", "https://oglobo.globo.com/economia"):
+        assert is_trusted_news_source(source_url=url) is True
+
+
+def test_curated_brazilian_allowlist_rejects_retail_verticals_removed_outlets_and_spoofing():
+    for domain in REMOVED_BR_SOURCES:
+        assert is_trusted_news_source(source_url=f"https://{domain}/materia") is False
+        assert is_trusted_news_source(link=f"https://www.{domain}/materia") is False
+
+    # E-Investidor is an Estadão vertical: the suffix match must never accept it.
+    assert is_trusted_news_source(source_url="https://einvestidor.estadao.com.br/mercado") is False
+    assert is_trusted_news_source(source_url="https://news.einvestidor.estadao.com.br/materia") is False
+    assert is_trusted_news_source(source_url="https://einvestidor.estadao.com.br", provider="Estadão") is False
+    assert is_trusted_news_source(
+        source_url="https://estadao.com.br",
+        link="https://einvestidor.estadao.com.br/mercado",
+    ) is False
+    assert is_trusted_news_source(provider="E-Investidor") is False
+    assert is_trusted_news_source(provider="Valor Investe") is False
+    assert is_trusted_news_source(provider="Money Times") is False
+
+    # Domain spoofing still fails.
+    assert is_trusted_news_source(source_url="https://valor.globo.com.evil.example/materia") is False
+    assert is_trusted_news_source(source_url="https://evil.example/materia", provider="Valor Econômico") is False
+
+
+def test_curated_international_allowlist_is_exactly_the_seven_approved_publishers():
+    assert INTERNATIONAL_TRUSTED_NEWS_SOURCES == CURATED_GLOBAL_SOURCES
+    for domain, label in CURATED_GLOBAL_SOURCES.items():
+        assert is_trusted_international_news_source(source_url=f"https://{domain}") is True
+        assert is_trusted_international_news_source(source_url=f"https://www.{domain}") is True
+        assert is_trusted_international_news_source(provider=label) is True
+
+    for domain in ("apnews.com", "bbc.com", "bbc.co.uk", "finance.yahoo.com", "seekingalpha.com"):
+        assert is_trusted_international_news_source(source_url=f"https://{domain}/story") is False
+    for provider in ("AP News", "Associated Press", "AP Business", "BBC", "BBC News", "Yahoo Finance", "Seeking Alpha"):
+        assert is_trusted_international_news_source(provider=provider) is False
+
+
+def test_market_news_queries_are_site_scoped_to_curated_domains_within_two_days():
+    brazil = build_brazil_market_news_query()
+    assert "when:2d" in brazil
+    for domain in CURATED_BR_SOURCES:
+        assert f"site:{domain}" in brazil
+    for domain in REMOVED_BR_SOURCES:
+        assert f"site:{domain}" not in brazil
+
+    global_query = build_global_market_news_query()
+    assert "when:2d" in global_query
+    for domain in CURATED_GLOBAL_SOURCES:
+        assert f"site:{domain}" in global_query
+    for domain in ("apnews.com", "bbc.com", "bbc.co.uk", "finance.yahoo.com"):
+        assert f"site:{domain}" not in global_query
+
+
 def test_company_relevance_keeps_stock_and_business_news_and_rejects_unrelated_mentions():
     assert is_relevant_company_news("PETR4", "Novo plano da Petrobras ronda os US$ 115 bilhões, com dividendos no radar")
     assert is_relevant_company_news("VALE3", "Vale (VALE3): ações caem 4% com minério na mínima em 16 meses")
@@ -478,7 +587,7 @@ def test_resolve_google_news_url_uses_triple_nested_batchexecute_envelope(monkey
     page = '<c-wiz><div data-n-a-ts="1796402082" data-n-a-sg="AdwtSYPSMdXaR8TE3c9Z_jL6zBAE"></div></c-wiz>'
     batch = (
         ')]}\'\n\n[["wrb.fr","Fbv4je",'
-        '"[\\"garturlres\\",\\"https://www.moneytimes.com.br/vale-ubs-bb/\\"]",'
+        '"[\\"garturlres\\",\\"https://www.infomoney.com.br/vale-ubs-bb/\\"]",'
         'null,null,null,"generic"]]'
     )
 
@@ -508,7 +617,7 @@ def test_resolve_google_news_url_uses_triple_nested_batchexecute_envelope(monkey
     news.resolve_google_news_url.clear()
     monkeypatch.setattr(news, "_google_news_request", strict_batchexecute)
     try:
-        assert news.resolve_google_news_url(link) == "https://www.moneytimes.com.br/vale-ubs-bb/"
+        assert news.resolve_google_news_url(link) == "https://www.infomoney.com.br/vale-ubs-bb/"
     finally:
         news.resolve_google_news_url.clear()
 
