@@ -30,11 +30,11 @@ export const tickerColor = (index: number) => comparisonColors[index % compariso
 
 type View = { key: string; href: string; label: string; title?: string; description: string; ready?: (session: Session) => boolean; requirement?: string };
 export const views: View[] = [
-  { key: "F1", href: "/", label: "Início", title: "Análise de ativos", description: "Busque ações da B3 e EUA, FIIs, REITs, títulos, renda fixa e ETFs." },
-  { key: "F2", href: "/portfolio", label: "Carteira", description: "Monte uma carteira multi-ativos e veja como ela teria se saído no passado.", ready: session => session.portfolio_ready, requirement: "Aguardando cálculo" },
-  { key: "F3", href: "/simulacao", label: "Simulação", description: "Explore cenários para o valor futuro da sua carteira.", ready: session => session.simulation_ready, requirement: "Requer histórico da carteira" },
-  { key: "F4", href: "/noticias", label: "Notícias", description: "Acompanhe as notícias dos ativos da sua carteira e o tom das matérias.", ready: session => session.portfolio_ready, requirement: "Requer carteira calculada" },
-  { key: "F5", href: "/screener", label: "Screener", title: "Screener de ativos", description: "Filtre ações B3, ações EUA, FIIs, REITs, títulos e ETFs por indicadores." },
+  { key: "F1", href: "/", label: "Início", title: "Análise de ativos", description: "Fundamentos, múltiplos e cotações de ações B3, EUA, FIIs, REITs, títulos e ETFs." },
+  { key: "F2", href: "/portfolio", label: "Carteira", description: "Otimização, alocação em cotas e desempenho histórico em reais.", ready: session => session.portfolio_ready, requirement: "Aguardando cálculo" },
+  { key: "F3", href: "/simulacao", label: "Simulação", description: "Trajetórias de Monte Carlo e reamostragem histórica da carteira atual.", ready: session => session.simulation_ready, requirement: "Requer histórico da carteira" },
+  { key: "F4", href: "/noticias", label: "Notícias", description: "Feeds dos últimos 7 dias e leitura de tom textual dos ativos da carteira.", ready: session => session.portfolio_ready, requirement: "Requer carteira calculada" },
+  { key: "F5", href: "/screener", label: "Screener", title: "Screener de ativos", description: "Filtre ações B3, EUA, FIIs, REITs, títulos e ETFs por critérios objetivos." },
 ];
 
 const refreshMs = 5 * 60 * 1000;
@@ -237,7 +237,7 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
   ];
 
   return <div className="cmd-search" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
-    <span className="cmd-prompt" aria-hidden="true">&gt;</span>
+    <svg className="cmd-prompt-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><circle cx="7.2" cy="7.2" r="4.8" /><path d="m11 11 3.2 3.2" /></svg>
     <input ref={input} type="search" role="combobox" aria-autocomplete="list" aria-expanded={expanded} autoComplete="off" spellCheck={false} value={picker.query}
       aria-label="Buscar ativos por código, empresa ou setor" aria-keyshortcuts="Control+K Meta+K" aria-controls={expanded ? `${id}-list` : undefined} aria-activedescendant={expanded && current >= 0 ? `${id}-${current}` : undefined}
       placeholder={compact ? "Busca rápida" : "Busca rápida de ativos"}

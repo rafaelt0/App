@@ -411,7 +411,7 @@ export default function PortfolioPage() {
       {!activeResult && <Pane title="Resultado da carteira" className="span-12">
         {busy ? <ElapsedLoading>Baixando cotações e calculando alocação, risco e retorno…</ElapsedLoading> : <>
           <Idle>Veja aqui a composição, o retorno e o risco depois de calcular a carteira.</Idle>
-          <details className="disclosure"><summary>Ver prévia dos resultados</summary><div className="board is-preview"><PortfolioPreview /></div></details>
+          <details className="disclosure" open><summary>Prévia dos resultados</summary><div className="board is-preview"><PortfolioPreview /></div></details>
         </>}
       </Pane>}
       {activeResult && <div className="span-12">

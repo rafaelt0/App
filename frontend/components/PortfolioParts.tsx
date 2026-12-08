@@ -95,11 +95,15 @@ function PortfolioSetup() {
 
 export function PortfolioRequired({ count, feature, title = "Calcule uma carteira primeiro", allowSetup = false, children }: { count: number; feature: string; title?: string; allowSetup?: boolean; children?: ReactNode }) {
   return <section className="workspace-start">
-    <h2>{title}</h2>
-    <p>{count === 0 ? `Adicione pelo menos dois ativos e calcule a carteira para ${feature}.`
-      : count === 1 ? `Adicione mais um ativo e calcule a carteira para ${feature}.`
-      : `Calcule a carteira com os ativos já selecionados para ${feature}.`}</p>
-    {allowSetup ? <PortfolioSetup /> : <Link className="button-link primary" href="/portfolio">{count >= 2 ? "Configurar carteira" : "Escolher ativos da carteira"} <span aria-hidden="true">→</span></Link>}
+    <div className="workspace-start-card">
+      <div className="workspace-start-head">
+        <h2>{title}</h2>
+        <p>{count === 0 ? `Adicione pelo menos dois ativos e calcule a carteira para ${feature}.`
+          : count === 1 ? `Adicione mais um ativo e calcule a carteira para ${feature}.`
+          : `Calcule a carteira com os ativos já selecionados para ${feature}.`}</p>
+      </div>
+      {allowSetup ? <PortfolioSetup /> : <Link className="button-link primary" href="/portfolio">{count >= 2 ? "Configurar carteira" : "Escolher ativos da carteira"} <span aria-hidden="true">→</span></Link>}
+    </div>
     {children}
   </section>;
 }

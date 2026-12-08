@@ -134,7 +134,14 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
     return { value: company?.market.price ?? null, change: null, source: company?.market.last_quote_date ? `Cotação de referência, ${company.market.last_quote_date.split("-").reverse().join("/")}` : "Sem cotação no painel" };
   };
   return <Pane id="selecao-de-acoes" title="Seleção de ativos" area="mon" className="pane-monitor" meta={selection.length ? `${selection.length} de ${MAX_SELECTION} ativos` : updatingQuotes ? <Revalidating /> : undefined} flush>
-    <div className="monitor-start">{picker}</div>
+    <div className="monitor-start">
+      {picker}
+      <div className="monitor-start-hints" aria-hidden="true">
+        <span><kbd>/</kbd> buscar na página</span>
+        <span><kbd>Ctrl K</kbd> paleta global</span>
+        <span>até {MAX_SELECTION} ativos</span>
+      </div>
+    </div>
     {notices}
     {selection.length >= MAX_SELECTION && <p className="picker-status">Remova um ativo para adicionar outro.</p>}
     {selection.length ? <ScrollX label="Ativos selecionados"><table className="grid monitor">
@@ -175,7 +182,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
         </div>
       </div>
       <ScrollX label="Ativos para análise rápida"><table className="grid monitor is-quick"><caption className="visually-hidden">Ativos para análise rápida</caption>
-        <thead><tr><th scope="col">Ativo</th><th scope="col" className="quick-detail">Nome / Setor</th><th scope="col" className="num quick-detail" title="Classe e moeda do ativo">Classe</th><th scope="col" className="num">Últ.</th><th scope="col" className="num">Var.</th></tr></thead>
+        <thead><tr><th scope="col">Ativo</th><th scope="col" className="quick-detail">Nome / Setor</th>{["titulo", "etf", "outros"].includes(starterClass) && <th scope="col" className="num quick-detail" title="Classe e moeda do ativo">Classe</th>}<th scope="col" className="num">Últ.</th><th scope="col" className="num">Var.</th></tr></thead>
         <tbody>{shownStarters.map(stock => {
           const modeled = quotes.unquoted.has(stock.ticker);
           const live = modeled ? undefined : quotes.quotes[stock.ticker];
@@ -192,12 +199,13 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
             : asOf ? `Yahoo Finance com atraso, ${shortDate(asOf)}` : modeled ? "Sem cotação de mercado" : pending ? "Carregando cotação" : "Cotação indisponível no momento";
           const rate = live?.unit === "percent";
           const identity = [stock.company, stock.sector, assetBadge(stock)].filter(Boolean).join(" · ");
+          const showClassCol = ["titulo", "etf", "outros"].includes(starterClass);
           return <tr key={stock.ticker}>
             <th scope="row"><button type="button" className="row-btn" disabled={busy} aria-label={`Analisar ${stock.ticker} agora`} onClick={() => onQuick(stock.ticker)}><span className="tk"><StockLogo ticker={stock.ticker} company={stock.company} size={16} />{stock.ticker}</span><span className="quick-action" aria-hidden="true">Analisar</span></button>
               <span className="quick-identity">{identity}</span>
             </th>
             <td className="ell quick-detail">{stock.company || "—"} <small className="muted">· {stock.sector}</small></td>
-            <td className="num quick-detail"><span className="asset-badge">{assetBadge(stock)}</span></td>
+            {showClassCol && <td className="num quick-detail"><span className="asset-badge">{assetBadge(stock)}</span></td>}
             <td className="num" title={source}>{price === null ? <span className="muted">{pending ? "…" : "—"}</span> : rate ? <>{formatValue(price, "percent", digits)}{live?.note ? <span className="value-unit is-suffix"> {live.note}</span> : null}</> : formatValue(price, "money", digits, currency)}</td>
             <td className="num" title={source}>{change === null ? <span className="muted">{pending ? "…" : "—"}</span> : <Change value={change} unit={live?.change_unit === "pp" ? "pp" : "fraction"} />}</td>
           </tr>;
