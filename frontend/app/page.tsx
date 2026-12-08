@@ -9,7 +9,7 @@ import HomeResults from "../components/HomeResults";
 import StockPicker from "../components/StockPicker";
 import { Headlines, Macro, Monitor, SectorMap } from "./HomeBoard";
 import { Idle, Loading, Notice, Pane, StaleBar } from "../components/ui";
-import { analyzeHome, currentAnalysis, refreshFundamentus, suggestions } from "../lib/home";
+import { analyzeHome, currentAnalysis, enrichHome, refreshFundamentus, suggestions } from "../lib/home";
 import type { HomeResult } from "../lib/home";
 import { getRevisionCache, invalidateCache, setRevisionCache } from "../lib/clientCache";
 
@@ -23,6 +23,9 @@ export default function HomePage() {
   const { session, stocks, loading, error: appError, setSelection, toggleFavorite, refreshSession } = useApp();
   const [result, setResult] = useState<HomeResult | null>(null);
   const [busy, setBusy] = useState(false);
+  // Enrichment runs beside the core result, so its state never disables the core controls.
+  const [enriching, setEnriching] = useState(false);
+  const [enrichmentError, setEnrichmentError] = useState<string | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [selectionError, setSelectionError] = useState<string | null>(null);
@@ -32,10 +35,13 @@ export default function HomePage() {
   const [sectorUndo, setSectorUndo] = useState<{ tickers: string[]; revision: number } | null>(null);
   const [quickAnalysis, setQuickAnalysis] = useState<{ revision: number; mode: QuickAnalysis } | null>(null);
   const generation = useRef(0);
+  const enrichmentGeneration = useRef(0);
   const selectionPending = useRef(false);
   const results = useRef<HTMLDivElement>(null);
   const revision = useRef(session?.revision);
   revision.current = session?.revision;
+  const resultRef = useRef<HomeResult | null>(null);
+  resultRef.current = result;
 
   // Returning to Home paints the last analysis of this revision before any request runs.
   useLayoutEffect(() => {
@@ -47,7 +53,10 @@ export default function HomePage() {
 
   useEffect(() => {
     generation.current++;
+    enrichmentGeneration.current++;
     setBusy(false);
+    setEnriching(false);
+    setEnrichmentError(null);
     setAnalysisError(null);
     return () => { generation.current++; };
   }, [session?.revision]);
@@ -83,7 +92,10 @@ export default function HomePage() {
         if (!active || request !== generation.current) return;
         if (saved && saved.revision === revision.current) {
           setRevisionCache(RESULT_CACHE_KEY, saved.revision, saved);
+          resultRef.current = saved;
           setResult(saved);
+          // A core artifact restored on remount resumes its pending enrichment under the same guards.
+          if (saved.enrichment?.state === "pending" && saved.requested_tickers.join(",") === session.selection.join(",")) void enrich(saved);
         } else if (!saved) {
           invalidateCache(RESULT_CACHE_KEY);
           setResult(null);
@@ -152,6 +164,8 @@ export default function HomePage() {
     setRetryAction(action);
     setBusy(true);
     setAnalysisError(null);
+    setEnriching(false);
+    setEnrichmentError(null);
     if (showResult) results.current?.scrollIntoView({ block: "nearest" });
     let refreshingSource = action === "source";
     if (refreshingSource) setMapNote(null);
@@ -159,15 +173,22 @@ export default function HomePage() {
       if (action === "source") {
         await refreshFundamentus();
         if (!isCurrent()) return;
-        setMapNote({ text: "Dados da Fundamentus atualizados." });
         refreshingSource = false;
-        if (result?.revision !== rev) return;
+        // A refresh with no displayed result for this revision only clears the cache.
+        if (result?.revision !== rev || !tickers.length) {
+          setMapNote({ text: "Cache da Fundamentus limpo" });
+          return;
+        }
+        setMapNote({ text: "Dados da Fundamentus atualizados." });
       }
       if (tickers.length) {
-        const value = await analyzeHome(tickers, rev);
-        if (isCurrent()) {
+        const value = await analyzeHome(tickers, rev, "core");
+        // A late response from another revision must never replace the analysis or the cache on screen.
+        if (isCurrent() && value.revision === rev) {
           setRevisionCache(RESULT_CACHE_KEY, value.revision, value);
+          resultRef.current = value;
           setResult(value);
+          if (value.enrichment?.state === "pending") void enrich(value);
         }
       }
     } catch (cause) {
@@ -179,6 +200,43 @@ export default function HomePage() {
     } finally {
       if (isCurrent()) setBusy(false);
     }
+  }
+
+  /**
+   * Second phase of the progressive Home request. The response may land after the user changed
+   * selection, revision or started a newer analysis, so it is applied only while this exact
+   * request, revision and artifact id are still the ones on screen.
+   */
+  async function enrich(base: HomeResult) {
+    const request = generation.current;
+    const rev = base.revision;
+    const targetId = base.id;
+    const tickers = base.requested_tickers;
+    const ticket = ++enrichmentGeneration.current;
+    const isCurrent = () => ticket === enrichmentGeneration.current && request === generation.current && rev === revision.current && resultRef.current?.id === targetId;
+    setEnriching(true);
+    setEnrichmentError(null);
+    try {
+      const value = await enrichHome(targetId, rev);
+      // Artifact id, revision and selection must all match before the response may replace state or cache.
+      const sameSelection = Array.isArray(value.requested_tickers) && value.requested_tickers.join(",") === tickers.join(",");
+      if (!isCurrent() || value.revision !== rev || value.id !== targetId || !sameSelection) return;
+      setRevisionCache(RESULT_CACHE_KEY, value.revision, value);
+      resultRef.current = value;
+      setResult(value);
+    } catch (cause) {
+      if (!isCurrent()) return;
+      setEnrichmentError((cause as Error).message);
+    } finally {
+      // The newest request owns the spinner: a superseded one must never clear it, the newest always does.
+      if (ticket === enrichmentGeneration.current) setEnriching(false);
+    }
+  }
+
+  function retryEnrichment() {
+    const current = resultRef.current;
+    if (!current || enriching || current.revision !== revision.current || current.enrichment?.state !== "pending") return;
+    void enrich(current);
   }
 
   async function favorite(ticker: string) {
@@ -230,7 +288,7 @@ export default function HomePage() {
       {analysisError && <Notice tone="negative">{analysisError}<button disabled={disabled} onClick={() => void run(retryAction)}>Tentar novamente</button></Notice>}
       {ready ? <>
         {ready.missing_tickers.length > 0 && <Notice tone="warning">Fundamentus indisponível para {ready.missing_tickers.join(", ")}.</Notice>}
-        <HomeResults ready={ready} selection={selection} />
+        <HomeResults ready={ready} selection={selection} enriching={enriching} enrichmentError={enrichmentError} onRetryEnrichment={retryEnrichment} />
         <div className="flow-links">
           <Link className="button-link" href="/portfolio">{selection.length === 1 ? "Montar carteira com esta ação" : "Montar carteira com estas ações"} <span aria-hidden="true">→</span></Link>
           <Link className="button-link" href="/screener">Encontrar mais ações <span aria-hidden="true">→</span></Link>
@@ -242,7 +300,7 @@ export default function HomePage() {
           onAction={() => void run("analyze")}
           busy={busy}
         />
-        <div className="is-stale" aria-busy={busy || undefined}><HomeResults ready={previous} selection={previous.requested_tickers} /></div>
+        <div className="is-stale" aria-busy={busy || undefined}><HomeResults ready={{ ...previous, enrichment: undefined }} selection={previous.requested_tickers} /></div>
       </> : <Pane title="Resultado da análise" className="pane-idle">
         {busy ? <Loading>Buscando indicadores, comparação setorial e preços-alvo para {selection.join(", ")}…</Loading>
           : !analysisError && <Idle>Consulte os indicadores e os preços-alvo da seleção acima.</Idle>}

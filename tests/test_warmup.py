@@ -103,3 +103,95 @@ def test_every_warm_task_runs_even_when_one_provider_fails(quiet_providers):
                           "get_treasury_history", "get_selic_rate", "get_benchmark_prices", "get_sector_peers",
                           "get_universe_changes"}
     assert all(not thread.name.startswith("warm-") for thread in threading.enumerate())
+
+
+# --- Low-priority Home shortcut warm-up -------------------------------------
+
+
+def test_home_shortcut_warmup_skips_fresh_entries_and_fetches_stale_ones(monkeypatch):
+    calls = []
+
+    class Fetcher:
+        def __call__(self, ticker):
+            calls.append(ticker)
+
+        def peek(self, ticker):
+            stamp = time.time() if ticker == "FRESH3" else time.time() - warmup.SHORTCUT_FRESH_SECONDS - 60
+            return (pd.DataFrame({"Empresa": [ticker]}), stamp)
+
+    summary = warmup.warm_home_shortcuts(tickers=("FRESH3", "STALE3"), yield_check=lambda: False,
+                                        fetcher=Fetcher())
+
+    assert calls == ["STALE3"]
+    assert summary == {"fetched": 1, "skipped": 1}
+
+
+def test_home_shortcut_warmup_yields_while_foreground_request_is_active(monkeypatch):
+    calls, observed = [], []
+
+    def fetcher(ticker):
+        calls.append(ticker)
+
+    fetcher.peek = lambda ticker: None
+
+    def busy():
+        observed.append(list(calls))
+        return len(observed) <= 2  # two busy polls, then idle
+
+    summary = warmup.warm_home_shortcuts(tickers=("AAA3",), yield_check=busy, pause=0, fetcher=fetcher)
+
+    assert observed[:2] == [[], []], "no fetch while a live request is active"
+    assert calls == ["AAA3"]
+    assert summary["fetched"] == 1
+
+
+def test_home_shortcut_warmup_can_be_disabled_for_benchmarks(monkeypatch):
+    monkeypatch.setenv("B3LAB_DISABLE_SHORTCUT_WARMUP", "1")
+    calls = []
+
+    summary = warmup.warm_home_shortcuts(tickers=("AAA3", "BBB4"), yield_check=lambda: False,
+                                        fetcher=lambda ticker: calls.append(ticker))
+
+    assert calls == []
+    assert summary == {"fetched": 0, "skipped": 0}
+
+
+def test_home_shortcut_warmup_never_crawls_rss_or_universe_history(monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("shortcut warm-up must stay on per-ticker details")
+
+    import utils.equity_history as equity_history
+    import utils.institutional_targets as institutional_targets
+
+    monkeypatch.setattr(warmup, "_market_headlines", unexpected)
+    monkeypatch.setattr(equity_history, "get_equity_history", unexpected)
+    monkeypatch.setattr(institutional_targets, "get_institutional_targets", unexpected)
+    fetched = []
+    monkeypatch.setattr(warmup.home_data, "warm_fundamentus_detail",
+                        lambda ticker: fetched.append(ticker), raising=False)
+    monkeypatch.setattr(warmup, "get_fundamentus_detail", unexpected)
+
+    warmup.warm_home_shortcuts(tickers=("AAA3", "BBB4"), yield_check=lambda: False)
+
+    assert fetched == ["AAA3", "BBB4"]
+
+
+def test_home_shortcut_warmup_uses_serial_warm_loader_and_yields_per_ticker(monkeypatch):
+    calls, busy_checks = [], []
+
+    def warm_detail(ticker):
+        calls.append(ticker)
+
+    def busy():
+        busy_checks.append(len(calls))
+        return False
+
+    monkeypatch.setattr(warmup.home_data, "warm_fundamentus_detail", warm_detail, raising=False)
+    monkeypatch.setattr(warmup, "get_fundamentus_detail",
+                        type("Peek", (), {"peek": staticmethod(lambda ticker: None)})())
+
+    summary = warmup.warm_home_shortcuts(tickers=("AAA3", "BBB4"), yield_check=busy)
+
+    assert calls == ["AAA3", "BBB4"]
+    assert busy_checks == [0, 1], "foreground activity is checked before every ticker"
+    assert summary == {"fetched": 2, "skipped": 0}

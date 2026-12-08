@@ -24,6 +24,7 @@ import math
 import os
 import re
 import threading
+import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -49,6 +50,8 @@ from utils.news import (
 logger = logging.getLogger(__name__)
 
 MAX_AGE_DAYS = 365
+RSS_MAX_AGE_DAYS = 180
+PARSER_VERSION = 1
 MAX_ITEMS_PER_TICKER = 12
 MAX_BODY_FETCHES_PER_TICKER = 4
 BODY_FETCH_BUDGET_SECONDS = 5.0
@@ -943,6 +946,15 @@ def _parse_yahoo_upgrades_downgrades(
     return rows
 
 
+def _rss_query(ticker: str) -> str:
+    return f'{ticker} "preço-alvo" when:180d'
+
+
+def _normalize_rss_query(query: str) -> str:
+    """Canonical RSS query used as the L1/L2 cache key."""
+    return " ".join(str(query or "").split())
+
+
 def _fetch_google_news_rss(query: str) -> bytes:
     url = (
         "https://news.google.com/rss/search?q="
@@ -954,27 +966,103 @@ def _fetch_google_news_rss(query: str) -> bytes:
         return response.read()
 
 
-@cache_data(ttl=21600)
-def _article_body_cached(link: str) -> str:
-    """Fetch and cache a publisher article body, resolving Google News links first."""
+_RSS_ROOTS = frozenset({"rss", "feed"})
+
+
+def _validate_rss_payload(raw: bytes) -> bytes:
+    """Reject malformed XML and HTML error pages before they reach the cache."""
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise ValueError("Google News RSS returned malformed XML") from exc
+    tag = root.tag if isinstance(root.tag, str) else ""
+    if tag.startswith("{"):
+        tag = tag.rsplit("}", 1)[-1]
+    if tag.lower() not in _RSS_ROOTS:
+        raise ValueError(f"Google News RSS returned unexpected root element {tag!r}")
+    return raw
+
+
+@cache_data(
+    ttl=3600,
+    persist=True,
+    max_entries=512,
+    namespace=f"{__name__}.google_news_rss",
+)
+def _fetch_google_news_rss_cached(normalized_query: str) -> bytes:
+    """Cache only valid public RSS/Atom payloads.
+
+    Transport/HTTP failures and malformed payloads raise out of the fetcher and
+    are therefore never stored, while a valid feed with zero items is an
+    ordinary cached success.
+    """
+    return _validate_rss_payload(_fetch_google_news_rss(normalized_query))
+
+
+@cache_data(
+    ttl=86400,
+    persist=True,
+    max_entries=1024,
+    namespace=f"{__name__}.google_news_url",
+    cache_if=bool,
+)
+def _resolve_google_news_url_cached(link: str) -> str:
+    """Resolve a Google News link once per input link, persisting successes."""
+    return resolve_google_news_url(link)
+
+
+@cache_data(
+    ttl=21600,
+    persist=True,
+    max_entries=512,
+    namespace=f"{__name__}.article_text",
+    cache_if=bool,
+)
+def _article_text_cached(url: str) -> str:
+    """Extract publisher text for one resolved URL, caching only valid text."""
+    try:
+        return extract_article_text(
+            url,
+            deadline=ARTICLE_FETCH_DEADLINE,
+            min_chars=BODY_MIN_CHARS,
+        )
+    except Exception as exc:
+        logger.debug("Article text unavailable for %s: %s", url, exc)
+        return ""
+
+
+def _article_body_cached(link: str, deadline: float | None = None) -> str:
+    """Resolve Google News links first, then reuse cached publisher article text.
+
+    ``deadline`` is a ``time.monotonic`` limit: it is checked before URL
+    resolution and again before the publisher extraction, so a slow resolution
+    that finishes too late never starts another HTTP request.
+    """
     url = str(link or "").strip()
     if not url:
         return ""
     try:
-        with _BODY_SEMAPHORE:
-            if google_news_article_id(url):
-                resolved = resolve_google_news_url(url)
-                if not resolved:
-                    return ""
-                url = resolved
-            return extract_article_text(
-                url,
-                deadline=ARTICLE_FETCH_DEADLINE,
-                min_chars=BODY_MIN_CHARS,
-            )
+        if google_news_article_id(url):
+            if deadline is not None and time.monotonic() >= deadline:
+                return ""
+            resolved = _resolve_google_news_url_cached(url)
+            if not resolved:
+                return ""
+            url = resolved
+        if deadline is not None and time.monotonic() >= deadline:
+            return ""
+        return _article_text_cached(url)
     except Exception as exc:
         logger.debug("Article body unavailable for %s: %s", url, exc)
         return ""
+
+
+def _clear_article_body_cache(include_l2: bool = False) -> None:
+    _article_text_cached.clear(include_l2=include_l2)
+    _resolve_google_news_url_cached.clear(include_l2=include_l2)
+
+
+_article_body_cached.clear = _clear_article_body_cache
 
 
 def _body_priority(entry: dict) -> tuple[int, dt.datetime]:
@@ -989,8 +1077,16 @@ def _enrich_entries_with_bodies(
     stock_currency: str,
     company_name: str | None,
     body_fetcher=None,
+    _deadline: float | None = None,
 ) -> None:
     """Fill missing numeric targets from a small, bounded set of article bodies."""
+    # The budget covers queueing *and* execution, so it starts before any work
+    # is submitted to the pool.
+    deadline = (
+        time.monotonic() + BODY_FETCH_BUDGET_SECONDS
+        if _deadline is None
+        else float(_deadline)
+    )
     numeric_institutions = {
         entry["parsed"]["institution"]
         for entry in entries
@@ -1025,17 +1121,30 @@ def _enrich_entries_with_bodies(
     selected = selected[:MAX_BODY_FETCHES_PER_TICKER]
 
     def fetch(entry: dict) -> str:
+        # Queued work that outlived the shared budget is skipped before it can
+        # take a semaphore permit or touch the network.
+        if time.monotonic() >= deadline:
+            return ""
         link = str(entry.get("link") or "")
         if not link.startswith(("http://", "https://")):
             return ""
         if body_fetcher is not None:
             return body_fetcher(link)
-        return _article_body_cached(link)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not _BODY_SEMAPHORE.acquire(timeout=remaining):
+            return ""
+        try:
+            if time.monotonic() >= deadline:
+                return ""
+            return _article_body_cached(link, deadline=deadline)
+        finally:
+            _BODY_SEMAPHORE.release()
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=_BODY_FETCH_WORKERS)
     try:
         futures = {pool.submit(fetch, entry): entry for entry in selected}
-        done, not_done = concurrent.futures.wait(futures, timeout=BODY_FETCH_BUDGET_SECONDS)
+        remaining = max(0.0, deadline - time.monotonic())
+        done, not_done = concurrent.futures.wait(futures, timeout=remaining)
         for pending in not_done:
             pending.cancel()
         for future in done:
@@ -1078,7 +1187,7 @@ def _parse_rss_institutional_targets(
     if not xml_data:
         return []
     now = now or dt.datetime.now(dt.timezone.utc)
-    cutoff = now - dt.timedelta(days=MAX_AGE_DAYS)
+    cutoff = now - dt.timedelta(days=RSS_MAX_AGE_DAYS)
     try:
         root = ET.fromstring(xml_data)
     except ET.ParseError:
@@ -1175,41 +1284,79 @@ def _parse_rss_institutional_targets(
     return result
 
 
-@cache_data(ttl=3600)
+class _Uncacheable(list):
+    """Result marker: keep this value out of the parsed-evidence cache."""
+
+
+def _cacheable_evidence(value) -> bool:
+    return not isinstance(value, _Uncacheable)
+
+
+@cache_data(
+    ttl=3600,
+    persist=True,
+    max_entries=512,
+    namespace=f"{__name__}.institutional_evidence.v{PARSER_VERSION}",
+    cache_if=_cacheable_evidence,
+)
 def _fetch_institutional_targets_cached(
     canonical: str,
-    resolved_currency: str,
-    resolved_company: str | None,
-    resolved_class: str,
+    _resolved_currency: str = "BRL",
+    _resolved_company: str | None = None,
+    _resolved_class: str = "acao_br",
 ) -> list[dict]:
+    """Raw institutional evidence keyed by ticker only.
+
+    Private parameters are ignored by ``cache_data``'s key, the parser version
+    lives in the namespace, and the live share price is never an input:
+    date/currency/plausibility/upside are applied when the evidence is served.
+    """
     items: list[dict] = []
+    transport_failed = False
     symbol = provider_symbol(canonical)
 
     # 1. Yahoo Finance structured analyst upgrades/downgrades (strong coverage for US/REITs).
-    if resolved_class != "acao_br":
+    if _resolved_class != "acao_br":
         try:
             frame = _fetch_yahoo_upgrades_downgrades(symbol)
-            items = _parse_yahoo_upgrades_downgrades(frame, canonical, None, resolved_currency)
+            items = _parse_yahoo_upgrades_downgrades(frame, canonical, None, _resolved_currency)
         except Exception as exc:
+            transport_failed = True
             logger.warning("Yahoo upgrades_downgrades unavailable for %s: %s", canonical, exc)
 
     # 2. Trusted Brazilian financial RSS reports for B3 equities.
-    if not items and resolved_class == "acao_br":
+    if not items and _resolved_class == "acao_br":
         try:
-            xml_data = _fetch_google_news_rss(f'{canonical} "preço-alvo" when:180d')
+            xml_data = _fetch_google_news_rss_cached(_normalize_rss_query(_rss_query(canonical)))
             fetch_bodies = os.environ.get(_BODY_FETCH_ENV, "1") != "0"
             items = _parse_rss_institutional_targets(
                 xml_data,
                 canonical,
                 None,
-                resolved_currency,
-                company_name=resolved_company,
+                _resolved_currency,
+                company_name=_resolved_company,
                 fetch_bodies=fetch_bodies,
             )
         except Exception as exc:
+            transport_failed = True
             logger.warning("Institutional target RSS unavailable for %s: %s", canonical, exc)
 
-    return items
+    # A transport failure is not evidence of "no targets": leave it uncached so
+    # the next call retries, while a successful empty search is cached normally.
+    return _Uncacheable(items) if transport_failed else items
+
+
+def _published_within_max_age(entry: dict, now: dt.datetime) -> bool:
+    """Re-check date eligibility because cached evidence can outlive its window."""
+    published = str(entry.get("published_at") or "").strip()
+    if not published:
+        return True
+    try:
+        day = dt.date.fromisoformat(published[:10])
+    except ValueError:
+        return True
+    max_age = MAX_AGE_DAYS if str(entry.get("source") or "") == "Yahoo Finance" else RSS_MAX_AGE_DAYS
+    return day >= (now - dt.timedelta(days=max_age)).date()
 
 
 def get_institutional_targets(
@@ -1227,7 +1374,7 @@ def get_institutional_targets(
     """
     canonical = str(ticker or "").strip().upper()
     if not canonical or is_synthetic_fixed_income(canonical):
-        return {"ticker": canonical, "items": [], "sources": []}
+        return {"ticker": canonical, "items": [], "sources": [], "failed": False}
 
     meta = asset_metadata(canonical)
     resolved_class = asset_class or meta["asset_class"]
@@ -1235,18 +1382,36 @@ def get_institutional_targets(
     resolved_company = company_name or meta.get("company")
     price = _positive(current_price)
 
-    raw_items = _fetch_institutional_targets_cached(
-        canonical, resolved_currency, resolved_company, resolved_class
-    )
+    call_with_freshness = getattr(_fetch_institutional_targets_cached, "call_with_freshness", None)
+    if call_with_freshness is None:  # plain test double without cache metadata
+        raw_items, evidence_meta = (
+            _fetch_institutional_targets_cached(
+                canonical, resolved_currency, resolved_company, resolved_class
+            ),
+            {},
+        )
+    else:
+        raw_items, evidence_meta = call_with_freshness(
+            canonical, resolved_currency, resolved_company, resolved_class
+        )
+    # A transport/parse failure is not the same as a successful empty search:
+    # keep the distinction in the output without changing the existing keys.
+    provider_failed = isinstance(raw_items, _Uncacheable) or bool(evidence_meta.get("error"))
+    now = dt.datetime.now(dt.timezone.utc)
     items: list[dict] = []
     for entry in raw_items:
         item = dict(entry)
-        target_price = item.get("target_price")
+        if not _published_within_max_age(item, now):
+            continue
+        target_price = _positive(item.get("target_price"))
+        item["target_price"] = target_price
         item_currency = str(item.get("currency") or resolved_currency).upper()
-        if (
+        if target_price is not None and item_currency != resolved_currency:
+            # Never compare a level quoted in another currency with this price.
+            item["upside"] = None
+        elif (
             target_price is not None
             and price is not None
-            and item_currency == resolved_currency
             and (target_price < price * 0.15 or target_price > price * 5.0)
         ):
             item["target_price"] = None
@@ -1262,13 +1427,75 @@ def get_institutional_targets(
         items.append(item)
 
     sources = list(dict.fromkeys(item["source"] for item in items if item.get("source")))
-    return {"ticker": canonical, "items": items, "sources": sources}
+    return {
+        "ticker": canonical,
+        "items": items,
+        "sources": sources,
+        "failed": provider_failed,
+    }
 
 
-def _clear_institutional_target_caches(*args, **kwargs) -> None:
-    _fetch_institutional_targets_cached.clear()
-    _article_body_cached.clear()
-    resolve_google_news_url.clear()
+def _call_clear(function, *args, include_l2: bool) -> None:
+    try:
+        function.clear(*args, include_l2=include_l2)
+    except TypeError:
+        function.clear(*args)
+
+
+def _normalize_target_tickers(tickers) -> list[str]:
+    queue: list = []
+    for entry in tickers:
+        if entry is None:
+            continue
+        if isinstance(entry, str):
+            queue.append(entry)
+        else:
+            queue.extend(entry)
+    normalized: list[str] = []
+    for entry in queue:
+        canonical = str(entry or "").strip().upper()
+        if canonical and canonical not in normalized:
+            normalized.append(canonical)
+    return normalized
+
+
+def clear_institutional_targets_for_tickers(tickers) -> None:
+    """Drop RSS discovery and parsed evidence for ``tickers`` only.
+
+    URL resolutions and publisher article text are keyed by link/URL and stay
+    valid, so a consensus refresh reuses them instead of refetching.
+    """
+    selected = _normalize_target_tickers((tickers,))
+    if not selected:
+        return
+    for ticker in selected:
+        _call_clear(
+            _fetch_google_news_rss_cached,
+            _normalize_rss_query(_rss_query(ticker)),
+            include_l2=True,
+        )
+        _call_clear(_fetch_institutional_targets_cached, ticker, include_l2=True)
+
+
+def _clear_institutional_target_caches(*tickers, include_l2: bool = True, **kwargs) -> None:
+    requested = list(tickers)
+    if kwargs.get("tickers") is not None:
+        requested.append(kwargs["tickers"])
+    if requested:
+        # An explicit selection never widens to a global clear, even when the
+        # iterable is empty: only the parameterless form clears everything.
+        for ticker in _normalize_target_tickers(requested):
+            _call_clear(
+                _fetch_google_news_rss_cached,
+                _normalize_rss_query(_rss_query(ticker)),
+                include_l2=include_l2,
+            )
+            _call_clear(_fetch_institutional_targets_cached, ticker, include_l2=include_l2)
+        return
+    _call_clear(_fetch_institutional_targets_cached, include_l2=include_l2)
+    _call_clear(_article_body_cached, include_l2=include_l2)
+    _call_clear(resolve_google_news_url, include_l2=include_l2)
+    _call_clear(_fetch_google_news_rss_cached, include_l2=include_l2)
 
 
 get_institutional_targets.clear = _clear_institutional_target_caches

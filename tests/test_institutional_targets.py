@@ -1,4 +1,6 @@
 import datetime as dt
+import email.utils
+import time
 
 import pandas as pd
 import pytest
@@ -487,7 +489,7 @@ def test_parse_rss_fetches_bodies_only_when_the_headline_lacks_a_price(monkeypat
     </channel></rss>"""
     calls = []
 
-    def fake_body(link):
+    def fake_body(link, deadline=None):
         calls.append(link)
         return "A XP elevou o preço-alvo da WEG (WEGE3) de R$ 50 para R$ 60."
 
@@ -514,7 +516,7 @@ def test_parse_rss_body_failure_degrades_to_headline_results(monkeypatch):
       </item>
     </channel></rss>"""
 
-    def failing_body(link):
+    def failing_body(link, deadline=None):
         raise RuntimeError("publisher unavailable")
 
     monkeypatch.setattr(it, "_article_body_cached", failing_body)
@@ -534,6 +536,21 @@ def test_institutional_target_clear_clears_body_and_resolver_caches(monkeypatch)
     monkeypatch.setattr(it.resolve_google_news_url, "clear", lambda: calls.append("resolve"))
     it.get_institutional_targets.clear()
     assert calls == ["fetch", "body", "resolve"]
+
+
+def test_empty_explicit_clear_is_a_noop_but_parameterless_clear_still_clears_all(monkeypatch):
+    calls = []
+    monkeypatch.setattr(it._fetch_institutional_targets_cached, "clear", lambda *a, **k: calls.append("fetch"))
+    monkeypatch.setattr(it._article_body_cached, "clear", lambda *a, **k: calls.append("body"))
+    monkeypatch.setattr(it.resolve_google_news_url, "clear", lambda *a, **k: calls.append("resolve"))
+    monkeypatch.setattr(it._fetch_google_news_rss_cached, "clear", lambda *a, **k: calls.append("rss"))
+
+    it.get_institutional_targets.clear([])
+    it.clear_institutional_targets_for_tickers([])
+    assert calls == [], "an explicit empty selection must never fall through to a global clear"
+
+    it.get_institutional_targets.clear()
+    assert calls == ["fetch", "body", "resolve", "rss"]
 
 
 def test_article_body_cached_resolves_google_news_and_uses_fetch_budget(monkeypatch):
@@ -766,3 +783,357 @@ def test_rss_body_enrichment_resolves_google_news_batchexecute_end_to_end(monkey
     assert items[0]["recommendation"] == "Neutro"
     assert items[0]["action"] == "Reduziu"
     assert items[0]["source"] == "Money Times"
+
+
+def _rss_item_xml(ticker, link, *, title=None, institution="XP", days_ago=1):
+    published = email.utils.format_datetime(
+        dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_ago)
+    )
+    title = title or f"{ticker}: {institution} eleva preco-alvo - InfoMoney"
+    return (
+        f'<item><title>{title}</title><link>{link}</link>'
+        f"<pubDate>{published}</pubDate>"
+        '<source url="https://www.infomoney.com.br">InfoMoney</source></item>'
+    )
+
+
+def _rss_xml(*items):
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<rss version="2.0"><channel>' + "".join(items) + "</channel></rss>"
+    ).encode("utf-8")
+
+
+def test_rss_transport_failure_is_not_cached_but_valid_empty_feed_is(monkeypatch):
+    query = it._normalize_rss_query(it._rss_query("WEGE3"))
+    calls = []
+
+    def failing(normalized):
+        calls.append(normalized)
+        raise OSError("network down")
+
+    it._fetch_google_news_rss_cached.clear(include_l2=True)
+    try:
+        monkeypatch.setattr(it, "_fetch_google_news_rss", failing)
+        with pytest.raises(OSError):
+            it._fetch_google_news_rss_cached(query)
+        with pytest.raises(OSError):
+            it._fetch_google_news_rss_cached(query)
+        assert calls == [query, query]
+
+        empty = b"<rss version='2.0'><channel/></rss>"
+        monkeypatch.setattr(it, "_fetch_google_news_rss", lambda value: empty)
+        assert it._fetch_google_news_rss_cached(query) == empty
+        monkeypatch.setattr(
+            it, "_fetch_google_news_rss", lambda value: b"<rss><channel><item/></channel></rss>"
+        )
+        assert it._fetch_google_news_rss_cached(query) == empty
+    finally:
+        it._fetch_google_news_rss_cached.clear(include_l2=True)
+
+
+def test_malformed_rss_error_page_is_not_cached_and_recovery_refetches(monkeypatch):
+    query = it._normalize_rss_query(it._rss_query("WEGE3"))
+    valid = b"<rss version='2.0'><channel/></rss>"
+    payloads = iter([b"<html><body>503 Service Unavailable</body></html>", valid])
+    calls = []
+
+    def fake_fetch(normalized):
+        calls.append(normalized)
+        return next(payloads)
+
+    it._fetch_google_news_rss_cached.clear(include_l2=True)
+    try:
+        monkeypatch.setattr(it, "_fetch_google_news_rss", fake_fetch)
+        with pytest.raises(ValueError):
+            it._fetch_google_news_rss_cached(query)
+        assert it._fetch_google_news_rss_cached(query) == valid
+        assert calls == [query, query], "the HTML error page must not be cached as an empty search"
+        assert it._fetch_google_news_rss_cached(query) == valid
+        assert calls == [query, query], "the recovered valid feed is cached"
+    finally:
+        it._fetch_google_news_rss_cached.clear(include_l2=True)
+
+
+def test_evidence_transport_failure_is_not_cached_but_empty_search_is(monkeypatch):
+    it._fetch_institutional_targets_cached.clear(include_l2=True)
+    it._fetch_google_news_rss_cached.clear(include_l2=True)
+    calls = []
+
+    def failing(query):
+        calls.append(query)
+        raise OSError("offline")
+
+    monkeypatch.setattr(it, "_fetch_google_news_rss", failing)
+    try:
+        assert it._fetch_institutional_targets_cached("WEGE3", "BRL", "WEG", "acao_br") == []
+        assert it._fetch_institutional_targets_cached("WEGE3", "BRL", "WEG", "acao_br") == []
+        assert len(calls) == 2, "a transport failure must not be cached as an empty search"
+
+        monkeypatch.setattr(it, "_fetch_google_news_rss", lambda query: b"<rss><channel/></rss>")
+        assert it._fetch_institutional_targets_cached("WEGE3", "BRL", "WEG", "acao_br") == []
+        # The successful empty search is cached even when the RSS entry is gone.
+        it._fetch_google_news_rss_cached.clear(include_l2=True)
+
+        def must_not_refetch(query):
+            raise AssertionError("cached empty search refetched RSS")
+
+        monkeypatch.setattr(it, "_fetch_google_news_rss", must_not_refetch)
+        assert it._fetch_institutional_targets_cached("WEGE3", "BRL", "WEG", "acao_br") == []
+    finally:
+        it._fetch_institutional_targets_cached.clear(include_l2=True)
+        it._fetch_google_news_rss_cached.clear(include_l2=True)
+
+
+def test_get_institutional_targets_preserves_provider_failure_status(monkeypatch):
+    it._fetch_institutional_targets_cached.clear(include_l2=True)
+    it._fetch_google_news_rss_cached.clear(include_l2=True)
+    try:
+        monkeypatch.setattr(
+            it,
+            "_fetch_google_news_rss",
+            lambda query: (_ for _ in ()).throw(OSError("offline")),
+        )
+        failed = it.get_institutional_targets("WEGE3", current_price=50.0, currency="BRL")
+        assert failed["failed"] is True
+        assert failed["items"] == []
+        assert failed["ticker"] == "WEGE3"
+        assert "sources" in failed
+
+        monkeypatch.setattr(it, "_fetch_google_news_rss", lambda query: b"<rss><channel/></rss>")
+        empty = it.get_institutional_targets("WEGE3", current_price=50.0, currency="BRL")
+        assert empty["failed"] is False
+        assert empty["items"] == []
+    finally:
+        it._fetch_institutional_targets_cached.clear(include_l2=True)
+        it._fetch_google_news_rss_cached.clear(include_l2=True)
+
+
+def test_body_fetch_deadline_starts_before_queueing_and_preserves_headline(monkeypatch):
+    now = dt.datetime.now(dt.timezone.utc)
+    xml = _rss_xml(_rss_item_xml("WEGE3", "https://www.infomoney.com.br/weg"))
+    calls = []
+    monkeypatch.setattr(it, "BODY_FETCH_BUDGET_SECONDS", 0.0)
+    monkeypatch.setattr(it, "_article_body_cached", lambda link, deadline=None: calls.append(link) or "corpo")
+
+    items = it._parse_rss_institutional_targets(
+        xml, "WEGE3", 50.0, "BRL", now=now, fetch_bodies=True
+    )
+
+    assert calls == []
+    assert len(items) == 1
+    assert items[0]["institution"] == "XP Investimentos"
+    assert items[0]["target_price"] is None
+    assert items[0]["action"] == "Elevou"
+
+
+def test_expired_queued_body_work_skips_semaphore_and_network(monkeypatch):
+    class ExplodingSemaphore:
+        def __enter__(self):
+            raise AssertionError("semaphore acquired after the deadline")
+
+        def __exit__(self, *exc_info):
+            return False
+
+    monkeypatch.setattr(it, "_BODY_SEMAPHORE", ExplodingSemaphore())
+    entries = [
+        {
+            "title": "WEGE3: XP eleva preco-alvo",
+            "link": "https://www.infomoney.com.br/weg",
+            "provider": "InfoMoney",
+            "published": dt.datetime.now(dt.timezone.utc),
+            "description": "",
+            "parsed": {
+                "ticker": "WEGE3",
+                "institution": "XP Investimentos",
+                "target_price": None,
+                "action": "Elevou",
+            },
+        }
+    ]
+
+    it._enrich_entries_with_bodies(
+        entries, "WEGE3", 50.0, "BRL", "WEG", _deadline=time.monotonic() - 1
+    )
+
+    assert entries[0]["parsed"]["action"] == "Elevou"
+
+
+def test_body_deadline_blocks_publisher_fetch_after_slow_url_resolution(monkeypatch):
+    link = "https://news.google.com/rss/articles/CBMiSLOW?oc=5"
+    monkeypatch.setattr(it, "google_news_article_id", lambda value: "CBMiSLOW")
+
+    def slow_resolve(value):
+        time.sleep(0.05)
+        return "https://www.infomoney.com.br/story"
+
+    monkeypatch.setattr(it, "_resolve_google_news_url_cached", slow_resolve)
+    monkeypatch.setattr(
+        it,
+        "_article_text_cached",
+        lambda url: (_ for _ in ()).throw(AssertionError("publisher fetched after deadline")),
+    )
+
+    assert it._article_body_cached(link, deadline=time.monotonic() + 0.01) == ""
+
+
+def test_body_fetch_waits_for_the_semaphore_only_until_the_deadline(monkeypatch):
+    class BusySemaphore:
+        def __init__(self):
+            self.timeouts = []
+
+        def acquire(self, timeout=None):
+            self.timeouts.append(timeout)
+            return False
+
+        def release(self):  # pragma: no cover - never reached
+            raise AssertionError("released without acquiring")
+
+    busy = BusySemaphore()
+    monkeypatch.setattr(it, "_BODY_SEMAPHORE", busy)
+    monkeypatch.setattr(
+        it,
+        "_article_body_cached",
+        lambda link, deadline=None: (_ for _ in ()).throw(AssertionError("network after timeout")),
+    )
+    entries = [{
+        "title": "WEGE3: XP eleva preco-alvo",
+        "link": "https://www.infomoney.com.br/weg",
+        "provider": "InfoMoney",
+        "published": dt.datetime.now(dt.timezone.utc),
+        "description": "",
+        "parsed": {
+            "ticker": "WEGE3",
+            "institution": "XP Investimentos",
+            "target_price": None,
+            "action": "Elevou",
+        },
+    }]
+    deadline = time.monotonic() + 0.5
+
+    it._enrich_entries_with_bodies(entries, "WEGE3", 50.0, "BRL", "WEG", _deadline=deadline)
+
+    assert busy.timeouts, "the body worker must try to acquire the semaphore"
+    assert 0 < busy.timeouts[0] <= 0.5, "the wait is bounded by the remaining deadline"
+
+
+def test_evidence_l2_restart_reapplies_plausibility_and_upside(monkeypatch, tmp_path):
+    monkeypatch.setenv("B3LAB_CACHE_DB", str(tmp_path / "cache.db"))
+    now = dt.datetime.now(dt.timezone.utc)
+    xml = _rss_xml(
+        _rss_item_xml(
+            "WEGE3",
+            "https://www.infomoney.com.br/weg",
+            title="WEGE3: XP eleva preco-alvo para R$ 60 - InfoMoney",
+        )
+    )
+    rss_calls = []
+
+    def fake_rss(query):
+        rss_calls.append(query)
+        return xml
+
+    monkeypatch.setattr(it, "_fetch_google_news_rss", fake_rss)
+    it._fetch_institutional_targets_cached.clear(include_l2=True)
+    it._fetch_google_news_rss_cached.clear(include_l2=True)
+    try:
+        first = it.get_institutional_targets("WEGE3", current_price=50.0, currency="BRL")
+        assert first["items"][0]["target_price"] == pytest.approx(60.0)
+        assert first["items"][0]["upside"] == pytest.approx(20.0)
+        assert len(rss_calls) == 1
+
+        # New process: L1 is empty, L2 survives, and the provider is now down.
+        it._fetch_institutional_targets_cached.clear()
+        monkeypatch.setattr(
+            it, "_fetch_google_news_rss", lambda query: (_ for _ in ()).throw(OSError("offline"))
+        )
+
+        second = it.get_institutional_targets("WEGE3", current_price=100.0, currency="BRL")
+        assert second["items"][0]["target_price"] == pytest.approx(60.0)
+        assert second["items"][0]["upside"] == pytest.approx(-40.0)
+        assert len(rss_calls) == 1
+
+        third = it.get_institutional_targets("WEGE3", current_price=500.0, currency="BRL")
+        assert third["items"][0]["target_price"] is None
+        assert third["items"][0]["upside"] is None
+        assert third["items"][0]["action"] == "Elevou"
+    finally:
+        it._fetch_institutional_targets_cached.clear(include_l2=True)
+        it._fetch_google_news_rss_cached.clear(include_l2=True)
+
+
+def test_selective_ticker_refresh_reuses_url_resolutions_and_article_bodies(monkeypatch):
+    now = dt.datetime.now(dt.timezone.utc)
+    links = {
+        "WEGE3": "https://news.google.com/rss/articles/CBMi" + "W" * 20 + "?oc=5",
+        "VALE3": "https://news.google.com/rss/articles/CBMi" + "V" * 20 + "?oc=5",
+    }
+    publishers = {
+        "WEGE3": "https://www.infomoney.com.br/weg",
+        "VALE3": "https://www.infomoney.com.br/vale",
+    }
+    by_link = {links[ticker]: publishers[ticker] for ticker in links}
+    by_ticker = {publishers[ticker]: ticker for ticker in publishers}
+    rss_calls = []
+    resolutions = []
+    extractions = []
+
+    def fake_rss(query):
+        rss_calls.append(query)
+        ticker = "WEGE3" if "WEGE3" in query else "VALE3"
+        return _rss_xml(_rss_item_xml(ticker, links[ticker]))
+
+    def fake_resolve(link):
+        resolutions.append(link)
+        return by_link.get(link, "")
+
+    def fake_extract(url, **kwargs):
+        extractions.append(url)
+        ticker = by_ticker.get(url, "WEGE3")
+        issuer = "WEG (WEGE3)" if ticker == "WEGE3" else "Vale (VALE3)"
+        return f"A XP elevou o preço-alvo da {issuer} de R$ 50 para R$ 60."
+
+    fake_resolve.clear = lambda *args, **kwargs: None
+    fake_extract.clear = lambda *args, **kwargs: None
+
+    it.get_institutional_targets.clear()
+    monkeypatch.setattr(it, "_fetch_google_news_rss", fake_rss)
+    monkeypatch.setattr(it, "resolve_google_news_url", fake_resolve)
+    monkeypatch.setattr(it, "extract_article_text", fake_extract)
+    try:
+        for ticker in ("WEGE3", "VALE3"):
+            it._fetch_institutional_targets_cached(ticker, "BRL", ticker, "acao_br")
+        assert len(rss_calls) == 2
+        assert len(resolutions) == 2
+        assert len(extractions) == 2
+
+        it.get_institutional_targets.clear(["WEGE3"])
+        it._fetch_institutional_targets_cached("WEGE3", "BRL", "WEGE3", "acao_br")
+        it._fetch_institutional_targets_cached("VALE3", "BRL", "VALE3", "acao_br")
+
+        assert len(rss_calls) == 3, "only the refreshed ticker rediscovers RSS"
+        assert len(resolutions) == 2, "URL resolution must be reused"
+        assert len(extractions) == 2, "publisher article text must be reused"
+    finally:
+        it.get_institutional_targets.clear()
+
+
+def test_article_text_cache_stores_only_valid_extraction(monkeypatch):
+    it._article_text_cached.clear(include_l2=True)
+    calls = []
+    monkeypatch.setattr(
+        it, "extract_article_text", lambda url, **kwargs: calls.append(url) or ""
+    )
+    try:
+        assert it._article_text_cached("https://example.com/empty") == ""
+        assert it._article_text_cached("https://example.com/empty") == ""
+        assert calls == ["https://example.com/empty", "https://example.com/empty"]
+
+        monkeypatch.setattr(
+            it, "extract_article_text", lambda url, **kwargs: calls.append(url) or "texto válido"
+        )
+        assert it._article_text_cached("https://example.com/valid") == "texto válido"
+        assert it._article_text_cached("https://example.com/valid") == "texto válido"
+        assert calls.count("https://example.com/valid") == 1
+    finally:
+        it._article_text_cached.clear(include_l2=True)

@@ -116,6 +116,13 @@ app = FastAPI(title="B3Lab", version="1.0.0", lifespan=lifespan)
 # behind a running analysis. Two is deliberate: these POSTs are CPU/IO-bound
 # and more concurrent copies only add contention.
 _capacity = asyncio.Semaphore(2)
+
+
+def analysis_capacity_path(path: str) -> bool:
+    """Whether a POST path runs an expensive analysis and must take a capacity slot."""
+    return path.endswith(("/analyze", "/run", "/restore", "/stress", "/enrich")) or path == "/api/news/refresh"
+
+
 # Shared market data with no owner state: answering them never needs a session,
 # so a first visit's parallel requests do not each mint their own cookie.
 PUBLIC_ROUTES = {("GET", "/api/universe"), ("GET", "/api/universe/search"), ("GET", "/api/universe/liquidity"),
@@ -181,7 +188,7 @@ async def owned_requests(request: Request, call_next):
         token = request.cookies.get(SESSION_COOKIE)
         ctx, issued = await asyncio.to_thread(resolve_session, token)
         request.state.session = ctx
-        expensive = request.url.path.endswith(("/analyze", "/run", "/restore", "/stress")) or request.url.path == "/api/news/refresh"
+        expensive = analysis_capacity_path(request.url.path)
         # Fast reads never reach this branch: only the analysis/refresh POSTs
         # above take a permit, so L1/L2 hits cannot stall behind them.
         if request.method == "POST" and expensive:

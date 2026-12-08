@@ -1372,8 +1372,14 @@ def _get_nasdaq_fundamentals(symbol: str, asset_class: str, currency: str) -> di
 
 def get_extra_asset_fundamentals(
     ticker: str, *, fii_table: pd.DataFrame | None = None, b3_stock: dict | None = None,
+    include_history: bool = True,
 ) -> dict[str, Any]:
-    """Load the market and fundamental data applicable to a non-Fundamentus asset."""
+    """Load the market and fundamental data applicable to a non-Fundamentus asset.
+
+    ``include_history=False`` lets a caller that centralizes equity-history
+    fetching (for example Home's progressive enrichment) skip the hidden call
+    while every other caller keeps the historical block by default.
+    """
     canonical = normalize_ticker(ticker)
     meta = b3_stock or asset_metadata(canonical)
     if canonical in TREASURY_TITLES:
@@ -1543,7 +1549,7 @@ def get_extra_asset_fundamentals(
     fund_profile = fund_data.yahoo_fund_block(info, asset_class, distribution_yield=raw_dy)
     if fund_profile:
         result["fund"] = fund_profile
-    if asset_class in EQUITY_CLASSES | {"reit"}:
+    if include_history and asset_class in EQUITY_CLASSES | {"reit"}:
         result["history"] = get_equity_history(canonical, symbol)
     return result
 
