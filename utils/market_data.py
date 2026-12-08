@@ -551,12 +551,18 @@ def get_fii_market_data() -> pd.DataFrame:
     response = _fetch_public_market_data("https://www.fundamentus.com.br/fii_resultado.php")
     columns = {"Papel": "ticker", "Segmento": "setor", "Cotação": "price",
                "P/VP": "pvp", "Dividend Yield": "dy", "Liquidez": "liq2m"}
+    optional_columns = {"Vacância Média": "vacancia"}
+    converters = {**dict.fromkeys(columns, str), **dict.fromkeys(optional_columns, str)}
     raw, *_ = pd.read_html(StringIO(response.content.decode("iso-8859-1")),
                            attrs={"id": "tabelaResultado"}, decimal=",", thousands=".",
-                           converters=dict.fromkeys(columns, str))
+                           converters=converters)
     if raw.empty or not columns.keys() <= set(raw.columns):
         raise ValueError("Fundamentus não retornou a tabela de FIIs esperada.")
-    frame = raw[list(columns)].rename(columns=columns)
+    selected = dict(columns)
+    for src, dest in optional_columns.items():
+        if src in raw.columns:
+            selected[src] = dest
+    frame = raw[list(selected)].rename(columns=selected)
     frame["ticker"] = frame["ticker"].str.strip().str.upper()
     frame = frame.loc[frame["ticker"].str.fullmatch(r"[A-Z0-9]{4}11", na=False)]
     if frame.empty:
@@ -564,6 +570,9 @@ def get_fii_market_data() -> pd.DataFrame:
     frame = frame.drop_duplicates("ticker").set_index("ticker")
     for column in ("price", "pvp", "dy"):
         frame[column] = clean_numeric_column(frame[column]).replace([math.inf, -math.inf], float("nan"))
+    if "vacancia" in frame.columns:
+        frame["vacancia"] = clean_numeric_column(frame["vacancia"]).replace([math.inf, -math.inf], float("nan"))
+        frame["vacancia"] = frame["vacancia"].where(frame["vacancia"].ge(0))
     frame["liq2m"] = clean_numeric_column(frame["liq2m"].str.replace(".", "", regex=False))
     frame["price"] = frame["price"].where(frame["price"].gt(0))
     frame["pvp"] = frame["pvp"].where(frame["pvp"].gt(0))
@@ -582,6 +591,13 @@ def _us_frame_has_fundamentals(frame: pd.DataFrame) -> bool:
     return any(column in frame.columns and frame[column].notna().any() for column in ("pl", "roe", "dy"))
 
 
+def _reit_frame_has_fundamentals(frame: pd.DataFrame) -> bool:
+    """Cache a REIT screen only when at least one valuation or yield column arrived."""
+    if frame is None or frame.empty:
+        return False
+    return any(column in frame.columns and frame[column].notna().any() for column in ("pvp", "dy"))
+
+
 def _missing_statement(info: dict) -> bool:
     has_earnings = info.get("trailingPE") is not None or info.get("trailingEps") is not None
     return not has_earnings or info.get("priceToBook") is None or info.get("returnOnEquity") is None
@@ -591,24 +607,23 @@ def _missing_dividend(info: dict) -> bool:
     return all(info.get(key) is None for key in _DIVIDEND_KEYS)
 
 
-@cache_data(ttl=900, stale=DAY_SECONDS, cache_if=_us_frame_has_fundamentals, persist=True)
-def get_us_market_data() -> pd.DataFrame:
-    """Load catalog US equities; ratios and margins stay fractions.
-
-    Authenticated Yahoo quotes and summaries are preferred. When they are
-    rejected, prices come from the public spark feed, trailing dividends from
-    the public chart, and P/L, P/VP, ROE, margins and EV/EBITDA from Nasdaq's
-    latest annual statements. A row says which of those filled it.
-    """
+def _fetch_us_class_market_data(
+    asset_class: str,
+    *,
+    empty_error: str,
+    default_source: str,
+    quote_error: str,
+) -> pd.DataFrame:
+    """Shared live Yahoo/Nasdaq fetcher for US equities (``acao_us``) and REITs (``reit``)."""
     from utils.assets import EXTRA_ASSETS_BY_TICKER, nasdaq_equity_indicators, yahoo_equity_screener_row
 
     entries = [
         (ticker, item)
         for ticker, item in EXTRA_ASSETS_BY_TICKER.items()
-        if item["asset_class"] == "acao_us" and item.get("yahoo_symbol")
+        if item["asset_class"] == asset_class and item.get("yahoo_symbol")
     ]
     if not entries:
-        raise ValueError("Nenhuma ação americana configurada no catálogo.")
+        raise ValueError(empty_error)
 
     yfd = yf.data.YfData()
     symbols = [item["yahoo_symbol"] for _, item in entries]
@@ -626,26 +641,26 @@ def get_us_market_data() -> pd.DataFrame:
                 if isinstance(sym, str) and sym in batch:
                     quotes[sym] = row
         except Exception:
-            logger.warning("Yahoo Finance US batch quote unavailable for offset=%d", offset, exc_info=True)
+            logger.warning("Yahoo Finance %s batch quote unavailable for offset=%d", asset_class, offset, exc_info=True)
 
     def _fetch_summary(symbol: str) -> tuple[str, dict]:
         try:
             payload = yfd.get_raw_json(
                 f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{symbol}",
-                params={"modules": "financialData,defaultKeyStatistics", "formatted": "false"},
+                params={"modules": "financialData,defaultKeyStatistics,summaryDetail,assetProfile", "formatted": "false"},
                 timeout=6,
             )
             results = (payload.get("quoteSummary") or {}).get("result") or []
             if not results or not isinstance(results[0], dict):
                 return symbol, {}
             merged = {}
-            for module in ("defaultKeyStatistics", "financialData"):
+            for module in ("defaultKeyStatistics", "financialData", "summaryDetail", "assetProfile"):
                 data = results[0].get(module)
                 if isinstance(data, dict):
                     merged.update({k: v for k, v in data.items() if v is not None})
             return symbol, merged
         except Exception:
-            logger.debug("Yahoo Finance US summary unavailable for %s", symbol, exc_info=True)
+            logger.debug("Yahoo Finance %s summary unavailable for %s", asset_class, symbol, exc_info=True)
             return symbol, {}
 
     with ThreadPoolExecutor(max_workers=min(10, max(1, len(symbols)))) as pool:
@@ -660,7 +675,7 @@ def get_us_market_data() -> pd.DataFrame:
     public_quotes = get_yahoo_quotes(missing_price) if missing_price else {}
     public_quotes = {sym: quote for sym, quote in public_quotes.items() if quote["currency"].upper() == "USD"}
     if public_quotes:
-        logger.info("Yahoo Finance US quotes: %d of %d symbols via public spark", len(public_quotes), len(symbols))
+        logger.info("Yahoo Finance %s quotes: %d of %d symbols via public spark", asset_class, len(public_quotes), len(symbols))
 
     def base_info(sym: str) -> dict:
         return {**quotes.get(sym, {}), **summaries.get(sym, {})}
@@ -694,7 +709,7 @@ def get_us_market_data() -> pd.DataFrame:
             combined["regularMarketPrice"] = usable_price(combined)
             stamp = _positive_number(quotes.get(sym, {}).get("regularMarketTime"))
             quote_date = _quote_date(stamp, quotes.get(sym, {}).get("exchangeTimezoneName")) if stamp is not None else None
-            source = "Yahoo Finance · Ações EUA"
+            source = default_source
         supplemented = False
         for key, value in (nasdaq_info.get(sym) or {}).items():
             if key in _NASDAQ_INDICATOR_KEYS and combined.get(key) is None and value is not None:
@@ -713,12 +728,40 @@ def get_us_market_data() -> pd.DataFrame:
             row.update(source=source, quote_date=quote_date)
             rows.append(row)
     if not rows:
-        raise ValueError("Yahoo Finance não retornou dados para as ações americanas.")
+        raise ValueError(quote_error)
     frame = pd.DataFrame(rows).set_index("ticker")
     frame.attrs["fetched_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     if nasdaq_rows:
         frame.attrs["source"] = "Yahoo Finance · cotação com atraso + Nasdaq · indicadores anuais"
     return frame
+
+
+@cache_data(ttl=900, stale=DAY_SECONDS, cache_if=_us_frame_has_fundamentals, persist=True)
+def get_us_market_data() -> pd.DataFrame:
+    """Load catalog US equities; ratios and margins stay fractions.
+
+    Authenticated Yahoo quotes and summaries are preferred. When they are
+    rejected, prices come from the public spark feed, trailing dividends from
+    the public chart, and P/L, P/VP, ROE, margins and EV/EBITDA from Nasdaq's
+    latest annual statements. A row says which of those filled it.
+    """
+    return _fetch_us_class_market_data(
+        "acao_us",
+        empty_error="Nenhuma ação americana configurada no catálogo.",
+        default_source="Yahoo Finance · Ações EUA",
+        quote_error="Yahoo Finance não retornou dados para as ações americanas.",
+    )
+
+
+@cache_data(ttl=900, stale=DAY_SECONDS, cache_if=_reit_frame_has_fundamentals, persist=True)
+def get_reit_market_data() -> pd.DataFrame:
+    """Load catalog US REITs from live Yahoo/Nasdaq feeds; ratios and yields stay fractions."""
+    return _fetch_us_class_market_data(
+        "reit",
+        empty_error="Nenhum REIT americano configurado no catálogo.",
+        default_source="Yahoo Finance · REITs EUA",
+        quote_error="Yahoo Finance não retornou dados para os REITs americanos.",
+    )
 
 
 def compute_target_upside(current_price, target_price):

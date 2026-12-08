@@ -4,7 +4,7 @@ import { MAX_SELECTION, type AssetClass, type Stock } from "../components/AppPro
 import { Change, stripQuote, tickerColor, useMarket } from "../components/Shell";
 import StockLogo from "../components/StockLogo";
 import { formatBrasilia, formatCompactValue, formatValue, Loading, Notice, Pane, relativeAge, ScrollX, useMedia, ValueText } from "../components/ui";
-import { quickTickers, quickTickersByClass, universeChanges, type HomeResult, type UniverseChanges } from "../lib/home";
+import { quickTickers, quickTickersByClass, SYNTHESIS_CLASSES, universeChanges, type Company, type HomeResult, type UniverseChanges } from "../lib/home";
 import { loadMarketNews, type MarketHeadline, type MarketNews, type MarketScope } from "../lib/marketNews";
 import { assetBadge } from "../lib/tickerSearch";
 import { nestedSquarify } from "../lib/treemap";
@@ -113,7 +113,14 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
   const companies = new Map(ready?.companies.map(company => [company.ticker, company]) ?? []);
   const units = new Map(ready?.comparison_indicators.map(item => [item.key, item.unit]) ?? []);
   const monitorIndicators = ([{key:"pl",label:"P/L"},{key:"roe",label:"ROE"},{key:"dy",label:"Proventos / preço"}]).filter(item => units.has(item.key));
-  const showSynthesis = ready?.companies.some(company => company.asset_class === "acao_br");
+  const showSynthesis = ready?.companies.some(company => SYNTHESIS_CLASSES.has(company.asset_class));
+  const synthesisTitle = (company: Company) => {
+    const parts = [`${company.synthesis.favorable_categories} de ${company.synthesis.categorias_validas} áreas principais favoráveis no setor`];
+    if (company.synthesis.low_confidence) parts.push("amostra reduzida (< 5 pares)");
+    const alertCount = company.synthesis.alerts?.filter(alert => alert.code !== "low_confidence").length ?? 0;
+    if (alertCount > 0) parts.push(`${alertCount} ${alertCount === 1 ? "alerta" : "alertas"}`);
+    return parts.join(" · ");
+  };
   const liquid = stocks.filter(stock => (!stock.asset_class || stock.asset_class === "acao_br") && stock.liquidity !== null).sort((a, b) => (b.liquidity ?? 0) - (a.liquidity ?? 0));
   const liquidKey = liquid.slice(0, 14).map(stock => stock.ticker).join(",");
   const quoteKey = useMemo(() => {
@@ -165,7 +172,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
           {ready ? <>
             {monitorIndicators.map(({key, label}) => <td className="num" data-label={label} key={key}>{company?.indicator_available[key] ? formatValue(company.indicators[key], units.get(key) ?? "number", 1) : "—"}</td>)}
             <td className="num" data-label="52 sem."><Range52 low={company?.market.low_52w ?? null} high={company?.market.high_52w ?? null} price={company?.market.price ?? null} currency={currency} priceUnit={priceUnit} /></td>
-            {showSynthesis && <td className="num" data-label="Sínt.">{company?.synthesis.categorias_validas ? <span className="synth" title={`${company.synthesis.favorable_categories} de ${company.synthesis.categorias_validas} áreas favoráveis no setor`}>{Array.from({ length: company.synthesis.categorias_validas }, (_, slot) => <i key={slot} data-on={slot < company.synthesis.favorable_categories} />)}</span> : <span className="muted">—</span>}</td>}
+            {showSynthesis && <td className="num" data-label="Sínt.">{company && SYNTHESIS_CLASSES.has(company.asset_class) && company.synthesis.categorias_validas ? <span className="synth" title={synthesisTitle(company)}>{Array.from({ length: company.synthesis.categorias_validas }, (_, slot) => <i key={slot} data-on={slot < company.synthesis.favorable_categories} />)}<span className="synth-count">{company.synthesis.favorable_categories}/{company.synthesis.categorias_validas}</span></span> : <span className="muted">—</span>}</td>}
             <td className="ell" data-label="Setor">{[company?.identity.sector, company?.identity.subsector].filter(Boolean).join(" · ") || stock?.sector || "Setor não informado"}</td>
           </> : <td className="num" data-label="Liq. 2m / Moeda">{stock?.liquidity == null ? <span className="muted">{currency}</span> : formatCompactValue(stock.liquidity, "money", 1, currency)}</td>}
           <td className="row-tools" data-label="Ações">

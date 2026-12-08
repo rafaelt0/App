@@ -53,9 +53,10 @@
 .pane-monitor .pane-body.is-flush > .pane-foot { margin: 0; }
 .r52 { position: relative; display: inline-block; width: 56px; height: 6px; border: 1px solid var(--border-strong); vertical-align: middle; }
 .r52 span { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--brand-primary); }
-.synth { display: inline-flex; gap: 2px; vertical-align: middle; }
+.synth { display: inline-flex; align-items: center; gap: 2px; vertical-align: middle; }
 .synth i { width: 8px; height: 8px; border: 1px solid var(--border-strong); }
 .synth i[data-on="true"] { border-color: var(--text-2); background: var(--text-2); }
+.synth-count { margin-left: 4px; color: var(--text-2); font: 500 11.5px/1 var(--sans); font-variant-numeric: var(--numeric); }
 .fav-list { margin: 0; padding: 0 0 4px; list-style: none; }
 .fav-list li { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto 22px; align-items: center; gap: 8px; height: var(--row); padding: 0 6px 0 10px; border-bottom: 1px solid var(--border-subtle); }
 .fav-list .ell { overflow: hidden; color: var(--text-2); font: 12.5px var(--sans); white-space: nowrap; text-overflow: ellipsis; }
@@ -183,7 +184,7 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 .inst-targets a { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-3); text-underline-offset: 2px; }
 .inst-targets a:hover { color: var(--brand-primary); text-decoration-color: var(--brand-primary); }
 .synth-table td { min-width: 124px; }
-.pctl { display: inline-flex; align-items: center; gap: 6px; }
+.pctl { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .pctl-track { position: relative; width: 52px; height: 6px; border: 1px solid var(--border-strong); }
 .pctl-track span { position: absolute; inset: 0 auto 0 0; background: var(--text-3); }
 .pctl.is-fav .pctl-track span { background: var(--text-2); }
@@ -192,6 +193,19 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 .pctl-verdict { color: var(--text-3); font-size: 11px; }
 .pctl.is-fav .pctl-verdict { color: var(--text); }
 .pctl.is-unfav .pctl-verdict { color: var(--warn); }
+.pctl-tag { padding: 1px 5px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--surface-muted); color: var(--text-2); font: 500 10.5px/1.3 var(--sans); white-space: nowrap; }
+.pctl-tag.is-warn { border-color: color-mix(in oklab, var(--warn) 40%, transparent); background: var(--accent-tint); color: var(--warn); }
+.synth-row-tag { margin-left: 6px; vertical-align: middle; }
+.synth-alerts { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+.synth-alert { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-default); border-left-width: 3px; border-radius: var(--radius-md); background: var(--surface-panel); color: var(--text-2); font: 12.5px/1.4 var(--sans); }
+.synth-alert.is-danger { border-color: color-mix(in oklab, var(--brand-danger) 28%, transparent); border-left-color: var(--brand-danger); background: var(--danger-tint); color: var(--text-primary); }
+.synth-alert.is-warning { border-color: color-mix(in oklab, var(--brand-accent) 28%, transparent); border-left-color: var(--brand-accent); background: var(--accent-tint); color: var(--text-primary); }
+.synth-alert.is-info { border-color: color-mix(in oklab, var(--brand-secondary) 28%, transparent); border-left-color: var(--brand-secondary); background: var(--secondary-tint); }
+.synth-alert-glyph { flex: none; font: 700 11.5px/1 var(--mono); }
+.synth-alert.is-danger .synth-alert-glyph { color: var(--brand-danger); }
+.synth-alert.is-warning .synth-alert-glyph { color: var(--brand-accent); }
+.synth-alert.is-info .synth-alert-glyph { color: var(--brand-secondary); }
+.synth-alert-tk { flex: none; color: var(--text-primary); font: 600 11.5px/1 var(--mono); letter-spacing: .02em; }
 .cmp { display: grid; gap: 4px; }
 .cmp-rows { display: grid; margin: 0; padding: 0; list-style: none; }
 .cmp-rows li { display: grid; grid-template-columns: 76px minmax(0, 1fr) 112px; gap: 10px; align-items: center; height: 32px; border-bottom: 1px solid var(--border-subtle); }

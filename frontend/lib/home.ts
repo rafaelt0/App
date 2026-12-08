@@ -26,7 +26,39 @@ export type Consensus = {
   has_institutional_targets?: boolean;
   institutional_sources?: string[];
 };
-type SynthesisDetail = {label:string;value:number;unit:"percent"|"multiple";median:number;mean:number;peers?:number;observations:number;percentile:number;percentile_raw?:number;verdict:string;category:string};
+export const SYNTHESIS_CLASSES = new Set<AssetClass>(["acao_br", "acao_us", "fii", "reit"]);
+export type SynthesisDetail = {
+  label: string;
+  value: number;
+  unit: "percent" | "multiple";
+  median: number;
+  mean: number;
+  peers?: number;
+  observations: number;
+  percentile: number;
+  percentile_raw?: number;
+  verdict: string;
+  category: string;
+  low_confidence?: boolean;
+  extreme?: boolean;
+  informational?: boolean;
+};
+export type SynthesisCategory = {
+  percentil: number;
+  percentil_exato?: number;
+  veredicto: string;
+  indicadores_validos: number;
+  min_peers?: number;
+  low_confidence?: boolean;
+  capped?: boolean;
+  cap_reason?: string | null;
+};
+export type SynthesisAlert = {
+  code: string;
+  severity: "danger" | "warning" | "info" | string;
+  metric?: string;
+  text: string;
+};
 type PriceUnit = "money" | "points";
 type ContractInfo = {symbol:string|null;expiry:string|null;unit:string|null;open_interest:number|null};
 type FundLeverage = {net_debt_to_ebitda:number|null;debt_to_market_cap:number|null};
@@ -63,7 +95,21 @@ export type Company = {
   indicator_available:Record<string,boolean>;
   metric_groups:Record<string,(Metric & {classification:string|null})[]>;
   health:{metrics:Metric[];diagnostics:{status:"negative"|"warning"|"positive";text:string}[]};
-  synthesis:{sector:string|null;categorias:Record<string,{percentil:number;percentil_exato?:number;veredicto:string;indicadores_validos:number}>;categorias_validas:number;indicadores_validos:number;favorable_categories:number;details:SynthesisDetail[]};
+  synthesis: {
+    eligible?: boolean;
+    asset_class?: AssetClass;
+    source?: string | null;
+    sector: string | null;
+    categorias: Record<string, SynthesisCategory>;
+    informational?: Record<string, SynthesisCategory>;
+    alerts?: SynthesisAlert[];
+    low_confidence?: boolean;
+    veredicto?: string;
+    categorias_validas: number;
+    indicadores_validos: number;
+    favorable_categories: number;
+    details: SynthesisDetail[];
+  };
 };
 /** Which tickers still owe history or institutional targets after the core payload was published. */
 export type EnrichmentState = {state:"pending"|"complete";history_tickers:string[];consensus_tickers:string[]};
