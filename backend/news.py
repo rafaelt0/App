@@ -23,11 +23,13 @@ from utils.cache import cache_data
 from utils.charts import CHART_DANGER, CHART_POSITIVE, CHART_SECONDARY, CHART_TEXT, apply_plotly_theme
 from utils.news import (
     NEWS_IMPORTANCE_LABELS, _article_url_key, aggregate_ticker_sentiment,
-    analise_sentimento_pln, build_international_news_query, build_news_query,
-    extract_article_text, has_scoring_evidence, is_international_news_asset,
-    is_relevant_company_news, is_trusted_international_news_source,
-    merge_shared_articles, parse_rss_items, rank_news_importance,
-    recent_rss_sample, sentiment_intensity, ticker_tone_rows,
+    analise_sentimento_pln, build_brazil_market_news_query,
+    build_global_market_news_query, build_international_news_query,
+    build_news_query, extract_article_text, has_scoring_evidence,
+    is_international_news_asset, is_relevant_company_news,
+    is_trusted_international_news_source, merge_shared_articles,
+    parse_rss_items, rank_news_importance, recent_rss_sample,
+    sentiment_intensity, ticker_tone_rows,
 )
 
 logger = logging.getLogger(__name__)
@@ -115,24 +117,64 @@ def _fetch_international_news(ticker):
     ]
 
 
-@cache_data(ttl=300, stale=3600, persist=True)
-def _market_headlines():
-    items = _fetch_news_query('(Ibovespa OR "bolsa brasileira" OR "Banco Central" OR Selic OR "mercado financeiro") when:2d')
-    now = dt.datetime.now(dt.timezone.utc)
-    cutoff = now - dt.timedelta(hours=48)
+MARKET_HEADLINES_PER_SCOPE = 6
+MARKET_SCOPES = ("brazil", "global")
+
+
+def _market_headline_items(items, scope, now, cutoff):
+    """Rank one feed's items inside the 48h window, deduplicated and tagged with their scope."""
+    seen = set()
     articles = []
     for item in items:
         if not cutoff <= item["published"] <= now:
             continue
+        identity = _article_url_key(item["link"]) or " ".join(item["title"].casefold().split())
+        if identity in seen:
+            continue
+        seen.add(identity)
         importance = rank_news_importance(item["title"], item.get("summary", ""))
-        identity = _article_url_key(item["link"]) or item["title"].casefold().strip()
-        articles.append({"id": hashlib.sha256(identity.encode()).hexdigest(),
+        articles.append({"id": hashlib.sha256(f"{scope}:{identity}".encode()).hexdigest(),
                          "title": item["title"], "link": _safe_link(item["link"]),
                          "provider": item["provider"] or "Fonte não informada",
-                         "published": item["published"].isoformat(),
+                         "published": item["published"].isoformat(), "scope": scope,
                          "importance_rank": importance, "importance_label": NEWS_IMPORTANCE_LABELS[importance]})
     articles.sort(key=lambda item: (item["importance_rank"], item["published"]), reverse=True)
-    return {"ok": True, "as_of": now.isoformat(), "window_hours": 48, "articles": articles[:12]}
+    return articles
+
+
+@cache_data(ttl=300, stale=3600, persist=True)
+def _market_headlines():
+    # Fetch sequentially to avoid simultaneous burst requests to news.google.com (HTTP 429).
+    fetchers = {
+        "brazil": lambda: _fetch_news_query(build_brazil_market_news_query()),
+        "global": lambda: _fetch_international_news_query(build_global_market_news_query()),
+    }
+    feeds = {}
+    for scope, fetch in fetchers.items():
+        try:
+            feeds[scope] = fetch()
+        except Exception:
+            logger.warning("Market headlines feed unavailable for %s", scope, exc_info=True)
+            feeds[scope] = None
+    if all(items is None for items in feeds.values()):
+        raise RuntimeError("Market headlines unavailable for every scope")
+    now = dt.datetime.now(dt.timezone.utc)
+    cutoff = now - dt.timedelta(hours=48)
+    sections = {}
+    for scope in MARKET_SCOPES:
+        items = feeds[scope]
+        sections[scope] = (
+            {"ok": False, "articles": []} if items is None else
+            {"ok": True, "articles": _market_headline_items(items, scope, now, cutoff)[:MARKET_HEADLINES_PER_SCOPE]}
+        )
+    # The flat list keeps snapshot/warmup consumers working; sections drive the UI.
+    combined = sorted(
+        (article for section in sections.values() for article in section["articles"]),
+        key=lambda item: (item["importance_rank"], item["published"]), reverse=True,
+    )
+    return {"ok": True, "as_of": now.isoformat(), "window_hours": 48,
+            "articles": combined[:len(MARKET_SCOPES) * MARKET_HEADLINES_PER_SCOPE],
+            "sections": sections}
 
 
 @router.post("/market")
