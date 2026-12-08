@@ -5,8 +5,8 @@ import { Diagnostics, ExportButton, formatBrasilia, formatValue, Metrics, Notice
 import { formatSynthesisPercentile } from "../lib/formatting";
 import { tickerColor } from "./Shell";
 import type { Column, Metric } from "./ui";
-import { fundColumns, globalColumns, marketColumns, treasuryColumns } from "../lib/home";
-import type { Company, HomeFreshness, HomeResult, InstitutionalTarget } from "../lib/home";
+import { fundColumns, globalColumns, marketColumns, SYNTHESIS_CLASSES, treasuryColumns } from "../lib/home";
+import type { Company, HomeFreshness, HomeResult, InstitutionalTarget, SynthesisCategory } from "../lib/home";
 
 type Props = { ready: HomeResult; selection: string[]; enriching?: boolean; enrichmentError?: string | null; onRetryEnrichment?: () => void };
 type TabContext = { ready: HomeResult; companies: Company[]; single: boolean; comparison: string; setComparison: (key: string) => void; setSelectedTab: (id: string) => void; color: (ticker: string) => string | undefined; enriching: boolean; enrichmentError: string | null; onRetryEnrichment?: () => void };
@@ -76,7 +76,7 @@ function EmptyCoverage({ title, detail }: { title: string; detail?: string }) {
 /** Source keys each Home section may use in `freshness.sources`; matching stays tolerant of backend labels. */
 const sectionSources: Record<string, string[]> = {
   fundamentos: ["fundamentals", "fundamentus", "fundamentus_detail"],
-  pares: ["peers", "sector_peers"],
+  pares: ["peers", "sector_peers", "us_sector_peers", "fii_sector_peers", "reit_sector_peers"],
   historico: ["history", "historico", "equity_history", "dividends"],
   "preco-alvo": ["consensus", "targets", "target", "institutional", "institutional_targets", "yahoo_targets", "yahoo_info", "preco-alvo"],
   mercado: ["market", "quotes", "quote", "prices", "price", "yahoo", "fundamentus"],
@@ -448,33 +448,103 @@ const resultTabs: ResultTab[] = [
       <p className="tab-foot">Alvos individuais: Yahoo Finance (upgrades/downgrades) para ações globais e REITs; relatórios de instituições repercutidos em veículos financeiros brasileiros para ações da B3. Valores em outra moeda (ex.: ADR em US$) não calculam potencial sobre a cotação em R$. Não constitui recomendação de investimento.</p>
     </>;
   } },
-  { id: "sintese", label: "Síntese", available: ({ ready }) => ready.companies.some(company => company.asset_class === "acao_br"), render: ({ companies }) => {
-    companies = companies.filter(company => company.asset_class === "acao_br");
-    const categories = Array.from(new Set(companies.flatMap(company => Object.keys(company.synthesis.categorias))));
+  { id: "sintese", label: "Síntese", available: ({ ready }) => ready.companies.some(company => SYNTHESIS_CLASSES.has(company.asset_class)), render: ({ companies }) => {
+    const eligible = companies.filter(company => SYNTHESIS_CLASSES.has(company.asset_class));
+    const coreOrder = ["Valuation", "Rentabilidade", "Crescimento", "Saúde Financeira", "Rendimentos", "Qualidade"];
+    const presentSet = new Set(eligible.flatMap(company => Object.keys(company.synthesis.categorias)));
+    const categories = [
+      ...coreOrder.filter(cat => presentSet.has(cat)),
+      ...Array.from(presentSet).filter(cat => !coreOrder.includes(cat)),
+    ];
+    const hasInfoDividends = eligible.some(company => Boolean(company.synthesis.informational?.Dividendos));
     const name = (category: string) => category === "Yield" ? "Dividendos" : category;
+    const classLabel = (assetClass: Company["asset_class"]) =>
+      assetClass === "acao_br" ? "Ação B3" : assetClass === "acao_us" ? "Ação EUA" : assetClass === "fii" ? "FII" : assetClass === "reit" ? "REIT" : assetClass;
+    const renderMeter = (label: string, entry: SynthesisCategory | undefined, informational = false) => {
+      if (!entry) return <span className="muted">—</span>;
+      const exact = entry.percentil_exato ?? entry.percentil;
+      const formatted = formatSynthesisPercentile(exact);
+      const tone = entry.veredicto === "Favorável" ? "fav" : entry.veredicto === "Desfavorável" ? "unfav" : "neutral";
+      const extras: string[] = [];
+      if (entry.capped) extras.push(entry.cap_reason ?? "teto prejuízo (limitado a Neutro)");
+      if (entry.low_confidence) extras.push(`amostra reduzida (${entry.min_peers ?? "< 5"} outros emissores)`);
+      if (informational) extras.push("informativo — não compõe Áreas fav.");
+      const extraText = extras.length ? ` · ${extras.join(" · ")}` : "";
+      const aria = `Mediana dos percentis de ${label}: ${formatted} (${entry.veredicto})${extraText}`;
+      const title = `Mediana dos percentis de ${entry.indicadores_validos} ${entry.indicadores_validos === 1 ? "indicador" : "indicadores"} em ${label}: ${formatted} (${entry.veredicto})${extraText}`;
+      return <span className={`pctl is-${tone}`} role="meter" aria-label={aria} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number(exact.toFixed(2))} title={title}>
+        <span className="pctl-track"><span style={{ width: `${Math.max(0, Math.min(100, exact))}%` }} /></span>
+        <span className="pctl-text">{formatted}</span>
+        <span className="pctl-verdict">{tone === "fav" ? "fav." : tone === "unfav" ? "desf." : "neutro"}</span>
+        {entry.capped && <span className="pctl-tag is-warn">teto prejuízo</span>}
+        {entry.low_confidence && <span className="pctl-tag">amostra red.</span>}
+      </span>;
+    };
+    const alerts = eligible.flatMap(company => (company.synthesis.alerts ?? []).map((alert, idx) => ({ ticker: company.ticker, key: `${company.ticker}-${alert.code}-${idx}`, alert })));
+    const sources = Array.from(new Set(eligible.map(company => company.synthesis.source).filter((src): src is string => Boolean(src))));
+    const sourceText = sources.length ? sources.join(" · ") : "Fundamentus";
     return <>
       <ScrollX label="Síntese setorial por ativo"><table className="grid synth-table">
-        <thead><tr><th scope="col">Ativo</th><th scope="col">Setor</th><th scope="col" className="num">Áreas fav.</th>{categories.map(category => <th scope="col" key={category} title={`Mediana dos percentis dos indicadores de ${name(category)}`}>{name(category)}</th>)}</tr></thead>
-        <tbody>{companies.map(company => <tr key={company.ticker}>
+        <thead><tr>
+          <th scope="col">Ativo</th>
+          <th scope="col">Classe</th>
+          <th scope="col">Setor</th>
+          <th scope="col" className="num">Áreas fav.</th>
+          {categories.map(category => <th scope="col" key={category} title={`Mediana dos percentis dos indicadores de ${name(category)}`}>{name(category)}</th>)}
+          {hasInfoDividends && <th scope="col" title="Dividend Yield frente ao setor — leitura complementar informativa; não entra em Áreas fav. de ações">Dividendos (info.)</th>}
+        </tr></thead>
+        <tbody>{eligible.map(company => <tr key={company.ticker}>
           <th scope="row">{company.ticker}</th>
+          <td data-label="Classe"><span className="asset-badge">{classLabel(company.asset_class)}</span></td>
           <td className="ell" data-label="Setor">{company.synthesis.sector ?? "Setor indisponível"}</td>
-          <td className="num" data-label="Áreas fav.">{company.synthesis.favorable_categories}/{company.synthesis.categorias_validas}</td>
-          {categories.map(category => {
-            const entry = company.synthesis.categorias[category];
-            if (!entry) return <td key={category} data-label={name(category)} className="muted">—</td>;
-            const exact = entry.percentil_exato ?? entry.percentil;
-            const formatted = formatSynthesisPercentile(exact);
-            const tone = entry.veredicto === "Favorável" ? "fav" : entry.veredicto === "Desfavorável" ? "unfav" : "neutral";
-            return <td key={category} data-label={name(category)}><span className={`pctl is-${tone}`} role="meter" aria-label={`Mediana dos percentis de ${name(category)}: ${formatted} (${entry.veredicto})`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number(exact.toFixed(2))} title={`Mediana dos percentis de ${entry.indicadores_validos} ${entry.indicadores_validos === 1 ? "indicador" : "indicadores"} em ${name(category)}: ${formatted} (${entry.veredicto})`}><span className="pctl-track"><span style={{ width: `${Math.max(0, Math.min(100, exact))}%` }} /></span><span className="pctl-text">{formatted}</span><span className="pctl-verdict">{tone === "fav" ? "fav." : tone === "unfav" ? "desf." : "neutro"}</span></span></td>;
-          })}
+          <td className="num" data-label="Áreas fav.">
+            {company.synthesis.favorable_categories}/{company.synthesis.categorias_validas}
+            {company.synthesis.low_confidence && <span className="pctl-tag synth-row-tag" title="Um ou mais pilares com menos de 5 outros emissores">amostra red.</span>}
+          </td>
+          {categories.map(category => <td key={category} data-label={name(category)}>{renderMeter(name(category), company.synthesis.categorias[category])}</td>)}
+          {hasInfoDividends && <td data-label="Dividendos (info.)">{renderMeter("Dividendos (info.)", company.synthesis.informational?.Dividendos, true)}</td>}
         </tr>)}</tbody>
       </table></ScrollX>
-      <p className="legend">Cada área exibe a mediana dos percentis dos seus indicadores (0 a 100; não é um percentil próprio da área no setor). Leitura pelos valores sem arredondamento: fav. favorável (≥ 70) · neutro (40 a &lt; 70) · desf. desfavorável (&lt; 40, em âmbar).</p>
-      {companies.filter(company => company.synthesis.categorias_validas < 2).map(company => <Notice key={company.ticker}>{company.ticker}: dados insuficientes para uma leitura setorial (são necessárias ao menos duas áreas com indicadores válidos e pelo menos 2 outros emissores do setor — 3 observações incluindo o ativo).</Notice>)}
-      {companies.map(company => company.synthesis.details.length ? <details className="disclosure" key={company.ticker}><summary>{company.ticker} · {company.synthesis.details.length} indicadores frente ao setor</summary>
-        <Table caption={`Indicadores de ${company.ticker} frente ao setor`} rowKey="label" columns={[{ key: "label", label: "Indicador" }, { key: "verdict", label: "Leitura" }, { key: "value", label: "Valor", unit: "number" }, { key: "unit", label: "Unid." }, { key: "median", label: "Mediana setor", unit: "number" }, { key: "mean", label: "Média aparada", unit: "number" }, { key: "percentile", label: "Percentil", unit: "number" }, { key: "peers", label: "Outros emissores", unit: "integer" }, { key: "observations", label: "Obs. (com ativo)", unit: "integer" }]} rows={company.synthesis.details.map(detail => ({ ...detail, unit: detail.unit === "percent" ? "%" : "×", peers: detail.peers ?? Math.max(0, detail.observations - 1), percentile: formatSynthesisPercentile(detail.percentile_raw ?? detail.percentile) }))} />
+      <p className="legend">Cada área exibe a mediana dos percentis dos seus indicadores (0 a 100; não é um percentil próprio da área no setor). Leitura pelos valores sem arredondamento: fav. favorável (≥ 70) · neutro (40 a &lt; 70) · desf. desfavorável (&lt; 40, em âmbar). Para ações, <strong>Dividendos (info.)</strong> é complementar e não penaliza empresas de crescimento ou recompra em Áreas fav.; para FIIs e REITs, <strong>Rendimentos</strong> é pilar principal. <strong>amostra red.</strong> sinaliza indicadores ou pilares com menos de 5 outros emissores no setor.</p>
+      {alerts.length > 0 && <ul className="synth-alerts" aria-label="Alertas da síntese setorial">{alerts.map(({ ticker, key, alert }) => {
+        const tone = alert.severity === "danger" ? "danger" : alert.severity === "warning" ? "warning" : "info";
+        const glyph = tone === "danger" ? "✕" : tone === "warning" ? "!" : "i";
+        return <li key={key} className={`synth-alert is-${tone}`}>
+          <span className="synth-alert-glyph" aria-hidden="true">{glyph}</span>
+          <span className="synth-alert-tk">{ticker}</span>
+          <span>{alert.text}</span>
+        </li>;
+      })}</ul>}
+      {eligible.filter(company => company.synthesis.categorias_validas < 2).map(company => <Notice key={company.ticker}>{company.ticker}: dados insuficientes para uma leitura setorial (são necessárias ao menos duas áreas principais com indicadores válidos e pelo menos 2 outros emissores do setor — 3 observações incluindo o ativo).</Notice>)}
+      {eligible.map(company => company.synthesis.details.length ? <details className="disclosure" key={company.ticker}><summary>{company.ticker} · {company.synthesis.details.length} indicadores frente ao setor</summary>
+        <Table caption={`Indicadores de ${company.ticker} frente ao setor`} rowKey="label" columns={[
+          { key: "label", label: "Indicador" },
+          { key: "area", label: "Área" },
+          { key: "verdict", label: "Leitura" },
+          { key: "value", label: "Valor", unit: "number" },
+          { key: "unit", label: "Unid." },
+          { key: "median", label: "Mediana setor", unit: "number" },
+          { key: "mean", label: "Média aparada", unit: "number" },
+          { key: "percentile", label: "Percentil", unit: "number" },
+          { key: "peers", label: "Outros emissores", unit: "integer" },
+          { key: "observations", label: "Obs. (com ativo)", unit: "integer" },
+          { key: "notes", label: "Notas" },
+        ]} rows={company.synthesis.details.map(detail => {
+          const notes: string[] = [];
+          if (detail.extreme) notes.push("Múltiplo extremo (≥ 500×)");
+          if (detail.low_confidence) notes.push("Amostra reduzida (< 5 pares)");
+          if (detail.informational) notes.push("Informativo");
+          return {
+            ...detail,
+            area: detail.informational ? `${detail.category} (info.)` : detail.category,
+            unit: detail.unit === "percent" ? "%" : "×",
+            peers: detail.peers ?? Math.max(0, detail.observations - 1),
+            percentile: formatSynthesisPercentile(detail.percentile_raw ?? detail.percentile),
+            notes: notes.length ? notes.join(" · ") : "—",
+          };
+        })} />
       </details> : null)}
-      <p className="tab-foot">Percentil é a proporção de outros emissores do mesmo setor superados no indicador (empates exatos contam pela metade); &ldquo;Outros emissores&rdquo; é o denominador do percentil, enquanto &ldquo;Obs. (com ativo)&rdquo; inclui a própria empresa na mediana e na média aparada (10% em cada ponta). Cada emissor entra uma vez por setor e indicador, pela classe mais líquida (desempate determinístico por ticker). Valores exibidos são arredondados para leitura e não implicam empate exato; a classificação usa os percentis sem arredondamento. Fonte: Fundamentus. Síntese meramente descritiva — não constitui recomendação de investimento.</p>
+      <p className="tab-foot">Percentil é a proporção de outros emissores do mesmo mercado e setor superados no indicador (empates exatos contam pela metade); &ldquo;Outros emissores&rdquo; é o denominador do percentil, enquanto &ldquo;Obs. (com ativo)&rdquo; inclui o próprio ativo na mediana e na média aparada (10% em cada ponta). Cada emissor entra uma vez por setor e indicador, pela classe mais líquida (desempate determinístico por ticker). Valores exibidos são arredondados para leitura e não implicam empate exato; a classificação usa os percentis sem arredondamento. Fontes: {sourceText}. Síntese meramente descritiva — não constitui recomendação de investimento.</p>
     </>;
   } },
 ];

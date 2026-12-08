@@ -20,6 +20,18 @@ def home_api(monkeypatch):
     monkeypatch.setattr(home, "get_listed_stocks", lambda: universe)
     monkeypatch.setattr(home, "get_yahoo_quotes", lambda symbols: {})
     monkeypatch.setattr(home, "get_extra_asset_fundamentals", lambda ticker, **kwargs: {"available": False})
+    monkeypatch.setattr(
+        home, "get_us_sector_peers",
+        lambda: (pd.DataFrame(), pd.DataFrame(columns=["Ticker", "Setor"]), "Yahoo Finance · Ações EUA"),
+    )
+    monkeypatch.setattr(
+        home, "get_fii_sector_peers",
+        lambda: (pd.DataFrame(), pd.DataFrame(columns=["Ticker", "Setor"]), "Fundamentus · FIIs"),
+    )
+    monkeypatch.setattr(
+        home, "get_reit_sector_peers",
+        lambda: (pd.DataFrame(), pd.DataFrame(columns=["Ticker", "Setor"]), "Yahoo Finance · REITs EUA"),
+    )
     app = FastAPI()
 
     @app.middleware("http")
@@ -192,12 +204,14 @@ def test_sector_percentiles_ties_and_minimum_observations():
     peers = pd.DataFrame({"PL": [1, 2, 3, 4], "ROE": [.4, .3, .2, .1], "Div_Yield": [.1, .1, .05, .02]}, index=universe.Ticker)
     result = home.build_analysis(pd.DataFrame({"Setor": ["Outro setor da fonte"]}, index=["AAA3"]), peers, ["AAA3"], universe)["companies"][0]["synthesis"]
     assert result["sector"] == "Máquinas"
-    # AAA3 is best on P/L and ROE; its DY ties BBB3 and beats CCC3 and DDD3: (2 + 0.5) / 3.
-    assert result["favorable_categories"] == 3
+    # AAA3 is best on P/L and ROE (2 core pillars); DY is informational for equities and ties BBB3: (2 + 0.5) / 3.
+    assert result["favorable_categories"] == 2
+    assert result["categorias_validas"] == 2
     assert result["categorias"]["Valuation"]["percentil"] == 100
-    assert result["categorias"]["Yield"]["percentil"] == 83.3
-    yield_detail = next(detail for detail in result["details"] if detail["category"] == "Yield")
+    assert result["informational"]["Dividendos"]["percentil"] == 83.3
+    yield_detail = next(detail for detail in result["details"] if detail["category"] == "Dividendos")
     assert yield_detail["value"] == 10 and yield_detail["observations"] == 4
+    assert yield_detail["informational"] is True
     insufficient = home.build_analysis(pd.DataFrame({"Setor": ["Máquinas"]}, index=["AAA3"]), peers.iloc[:2], ["AAA3"], universe)["companies"][0]["synthesis"]
     assert insufficient["categorias_validas"] == 0 and insufficient["details"] == []
 
@@ -213,6 +227,7 @@ def test_build_analysis_abstains_from_all_market_fallback_for_missing_sector_pee
         {
             "PL": [5.0, 6.0, 0.0, None, 15.0, 20.0, 25.0, 30.0],
             "ROE": [0.30, 0.24, 0.16, 0.08, 0.50, 0.60, 0.70, 0.80],
+            "Cres_Rec_5a": [0.20, 0.15, 0.10, 0.05, 0.25, 0.30, 0.35, 0.40],
             "Div_Yield": [0.09, 0.08, 0.04, 0.02, 0.20, 0.25, 0.30, 0.35],
         },
         index=universe["Ticker"],
@@ -231,8 +246,9 @@ def test_build_analysis_abstains_from_all_market_fallback_for_missing_sector_pee
     assert solo["favorable_categories"] == 0
 
     sida = companies["SIDA3"]
-    assert set(sida["categorias"]) == {"Rentabilidade", "Yield"}
-    assert [detail["label"] for detail in sida["details"]] == ["ROE (%)", "Div. Yield (%)"]
+    assert set(sida["categorias"]) == {"Rentabilidade", "Crescimento"}
+    assert "Dividendos" in sida["informational"]
+    assert [detail["label"] for detail in sida["details"]] == ["ROE (%)", "Cresc. Receita (%)", "Div. Yield (%)"]
     assert all(detail["observations"] == 3 for detail in sida["details"])
     assert sida["favorable_categories"] == 2
     assert sida["veredicto"] == "ATRATIVO"
@@ -1160,3 +1176,211 @@ def test_home_enrich_takes_an_analysis_capacity_slot():
     assert api_module.analysis_capacity_path("/api/home/abc123/enrich")
     assert api_module.analysis_capacity_path("/api/home/analyze")
     assert not api_module.analysis_capacity_path("/api/home/abc123/fundamentals.csv")
+
+
+def test_mixed_multi_asset_synthesis_via_api(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    ctx.selection = ["AAA3", "NVDA", "HGLG11", "O", "BOVA11"]
+
+    b3_universe = pd.DataFrame({
+        "Ticker": ["AAA3", "BBB4", "CCC3", "DDD3", "EEE3", "FFF3"],
+        "Setor": ["Indústria"] * 6,
+    })
+    monkeypatch.setattr(home, "get_listed_stocks", lambda: b3_universe)
+
+    b3_detail = pd.DataFrame({
+        "Empresa": ["Indústria A"], "Setor": ["Indústria"], "Subsetor": ["Máquinas"],
+        "Cotacao": ["20,00"], "PL": ["1000"], "PVP": ["150"], "ROE": ["25,00%"],
+        "Div_Yield": ["5,00%"], "Cres_Rec_5a": ["15,00%"],
+        "Div_Liq_Patrim": ["50"], "Liquidez_Corr": ["250"],
+    }, index=["AAA3"])
+    monkeypatch.setattr(home, "get_fundamentus_data", lambda tickers: b3_detail)
+
+    b3_peers = pd.DataFrame({
+        "PL": [10.0, 12.0, 15.0, 18.0, 20.0, 22.0],
+        "ROE": [0.25, 0.20, 0.18, 0.15, 0.12, 0.10],
+        "Cres_Rec_5a": [0.15, 0.12, 0.10, 0.08, 0.06, 0.04],
+        "Div_Liq_Patrim": [0.5, 0.8, 1.0, 1.2, 1.5, 2.0],
+        "Div_Yield": [0.05, 0.04, 0.03, 0.02, 0.01, 0.06],
+    }, index=b3_universe["Ticker"])
+    monkeypatch.setattr(home, "get_sector_peers", lambda: b3_peers)
+
+    us_peers = pd.DataFrame({
+        "PL": [20.0, 25.0, 30.0, 35.0, 40.0, 45.0],
+        "ROE": [0.45, 0.35, 0.30, 0.25, 0.20, 0.15],
+        "Cres_Rec_5a": [0.50, 0.20, 0.15, 0.12, 0.08, 0.05],
+        "Div_Liq_Patrim": [-0.1, 0.2, 0.5, 0.8, 1.0, 1.2],
+        "Div_Yield": [0.0, 0.01, 0.02, 0.025, 0.03, 0.04],
+    }, index=["NVDA", "MSFT", "AAPL", "GOOGL", "META", "AVGO"])
+    us_univ = pd.DataFrame({"Ticker": list(us_peers.index), "Setor": ["Tecnologia"] * len(us_peers)})
+    monkeypatch.setattr(home, "get_us_sector_peers", lambda: (us_peers, us_univ, "Yahoo Finance · Ações EUA"))
+
+    fii_peers = pd.DataFrame({
+        "PVP": [0.85, 0.92, 0.98, 1.02, 1.08, 1.15],
+        "Div_Yield": [0.11, 0.10, 0.095, 0.09, 0.085, 0.08],
+        "Vacancia": [0.02, 0.04, 0.06, 0.08, 0.10, 0.12],
+    }, index=["HGLG11", "BTLG11", "XPLG11", "BRCO11", "LVBI11", "VILG11"])
+    fii_univ = pd.DataFrame({"Ticker": list(fii_peers.index), "Setor": ["Logística"] * len(fii_peers)})
+    monkeypatch.setattr(home, "get_fii_sector_peers", lambda: (fii_peers, fii_univ, "Fundamentus · FIIs"))
+
+    reit_peers = pd.DataFrame({
+        "PVP": [1.10, 1.30, 1.50, 1.70, 1.90, 2.10],
+        "Div_Yield": [0.06, 0.05, 0.045, 0.04, 0.035, 0.03],
+    }, index=["O", "NNN", "ADC", "WPC", "EPRT", "SRC"])
+    reit_univ = pd.DataFrame({"Ticker": list(reit_peers.index), "Setor": ["Varejo"] * len(reit_peers)})
+    monkeypatch.setattr(home, "get_reit_sector_peers", lambda: (reit_peers, reit_univ, "Yahoo Finance · REITs EUA"))
+
+    extra_map = {
+        "NVDA": {
+            "available": True, "asset_class": "acao_us", "source": "Yahoo Finance",
+            "company": "NVIDIA", "sector": "Tecnologia (EUA)", "currency": "USD",
+            "price": 120.0, "indicators": {"pl": 20.0, "roe": 45.0, "dy": 0.0, "growth": 50.0},
+            "health": {"debt_equity": -0.1, "current_ratio": 3.0},
+        },
+        "HGLG11": {
+            "available": True, "asset_class": "fii", "source": "Fundamentus · FIIs",
+            "company": "CSHG Logística", "sector": "Logística", "currency": "BRL",
+            "price": 160.0, "indicators": {"pvp": 0.85, "dy": 11.0},
+        },
+        "O": {
+            "available": True, "asset_class": "reit", "source": "Yahoo Finance",
+            "company": "Realty Income", "sector": "REIT · Varejo", "currency": "USD",
+            "price": 55.0, "indicators": {"pvp": 1.10, "dy": 6.0},
+        },
+        "BOVA11": {
+            "available": True, "asset_class": "etf", "source": "Yahoo Finance",
+            "company": "iShares Ibovespa", "sector": "ETF Brasil", "currency": "BRL",
+            "price": 125.0, "indicators": {"dy": 0.0},
+        },
+    }
+    monkeypatch.setattr(home, "get_extra_asset_fundamentals", lambda ticker, **kwargs: extra_map[ticker])
+
+    response = client.post("/api/home/analyze", json={"tickers": ctx.selection, "revision": 0, "mode": "core"})
+    assert response.status_code == 200, response.text
+    by_ticker = {c["ticker"]: c["synthesis"] for c in response.json()["companies"]}
+
+    assert by_ticker["AAA3"]["eligible"] is True
+    assert by_ticker["AAA3"]["source"] == "Fundamentus"
+    assert by_ticker["AAA3"]["categorias_validas"] == 4
+    assert by_ticker["AAA3"]["favorable_categories"] == 4
+    assert "Dividendos" in by_ticker["AAA3"]["informational"]
+
+    # US growth stock with 0% DY: Dividendos is informational only and never penalizes core count.
+    nvda = by_ticker["NVDA"]
+    assert nvda["eligible"] is True
+    assert nvda["asset_class"] == "acao_us"
+    assert nvda["source"] == "Yahoo Finance · Ações EUA"
+    assert nvda["categorias_validas"] == 4
+    assert nvda["favorable_categories"] == 4
+    assert "Dividendos" not in nvda["categorias"]
+    assert nvda["informational"]["Dividendos"]["veredicto"] == "Desfavorável"
+    assert nvda["low_confidence"] is False
+
+    # FII uses real-estate core pillars (Valuation, Rendimentos, Qualidade).
+    fii = by_ticker["HGLG11"]
+    assert fii["eligible"] is True
+    assert fii["source"] == "Fundamentus · FIIs"
+    assert set(fii["categorias"]) == {"Valuation", "Rendimentos", "Qualidade"}
+    assert fii["favorable_categories"] == 3
+    assert fii["informational"] == {}
+
+    # REIT uses real-estate core pillars (Valuation, Rendimentos).
+    reit = by_ticker["O"]
+    assert reit["eligible"] is True
+    assert reit["source"] == "Yahoo Finance · REITs EUA"
+    assert set(reit["categorias"]) == {"Valuation", "Rendimentos"}
+    assert reit["favorable_categories"] == 2
+
+    # ETF is not eligible for sector synthesis.
+    etf = by_ticker["BOVA11"]
+    assert etf["eligible"] is False
+    assert etf["categorias"] == {}
+    assert etf["veredicto"] == "DADOS INSUFICIENTES"
+
+
+def test_dynamic_us_stock_injected_into_live_us_peers(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    ctx.selection = ["PLTR"]
+
+    us_peers = pd.DataFrame({
+        "PL": [25.0, 30.0, 35.0, 40.0, 45.0],
+        "PSR": [6.0, 8.0, 10.0, 12.0, 14.0],
+        "ROE": [0.10, 0.15, 0.20, 0.25, 0.30],
+        "Cres_Rec_5a": [0.05, 0.08, 0.12, 0.15, 0.18],
+        "Div_Liq_Patrim": [0.2, 0.4, 0.6, 0.8, 1.0],
+        "Div_Yield": [0.01, 0.015, 0.02, 0.025, 0.03],
+    }, index=["MSFT", "AAPL", "ORCL", "CRM", "ADBE"])
+    us_univ = pd.DataFrame({"Ticker": list(us_peers.index), "Setor": ["Tecnologia (EUA)"] * len(us_peers)})
+    monkeypatch.setattr(home, "get_us_sector_peers", lambda: (us_peers, us_univ, "Yahoo Finance · Ações EUA"))
+
+    monkeypatch.setattr(
+        home, "get_extra_asset_fundamentals",
+        lambda ticker, **kwargs: {
+            "available": True, "asset_class": "acao_us", "source": "Yahoo Finance",
+            "company": "Palantir Technologies", "sector": "Technology", "currency": "USD",
+            "price": 60.0,
+            "indicators": {"pl": 20.0, "psr": 5.0, "roe": 35.0, "growth": 30.0, "dy": 0.0},
+            "health": {"debt_equity": -0.3, "current_ratio": 4.0},
+        },
+    )
+
+    response = client.post("/api/home/analyze", json={"tickers": ["PLTR"], "revision": 0, "mode": "core"})
+    assert response.status_code == 200, response.text
+    synth = response.json()["companies"][0]["synthesis"]
+    assert synth["eligible"] is True
+    assert synth["sector"] == "Tecnologia (EUA)"
+    assert synth["categorias_validas"] == 4
+    assert synth["favorable_categories"] == 4
+    assert synth["veredicto"] == "ATRATIVO"
+    assert "Dividendos" in synth["informational"]
+    labels = {d["label"] for d in synth["details"]}
+    assert {"P/L", "PSR", "ROE (%)", "Cresc. Receita (%)", "Dív. Líq./PL", "Div. Yield (%)"} <= labels
+
+
+def test_loss_making_valuation_cap_low_confidence_and_alerts():
+    universe = pd.DataFrame({"Ticker": ["LOSS3", "VARA3", "VARB3", "VARC3"], "Setor": ["Varejo"] * 4})
+    peers = pd.DataFrame({
+        "PL": [-10.0, 12.0, 15.0, 18.0],
+        "PVP": [0.5, 2.0, 2.5, 3.0],
+        "ROE": [0.30, 0.20, 0.15, 0.10],
+        "Div_Yield": [0.0, 0.03, 0.04, 0.05],
+    }, index=universe["Ticker"])
+    raw = pd.DataFrame({"Setor": ["Varejo"]}, index=["LOSS3"])
+
+    synth = home.build_analysis(raw, peers, ["LOSS3"], universe)["companies"][0]["synthesis"]
+    val = synth["categorias"]["Valuation"]
+    assert val["veredicto"] == "Neutro"
+    assert val["capped"] is True
+    assert "Prejuízo" in (val["cap_reason"] or "")
+    assert val["low_confidence"] is True
+    assert synth["low_confidence"] is True
+    alert_codes = {a["code"] for a in synth["alerts"]}
+    assert "negative_earnings" in alert_codes
+    assert "low_confidence" in alert_codes
+    assert all(d["low_confidence"] is True for d in synth["details"])
+
+
+def test_peer_source_failure_degrades_gracefully(home_api, monkeypatch):
+    client, ctx, _ = home_api
+    ctx.selection = ["AAPL"]
+
+    def broken_us_peers():
+        raise RuntimeError("Yahoo offline")
+
+    monkeypatch.setattr(home, "get_us_sector_peers", broken_us_peers)
+    monkeypatch.setattr(
+        home, "get_extra_asset_fundamentals",
+        lambda ticker, **kwargs: {
+            "available": True, "asset_class": "acao_us", "source": "Nasdaq",
+            "company": "Apple Inc.", "sector": "Tecnologia (EUA)", "currency": "USD",
+            "price": 200.0, "indicators": {"pl": 30.0, "dy": 0.5},
+        },
+    )
+
+    response = client.post("/api/home/analyze", json={"tickers": ["AAPL"], "revision": 0, "mode": "core"})
+    assert response.status_code == 200, response.text
+    synth = response.json()["companies"][0]["synthesis"]
+    assert synth["eligible"] is True
+    assert synth["veredicto"] == "DADOS INSUFICIENTES"
+    assert synth["categorias"] == {}
+    assert synth["details"] == []

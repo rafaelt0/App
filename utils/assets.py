@@ -23,6 +23,7 @@ import math
 import re
 import threading
 from typing import Any
+import unicodedata
 
 import numpy as np
 import pandas as pd
@@ -1037,11 +1038,117 @@ def _quote_metadata(symbol: str, info: dict[str, Any] | None = None) -> dict[str
     }
 
 
+def _fold_sector_text(text: str | None) -> str:
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", str(text))
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold().strip()
+
+
+_US_SECTOR_EXACT = {
+    "technology": "Tecnologia (EUA)",
+    "information technology": "Tecnologia (EUA)",
+    "tecnologia": "Tecnologia (EUA)",
+    "financial services": "Financeiro (EUA)",
+    "financials": "Financeiro (EUA)",
+    "finance": "Financeiro (EUA)",
+    "financeiro": "Financeiro (EUA)",
+    "healthcare": "Saúde (EUA)",
+    "health care": "Saúde (EUA)",
+    "saude": "Saúde (EUA)",
+    "consumer cyclical": "Consumo Cíclico (EUA)",
+    "consumer discretionary": "Consumo Cíclico (EUA)",
+    "consumo ciclico": "Consumo Cíclico (EUA)",
+    "consumer defensive": "Consumo Básico (EUA)",
+    "consumer staples": "Consumo Básico (EUA)",
+    "consumo basico": "Consumo Básico (EUA)",
+    "communication services": "Comunicação (EUA)",
+    "telecommunications": "Comunicação (EUA)",
+    "comunicacao": "Comunicação (EUA)",
+    "telecomunicacoes": "Comunicação (EUA)",
+    "industrials": "Indústria (EUA)",
+    "industria": "Indústria (EUA)",
+    "energy": "Energia (EUA)",
+    "energia": "Energia (EUA)",
+    "utilities": "Utilidade Pública (EUA)",
+    "utilidade publica": "Utilidade Pública (EUA)",
+    "basic materials": "Materiais Básicos (EUA)",
+    "materials": "Materiais Básicos (EUA)",
+    "materiais basicos": "Materiais Básicos (EUA)",
+    "real estate": "Imobiliário (EUA)",
+    "imobiliario": "Imobiliário (EUA)",
+}
+
+
+def normalize_us_sector(sector: str | None) -> str:
+    """Normalize Yahoo GICS or catalog US equity sectors into canonical PT-BR GICS names."""
+    folded = _fold_sector_text(sector)
+    if not folded:
+        return ""
+    stripped = re.sub(r"\s*\([^)]*\)\s*$", "", folded).strip()
+    if stripped in _US_SECTOR_EXACT:
+        return _US_SECTOR_EXACT[stripped]
+    if stripped in {"acoes americanas", "mercado global", "acoes internacionais"}:
+        return ""
+    if any(k in stripped for k in ("tecnologia", "technology", "semicondut", "software", "ciberseguranca", "cloud")) or re.search(r"\bia\b", stripped):
+        if "consumo" not in stripped:
+            return "Tecnologia (EUA)"
+    if any(k in stripped for k in ("financeir", "financial", "banco", "bank", "pagamento", "fintech", "holding", "gestao", "cripto")):
+        return "Financeiro (EUA)"
+    if any(k in stripped for k in ("saude", "health", "farmac", "pharma", "biotech")):
+        return "Saúde (EUA)"
+    if any(k in stripped for k in ("consumo basico", "consumer defensive", "consumer staples", "bebidas", "alimentos")):
+        return "Consumo Básico (EUA)"
+    if any(k in stripped for k in ("consumo", "consumer", "varejo", "retail", "automoveis", "restaurantes", "vestuario", "viagens", "e-commerce")):
+        return "Consumo Cíclico (EUA)"
+    if any(k in stripped for k in ("comunicacao", "communication", "telecom", "streaming", "entretenimento", "internet", "media")):
+        return "Comunicação (EUA)"
+    if any(k in stripped for k in ("energia eletrica", "utilidade", "utilities", "renovaveis")):
+        return "Utilidade Pública (EUA)"
+    if any(k in stripped for k in ("petroleo", "oil", "gas", "energia", "energy")):
+        return "Energia (EUA)"
+    if any(k in stripped for k in ("industria", "industrial", "aeroespacial", "defesa", "maquinas", "transporte", "logistica", "agronegocio")):
+        return "Indústria (EUA)"
+    if any(k in stripped for k in ("materiais", "material", "quimica", "mineracao", "siderurgia")):
+        return "Materiais Básicos (EUA)"
+    if any(k in stripped for k in ("imobiliario", "real estate")):
+        return "Imobiliário (EUA)"
+    return str(sector).strip()
+
+
+def normalize_reit_sector(sector: str | None, industry: str | None = None) -> str:
+    """Normalize catalog or Yahoo REIT sector/industry into canonical PT-BR REIT segments."""
+    for candidate in (sector, industry):
+        folded = _fold_sector_text(candidate)
+        if not folded:
+            continue
+        if any(k in folded for k in ("hipoteca", "mortgage", "mreit")):
+            return "REIT · Hipotecas (mREIT)"
+        if any(k in folded for k in ("self-storage", "self storage", "storage")):
+            return "REIT · Self-Storage"
+        if any(k in folded for k in ("data center", "torres", "tower", "telecom", "fibra")):
+            return "REIT · Data Centers e Torres"
+        if any(k in folded for k in ("varejo", "retail", "shopping", "outlet", "triple-net")) and "industrial" not in folded:
+            return "REIT · Varejo"
+        if any(k in folded for k in ("logistica", "industrial", "galpoes", "warehouse")):
+            return "REIT · Logística e Industrial"
+        if any(k in folded for k in ("residencial", "residential", "multifamily", "single-family", "apartment")):
+            return "REIT · Residencial"
+        if any(k in folded for k in ("saude", "health", "senior housing", "life science", "laboratorio")) or re.search(r"\bhospita(l|is)\b", folded):
+            return "REIT · Saúde"
+        if any(k in folded for k in ("escritorio", "office", "lajes", "comercial", "commercial", "entretenimento", "hospitalidade", "hotel")):
+            return "REIT · Escritórios e Comercial"
+    if sector or industry:
+        return "REIT · Outros"
+    return ""
+
+
 def _is_financial_institution(sector: str | None, industry: str | None, *, ebitda: float | None = None, current_ratio: float | None = None) -> bool:
-    text = f"{sector or ''} {industry or ''}".casefold()
-    if any(term in text for term in ("bank", "insurance", "capital markets", "credit services", "asset management", "financial conglomerates")):
+    text = f"{_fold_sector_text(sector)} {_fold_sector_text(industry)}"
+    if any(term in text for term in ("bank", "banco", "insurance", "segurador", "capital markets", "credit services", "asset management", "financial conglomerates")):
         return True
-    return ("financial" in (sector or "").casefold() or (sector or "").casefold() == "finance") and ebitda is None and current_ratio is None
+    sector_folded = _fold_sector_text(sector)
+    return ("financial" in sector_folded or sector_folded == "finance" or "financeiro" in sector_folded) and ebitda is None and current_ratio is None
 
 
 def _yahoo_pvp_and_equity(info: dict[str, Any], price: float | None, market_cap: float | None) -> tuple[float | None, float | None]:
@@ -1078,14 +1185,15 @@ def _yahoo_dy_percent(info: dict[str, Any], price: float | None) -> float | None
 
 
 def yahoo_equity_screener_row(ticker: str, meta: dict[str, Any], info: dict[str, Any]) -> dict[str, Any] | None:
-    """Convert one Yahoo Finance info dict into a normalized US-equity Screener row (fractions)."""
+    """Convert one Yahoo Finance info dict into a normalized US-equity/REIT Screener row (fractions)."""
     if not info:
         return None
     price = _finite_num(info.get("regularMarketPrice")) or _finite_num(info.get("currentPrice")) or _finite_num(info.get("previousClose"))
     if price is None or price <= 0:
         return None
     market_cap = _finite_num(info.get("marketCap"))
-    pvp, _ = _yahoo_pvp_and_equity(info, price, market_cap)
+    raw_pvp, book_equity = _yahoo_pvp_and_equity(info, price, market_cap)
+    pvp = raw_pvp
     pl = _finite_num(info.get("trailingPE"))
     if pl is None:
         eps = _finite_num(info.get("trailingEps"))
@@ -1099,26 +1207,74 @@ def yahoo_equity_screener_row(ticker: str, meta: dict[str, Any], info: dict[str,
     if ev is not None and ev <= 0 and ev_ebitda is not None and ev_ebitda < 0:
         ev_ebitda = None
     roe = _finite_num(info.get("returnOnEquity"))
-    if pvp is not None and pvp < 0:
+    patrliq = book_equity
+    if raw_pvp is not None and raw_pvp < 0:
+        patrliq = (market_cap / raw_pvp) if (market_cap is not None and market_cap > 0) else -1.0
         pvp = None
         roe = None
     dy_pct = _yahoo_dy_percent(info, price)
     dy = dy_pct / 100.0 if dy_pct is not None else None
     avg_vol = _finite_num(info.get("averageDailyVolume3Month")) or _finite_num(info.get("averageVolume"))
     liq2m = avg_vol * price if avg_vol is not None and avg_vol > 0 else None
+
+    operating_margins = _finite_num(info.get("operatingMargins"))
+    total_revenue = _finite_num(info.get("totalRevenue"))
+    current_ratio = _finite_num(info.get("currentRatio"))
+    is_fin = _is_financial_institution(
+        info.get("sector") or meta.get("sector"),
+        info.get("industry"),
+        ebitda=ebitda,
+        current_ratio=current_ratio,
+    )
+
+    psr: float | None = None
+    ev_ebit: float | None = None
+    divbpatr: float | None = None
+    liqc: float | None = None
+    if not is_fin:
+        psr = _finite_num(info.get("priceToSalesTrailing12Months"))
+        if psr is None and market_cap is not None and market_cap > 0 and total_revenue is not None and total_revenue > 0:
+            psr = market_cap / total_revenue
+        if (ev is not None and ev > 0
+                and total_revenue is not None and total_revenue > 0
+                and operating_margins is not None and operating_margins != 0):
+            ev_ebit = ev / (total_revenue * operating_margins)
+        total_debt = _finite_num(info.get("totalDebt"))
+        total_cash = _finite_num(info.get("totalCash"))
+        if total_debt is not None and total_cash is not None and book_equity is not None and book_equity > 0:
+            divbpatr = (total_debt - total_cash) / book_equity
+        else:
+            debt_to_equity = _finite_num(info.get("debtToEquity"))
+            if debt_to_equity is not None:
+                divbpatr = debt_to_equity / 100.0
+        liqc = current_ratio
+
+    asset_class = meta["asset_class"]
+    if asset_class == "reit":
+        sector_gics = normalize_reit_sector(meta.get("sector"), info.get("industry"))
+    else:
+        sector_gics = normalize_us_sector(info.get("sector")) or normalize_us_sector(meta.get("sector"))
+
     return {
         "ticker": ticker,
         "currency": str(info.get("currency") or meta.get("currency") or "USD").upper(),
-        "asset_class": meta["asset_class"],
+        "asset_class": asset_class,
         "setor": meta["sector"],
+        "sector_gics": sector_gics,
         "cotacao": price,
         "pl": pl,
         "pvp": pvp,
+        "psr": psr,
+        "evebit": ev_ebit,
         "dy": dy,
         "roe": roe,
         "evebitda": ev_ebitda,
         "mrgliq": _finite_num(info.get("profitMargins")),
-        "mrgebit": _finite_num(info.get("operatingMargins")),
+        "mrgebit": operating_margins,
+        "c5y": _finite_num(info.get("revenueGrowth")),
+        "divbpatr": divbpatr,
+        "liqc": liqc,
+        "patrliq": patrliq,
         "liq2m": liq2m,
     }
 
@@ -1502,6 +1658,17 @@ def get_extra_asset_fundamentals(
         "dy": raw_dy,
     }
     indicators = {key: value for key, value in candidates.items() if key in ASSET_INDICATORS[asset_class]}
+    if asset_class == "acao_us":
+        growth_pct = _pct("revenueGrowth")
+        if growth_pct is not None:
+            indicators["growth"] = growth_pct
+        psr_val = _finite_num(info.get("priceToSalesTrailing12Months"))
+        if psr_val is None and market_cap is not None and market_cap > 0:
+            rev = _finite_num(info.get("totalRevenue"))
+            if rev is not None and rev > 0:
+                psr_val = market_cap / rev
+        if psr_val is not None:
+            indicators["psr"] = psr_val
 
     currency = str(info.get("currency") or meta.get("currency") or "USD").upper()
     company_name = str(info.get("longName") or info.get("shortName") or meta.get("company") or canonical)

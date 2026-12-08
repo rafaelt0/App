@@ -99,7 +99,7 @@ def test_compute_sector_ranking_ticker_not_in_peers_returns_empty():
     assert rank.empty
 
 
-def test_build_analyst_synthesis_marks_three_favorable_categories_attractive():
+def test_build_analyst_synthesis_marks_favorable_core_categories_attractive():
     peers_raw = _sector_peers(
         [1, 2, 3, 4],
         [0.4, 0.3, 0.2, 0.1],
@@ -110,7 +110,10 @@ def test_build_analyst_synthesis_marks_three_favorable_categories_attractive():
 
     assert synthesis["veredicto"] == "ATRATIVO"
     assert synthesis["cor_veredicto"] == CHART_POSITIVE
-    assert synthesis["categorias_validas"] == 3
+    # Dividendos is informational for equities; Bancos has Valuation & Rentabilidade as core pillars.
+    assert synthesis["categorias_validas"] == 2
+    assert set(synthesis["categorias"]) == {"Valuation", "Rentabilidade"}
+    assert "Dividendos" in synthesis["informational"]
     assert all(
         category["veredicto"] == "Favorável"
         for category in synthesis["categorias"].values()
@@ -131,18 +134,18 @@ def test_build_analyst_synthesis_marks_three_favorable_categories_attractive():
     assert "valor 40%" in roe_signal[1]
 
 
-def test_build_analyst_synthesis_marks_three_unfavorable_categories_weak():
+def test_build_analyst_synthesis_marks_unfavorable_core_categories_weak():
     peers_raw = _sector_peers(
         [4, 3, 2, 1],
-        [1, 2, 3, 4],
-        [1, 2, 3, 4],
+        [0.1, 0.2, 0.3, 0.4],
+        [0.01, 0.02, 0.03, 0.04],
     )
 
     synthesis = build_analyst_synthesis(peers_raw, "AAA1", "Bancos", _b3_data())
 
     assert synthesis["veredicto"] == "FRACO"
     assert synthesis["cor_veredicto"] == CHART_DANGER
-    assert synthesis["categorias_validas"] == 3
+    assert synthesis["categorias_validas"] == 2
     assert all(
         category["veredicto"] == "Desfavorável"
         for category in synthesis["categorias"].values()
@@ -174,8 +177,11 @@ def test_build_analyst_synthesis_requires_two_available_categories():
         },
         index=["AAA1", "BBB1", "CCC1", "DDD1"],
     )
+    industrial_b3 = pd.DataFrame(
+        {"Ticker": ["AAA1", "BBB1", "CCC1", "DDD1"], "Setor": ["Indústria"] * 4}
+    )
 
-    synthesis = build_analyst_synthesis(peers_raw, "AAA1", "Bancos", _b3_data())
+    synthesis = build_analyst_synthesis(peers_raw, "AAA1", "Indústria", industrial_b3)
 
     assert synthesis["veredicto"] == "DADOS INSUFICIENTES"
     assert synthesis["indicadores_validos"] == 5
@@ -188,21 +194,27 @@ def test_build_analyst_synthesis_excludes_indicators_with_fewer_than_three_peers
         {
             "PL": [1, 2, None, None],
             "PVP": [1, 2, 3, None],
-            "ROE": [1, 2, 3, 4],
-            "Div_Yield": [1, 2, 3, 4],
+            "ROE": [0.1, 0.2, 0.3, 0.4],
+            "Div_Yield": [0.01, 0.02, 0.03, 0.04],
         },
         index=["AAA1", "BBB1", "CCC1", "DDD1"],
     )
 
     synthesis = build_analyst_synthesis(peers_raw, "AAA1", "Bancos", _b3_data())
 
-    assert synthesis["veredicto"] == "FRACO"
-    assert synthesis["indicadores_validos"] == 3
-    assert synthesis["categorias_validas"] == 3
+    # 1 favorable core category (Valuation) + 1 unfavorable (Rentabilidade) -> NEUTRO.
+    # Dividendos is informational and does not tip the overall verdict.
+    assert synthesis["veredicto"] == "NEUTRO"
+    assert synthesis["indicadores_validos"] == 2
+    assert synthesis["categorias_validas"] == 2
     assert synthesis["categorias"]["Valuation"] == {
         "percentil": 100.0,
         "veredicto": "Favorável",
         "indicadores_validos": 1,
+        "min_peers": 2,
+        "low_confidence": True,
+        "capped": False,
+        "cap_reason": None,
     }
     assert not any(
         label.startswith("P/L ")
@@ -222,28 +234,45 @@ def test_build_analyst_synthesis_excludes_indicators_with_fewer_than_three_peers
 def test_build_analyst_synthesis_weights_categories_equally():
     peers_raw = _sector_peers(
         [1, 2, 3, 4],
-        [1, 2, 3, 4],
-        [2, 1, 1.5, 3],
+        [0.1, 0.2, 0.3, 0.4],
+        [0.02, 0.01, 0.015, 0.03],
+    )
+    industrial_b3 = pd.DataFrame(
+        {"Ticker": ["AAA1", "BBB1", "CCC1", "DDD1"], "Setor": ["Indústria"] * 4}
     )
 
-    synthesis = build_analyst_synthesis(peers_raw, "AAA1", "Bancos", _b3_data())
+    synthesis = build_analyst_synthesis(peers_raw, "AAA1", "Indústria", industrial_b3)
 
     assert synthesis["categorias"] == {
         "Valuation": {
             "percentil": 100.0,
             "veredicto": "Favorável",
             "indicadores_validos": 5,
+            "min_peers": 3,
+            "low_confidence": True,
+            "capped": False,
+            "cap_reason": None,
         },
         "Rentabilidade": {
             "percentil": 0.0,
             "veredicto": "Desfavorável",
             "indicadores_validos": 4,
+            "min_peers": 3,
+            "low_confidence": True,
+            "capped": False,
+            "cap_reason": None,
         },
-        "Yield": {
-            # DY 2 beats 1 and 1.5 and loses to 3: (2 + 0) / 3.
+    }
+    assert synthesis["informational"] == {
+        "Dividendos": {
+            # DY 2% beats 1% and 1.5% and loses to 3%: (2 + 0) / 3.
             "percentil": 66.7,
             "veredicto": "Neutro",
             "indicadores_validos": 1,
+            "min_peers": 3,
+            "low_confidence": True,
+            "capped": False,
+            "cap_reason": None,
         },
     }
     assert synthesis["veredicto"] == "NEUTRO"

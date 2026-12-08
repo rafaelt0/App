@@ -401,9 +401,10 @@ def query(body: Query, request: Request):
             except Exception as exc:
                 raise HTTPException(503, "Os dados de ações americanas no Yahoo Finance estão indisponíveis. Tente novamente.") from exc
             result, exported = screen(us, body, source=us.attrs.get("source") or "Yahoo Finance · Ações EUA", normalized=True)
+            us_criteria_fields = set(CRITERION_FIELDS.values()) & SCREEN_FIELDS["acao_us"]
             result["unavailable_indicators"] = [
                 column["label"] for column in result["available_columns"]
-                if column["key"] in CRITERION_FIELDS.values() and us[column["key"]].isna().all()
+                if column["key"] in us_criteria_fields and us[column["key"]].isna().all()
             ]
         else:
             if body.asset_class == "all":

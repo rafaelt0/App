@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
@@ -19,7 +20,13 @@ from utils.cache import cache_data
 from utils import db as _db
 from utils import http_client
 from utils.charts import CHART_ACCENT, CHART_DANGER, CHART_MUTED, CHART_POSITIVE
-from utils.market_data import clean_numeric_column, get_full_market_data
+from utils.market_data import (
+    clean_numeric_column,
+    get_fii_market_data,
+    get_full_market_data,
+    get_reit_market_data,
+    get_us_market_data,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +291,10 @@ FUNDAMENTUS_RENAME = {
     "ROIC": "ROIC",
     "Mrg Ebit": "Marg_EBIT",
     "Mrg. Líq.": "Marg_Liquida",
+    "Cresc. Rec.5a": "Cres_Rec_5a",
+    "Dív.Líq/ Patrim.": "Div_Liq_Patrim",
+    "Dív.Brut/ Patrim.": "Div_Liq_Patrim",
+    "Liq. Corr.": "Liq_Corr",
     "Div.Yield": "Div_Yield",
     "Liq.2meses": "Liq_2meses",
     "Patrim. Líq": "Patrim_Liq",
@@ -300,9 +311,20 @@ MULTIPLES_CFG = [
     ("ROIC", "ROIC (%)", False, "Rentabilidade"),
     ("Marg_EBIT", "Margem EBIT (%)", False, "Rentabilidade"),
     ("Marg_Liquida", "Marg. Líq. (%)", False, "Rentabilidade"),
-    ("Div_Yield", "Div. Yield (%)", False, "Yield"),
+    ("Cres_Rec_5a", "Cresc. Receita (%)", False, "Crescimento"),
+    ("Div_Liq_Patrim", "Dív. Líq./PL", True, "Saúde Financeira"),
+    ("Liq_Corr", "Liq. Corrente", False, "Saúde Financeira"),
+    ("Div_Yield", "Div. Yield (%)", False, "Dividendos"),
 ]
-COLS_NEEDED = [c[0] for c in MULTIPLES_CFG]
+REAL_ESTATE_MULTIPLES_CFG = [
+    ("PVP", "P/VP", True, "Valuation"),
+    ("Div_Yield", "Div. Yield (%)", False, "Rendimentos"),
+    ("Vacancia", "Vacância (%)", True, "Qualidade"),
+]
+REAL_ESTATE_CLASSES = frozenset({"fii", "reit"})
+EQUITY_INFORMATIONAL_CATEGORIES = frozenset({"Dividendos"})
+_ALL_MULTIPLES_CFG = list(dict.fromkeys(MULTIPLES_CFG + REAL_ESTATE_MULTIPLES_CFG))
+COLS_NEEDED = list(dict.fromkeys(c[0] for c in _ALL_MULTIPLES_CFG))
 # Campos auxiliares (não são múltiplos): liquidez para escolher a classe de ação
 # representativa do emissor e patrimônio líquido para detectar patrimônio negativo.
 LIQUIDITY_COL = "Liq_2meses"
@@ -310,10 +332,126 @@ EQUITY_COL = "Patrim_Liq"
 AUX_COLS = (LIQUIDITY_COL, EQUITY_COL)
 # Com patrimônio líquido negativo, P/VP e ROE deixam de ter significado econômico.
 NEGATIVE_EQUITY_NULLED = ("PVP", "ROE")
-# Único múltiplo em que 0 é um valor real (não pagou dividendos) e não "não aplicável".
-ZERO_IS_VALUE = {"Div_Yield"}
+# Múltiplos em que 0 é um valor real e não "não aplicável".
+ZERO_IS_VALUE = {"Div_Yield", "Div_Liq_Patrim", "Vacancia"}
+# Múltiplos de Valuation onde < 0 (prejuízo/patrimônio negativo) e >= 500x são tratados à parte.
+VALUATION_LOWER_BETTER = frozenset({"PL", "PVP", "EV_EBITDA", "EV_EBIT", "PSR"})
+LOSS_MAKING_VALUATION = {
+    "PL": ("negative_earnings", "Prejuízo — P/L negativo (Valuation limitado a Neutro)"),
+    "EV_EBITDA": ("negative_ebitda", "EBITDA negativo — EV/EBITDA não interpretável (Valuation limitado a Neutro)"),
+    "EV_EBIT": ("negative_ebit", "EBIT negativo — EV/EBIT não interpretável (Valuation limitado a Neutro)"),
+}
+EXTREME_MULTIPLE_THRESHOLD = 500.0
+DIVIDEND_TRAP_EQUITY_THRESHOLD = 0.20
+DIVIDEND_TRAP_RE_THRESHOLD = 0.25
+LOW_CONFIDENCE_MIN_PEERS = 5
 # Proporção cortada em cada extremo da média aparada do setor.
 TRIM_PROPORTION = 0.1
+
+FINANCIAL_EXCLUDED_MULTIPLES = frozenset({
+    "EV_EBITDA",
+    "EV_EBIT",
+    "PSR",
+    "ROIC",
+    "Marg_EBIT",
+    "Div_Liq_Patrim",
+    "Liq_Corr",
+})
+_FINANCIAL_SECTOR_TERMS = (
+    "bancos",
+    "seguradoras",
+    "intermediarios financeiros",
+    "previdencia e seguros",
+    "servicos financeiros diversos",
+    "holdings",
+    "financeiro",
+    "financial",
+    "bank",
+    "insurance",
+    "capital markets",
+    "credit services",
+    "asset management",
+)
+
+
+def _fold_text(text: str | None) -> str:
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", str(text))
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return stripped.casefold().strip()
+
+
+def is_financial_sector(setor: str | None, subsector: str | None = None) -> bool:
+    """Return True when sector/subsector identifies a financial institution."""
+    combined = f"{_fold_text(setor)} {_fold_text(subsector)}".strip()
+    if not combined:
+        return False
+    return any(term in combined for term in _FINANCIAL_SECTOR_TERMS)
+
+
+def _multiples_for_asset_class(asset_class: str) -> list[tuple[str, str, bool, str]]:
+    if asset_class in REAL_ESTATE_CLASSES:
+        return REAL_ESTATE_MULTIPLES_CFG
+    return MULTIPLES_CFG
+
+
+def _informational_categories_for(asset_class: str) -> frozenset[str]:
+    if asset_class in REAL_ESTATE_CLASSES:
+        return frozenset()
+    return EQUITY_INFORMATIONAL_CATEGORIES
+
+
+def _build_structured_alerts(
+    *,
+    asset_class: str,
+    extreme_multiples: dict[str, tuple[str, float]],
+    negative_multiples: dict[str, float],
+    negative_equity: bool,
+    dividend_yield: float | None,
+    low_confidence: bool,
+    categories_valid: int,
+) -> list[dict]:
+    alerts: list[dict] = []
+    if negative_equity:
+        alerts.append({
+            "code": "negative_equity",
+            "severity": "danger",
+            "text": "Patrimônio líquido negativo — P/VP e ROE não interpretáveis.",
+        })
+    for mult, (code, message) in LOSS_MAKING_VALUATION.items():
+        if mult in negative_multiples:
+            alerts.append({
+                "code": code,
+                "severity": "danger",
+                "metric": mult,
+                "text": message,
+            })
+    for mult, (display_name, val) in extreme_multiples.items():
+        alerts.append({
+            "code": "extreme_multiple",
+            "severity": "warning",
+            "metric": display_name,
+            "text": f"{display_name} extremo ({val:.1f}× ≥ 500×) — classificado no piso da distribuição (P0,0).",
+        })
+    dy_threshold = DIVIDEND_TRAP_RE_THRESHOLD if asset_class in REAL_ESTATE_CLASSES else DIVIDEND_TRAP_EQUITY_THRESHOLD
+    if dividend_yield is not None and np.isfinite(dividend_yield) and dividend_yield > dy_threshold:
+        alerts.append({
+            "code": "dividend_trap",
+            "severity": "warning",
+            "metric": "Div. Yield (%)",
+            "text": (
+                f"Dividend Yield extremo ({dividend_yield * 100:.1f}%) — "
+                "verifique sustentabilidade (possível armadilha de dividendo)."
+            ),
+        })
+    if low_confidence and categories_valid >= 2:
+        alerts.append({
+            "code": "low_confidence",
+            "severity": "info",
+            "text": "Amostra reduzida em um ou mais pilares (< 5 pares no setor).",
+        })
+    return alerts
 
 
 def build_analyst_synthesis(
@@ -324,6 +462,9 @@ def build_analyst_synthesis(
     *,
     ranking: pd.DataFrame | None = None,
     context: SectorContext | None = None,
+    asset_class: str = "acao_br",
+    subsector: str | None = None,
+    source: str = "Fundamentus",
 ) -> dict:
     """Summarize a ticker's sector-relative fundamentals by category.
 
@@ -336,13 +477,17 @@ def build_analyst_synthesis(
         "pontos_positivos": [],
         "pontos_negativos": [],
         "alertas": [],
+        "alertas_estruturados": [],
         "categorias": {},
+        "informational": {},
         "categorias_percentil_exato": {},
         "indicadores_validos": 0,
         "categorias_validas": 0,
+        "favorable_categories": 0,
+        "low_confidence": False,
         "veredicto": "DADOS INSUFICIENTES",
         "cor_veredicto": CHART_MUTED,
-        "fonte": "comparação setorial",
+        "fonte": source,
     }
     if (
         not isinstance(peers_raw, pd.DataFrame)
@@ -355,13 +500,39 @@ def build_analyst_synthesis(
         return empty_result
 
     if ranking is None:
-        ranking = compute_sector_ranking(peers_raw, ticker, setor.strip(), b3_data, context=context)
-    if ranking.empty:
-        return empty_result
+        ranking = compute_sector_ranking(
+            peers_raw,
+            ticker,
+            setor.strip(),
+            b3_data,
+            context=context,
+            asset_class=asset_class,
+            subsector=subsector,
+        )
 
+    effective_class = str(ranking.attrs.get("asset_class") or asset_class)
+    extreme_multiples = dict(ranking.attrs.get("extreme_multiples") or {})
+    negative_multiples = dict(ranking.attrs.get("negative_multiples") or {})
+    negative_equity = bool(ranking.attrs.get("negative_equity"))
+    ticker_dy = ranking.attrs.get("dividend_yield")
+
+    if ranking.empty:
+        structured = _build_structured_alerts(
+            asset_class=effective_class,
+            extreme_multiples=extreme_multiples,
+            negative_multiples=negative_multiples,
+            negative_equity=negative_equity,
+            dividend_yield=ticker_dy,
+            low_confidence=False,
+            categories_valid=0,
+        )
+        return {**empty_result, "alertas_estruturados": structured}
+
+    cfg = _multiples_for_asset_class(effective_class)
+    informational_names = _informational_categories_for(effective_class)
     raw_percentiles = dict(ranking.attrs.get("raw_percentiles") or {})
-    eligible_by_category: dict[str, list[tuple[str, float, int, float]]] = {}
-    eligible_count = 0
+    eligible_by_category: dict[str, list[tuple[str, float, int, float, bool]]] = {}
+    core_eligible_count = 0
     for row in ranking.to_dict("records"):
         try:
             peers_num = float(row.get("Peers (n)"))
@@ -373,24 +544,34 @@ def build_analyst_synthesis(
             continue
         if peers_num < 3:
             continue
-        eligible_count += 1
-        eligible_by_category.setdefault(str(row.get("Categoria") or ""), []).append(
-            (str(row.get("Múltiplo")), val_num, int(peers_num), pct_num)
+        category_name = str(row.get("Categoria") or "")
+        is_extreme = bool(row.get("Extremo"))
+        if category_name not in informational_names:
+            core_eligible_count += 1
+        eligible_by_category.setdefault(category_name, []).append(
+            (str(row.get("Múltiplo")), val_num, int(peers_num), pct_num, is_extreme)
         )
+
+    loss_making_reasons = [
+        LOSS_MAKING_VALUATION[m][1]
+        for m in ("PL", "EV_EBITDA", "EV_EBIT")
+        if m in negative_multiples
+    ]
 
     positive_points = []
     negative_points = []
     neutral_points = []
     categories = {}
+    informational = {}
     raw_category_percentiles = {}
-    for category in dict.fromkeys(config[3] for config in MULTIPLES_CFG):
+    for category in dict.fromkeys(config[3] for config in cfg):
         category_rows = eligible_by_category.get(category)
         if not category_rows:
             continue
 
         raw_metric_values = [
             float(raw_percentiles.get(name, pct))
-            for name, _val, _peers, pct in category_rows
+            for name, _val, _peers, pct, _ext in category_rows
         ]
         raw_category_pct = float(np.median(raw_metric_values))
         percentile = round(raw_category_pct, 1)
@@ -400,14 +581,34 @@ def build_analyst_synthesis(
             verdict = "Neutro"
         else:
             verdict = "Desfavorável"
-        categories[category] = {
+
+        min_peers = min(peers_count - 1 for _name, _val, peers_count, _pct, _ext in category_rows)
+        cat_low_confidence = min_peers < LOW_CONFIDENCE_MIN_PEERS
+        capped = False
+        cap_reason = None
+        if category == "Valuation" and loss_making_reasons and verdict == "Favorável":
+            verdict = "Neutro"
+            capped = True
+            cap_reason = loss_making_reasons[0]
+
+        entry = {
             "percentil": percentile,
             "veredicto": verdict,
             "indicadores_validos": len(category_rows),
+            "min_peers": min_peers,
+            "low_confidence": cat_low_confidence,
+            "capped": capped,
+            "cap_reason": cap_reason,
         }
+
+        if category in informational_names:
+            informational[category] = entry
+            continue
+
+        categories[category] = entry
         raw_category_percentiles[category] = raw_category_pct
 
-        for name, value, peers_count, metric_percentile in category_rows:
+        for name, value, peers_count, metric_percentile, _is_extreme in category_rows:
             other_issuers = peers_count - 1
             raw_metric_pct = float(raw_percentiles.get(name, metric_percentile))
             is_percentage = name.endswith(" (%)")
@@ -440,6 +641,8 @@ def build_analyst_synthesis(
     negative_categories = sum(
         category["veredicto"] == "Desfavorável" for category in categories.values()
     )
+    overall_low_confidence = any(cat["low_confidence"] for cat in categories.values())
+
     if categories_valid < 2:
         verdict, color = "DADOS INSUFICIENTES", CHART_MUTED
     elif positive_categories >= 2 and positive_categories > negative_categories:
@@ -449,17 +652,31 @@ def build_analyst_synthesis(
     else:
         verdict, color = "NEUTRO", CHART_ACCENT
 
+    structured_alerts = _build_structured_alerts(
+        asset_class=effective_class,
+        extreme_multiples=extreme_multiples,
+        negative_multiples=negative_multiples,
+        negative_equity=negative_equity,
+        dividend_yield=ticker_dy,
+        low_confidence=overall_low_confidence,
+        categories_valid=categories_valid,
+    )
+
     return {
         "pontos_positivos": positive_points,
         "pontos_negativos": negative_points,
         "alertas": neutral_points,
+        "alertas_estruturados": structured_alerts,
         "categorias": categories,
+        "informational": informational,
         "categorias_percentil_exato": raw_category_percentiles,
-        "indicadores_validos": eligible_count,
+        "indicadores_validos": core_eligible_count,
         "categorias_validas": categories_valid,
+        "favorable_categories": positive_categories,
+        "low_confidence": overall_low_confidence,
         "veredicto": verdict,
         "cor_veredicto": color,
-        "fonte": "comparação setorial",
+        "fonte": source,
     }
 
 
@@ -524,7 +741,7 @@ def get_sector_peers():
         raw = get_full_market_data()
         df2 = pd.DataFrame(index=raw.index)
         for src, dest in FUNDAMENTUS_RENAME.items():
-            if src in raw.columns:
+            if src in raw.columns and dest not in df2.columns:
                 df2[dest] = raw[src]
         df2 = df2[~df2.index.duplicated(keep="first")]
         return df2
@@ -533,17 +750,286 @@ def get_sector_peers():
         return pd.DataFrame()
 
 
-def _issuer_of(ticker) -> str:
-    """Issuer key shared by a company's share classes (PETR3, PETR4 -> PETR, TAEE11 -> TAEE)."""
-    root = re.sub(r"\d+$", "", str(ticker).strip().upper())
-    return root[:4]
+_US_PEERS_RENAME = {
+    "pl": "PL",
+    "pvp": "PVP",
+    "evebitda": "EV_EBITDA",
+    "evebit": "EV_EBIT",
+    "psr": "PSR",
+    "roe": "ROE",
+    "mrgebit": "Marg_EBIT",
+    "mrgliq": "Marg_Liquida",
+    "c5y": "Cres_Rec_5a",
+    "divbpatr": "Div_Liq_Patrim",
+    "liqc": "Liq_Corr",
+    "dy": "Div_Yield",
+    "liq2m": "Liq_2meses",
+    "patrliq": "Patrim_Liq",
+}
+
+_REIT_PEERS_RENAME = {
+    "pvp": "PVP",
+    "dy": "Div_Yield",
+    "liq2m": "Liq_2meses",
+    "patrliq": "Patrim_Liq",
+}
 
 
-def _issuer_roots(index) -> np.ndarray:
-    return np.array([_issuer_of(ticker) for ticker in index], dtype=object)
+def _empty_universe() -> pd.DataFrame:
+    return pd.DataFrame(columns=["Ticker", "Setor"])
 
 
-def _share_class_arrays(frame: pd.DataFrame, multiple: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def get_us_sector_peers() -> tuple[pd.DataFrame, pd.DataFrame, str]:
+    """Build canonical US equity peer table and normalized GICS universe from live Yahoo/Nasdaq data."""
+    from utils.assets import normalize_us_sector
+
+    default_source = "Yahoo Finance · Ações EUA"
+    try:
+        raw = get_us_market_data()
+        if not isinstance(raw, pd.DataFrame) or raw.empty:
+            return pd.DataFrame(), _empty_universe(), default_source
+        # Exclude REIT ETFs (e.g. XLRE, SCHH, REET) from individual REIT peer groups.
+        if "setor" in raw.columns:
+            is_etf = raw["setor"].fillna("").astype(str).str.contains(r"\betf\b", case=False, regex=True)
+            raw = raw.loc[~is_etf]
+        if raw.empty:
+            return pd.DataFrame(), _empty_universe(), default_source
+        df2 = pd.DataFrame(index=raw.index)
+        for src, dest in _US_PEERS_RENAME.items():
+            if src in raw.columns:
+                df2[dest] = raw[src]
+        df2.index = [_canonical_ticker(tk) for tk in df2.index]
+        df2 = df2[~df2.index.duplicated(keep="first")]
+
+        if "sector_gics" in raw.columns:
+            sectors = raw["sector_gics"].fillna("").astype(str).str.strip()
+        else:
+            sectors = pd.Series("", index=raw.index, dtype=object)
+        if "setor" in raw.columns:
+            fallback_sectors = raw["setor"].map(normalize_us_sector)
+            sectors = sectors.where(sectors.ne(""), fallback_sectors)
+
+        universe = pd.DataFrame({
+            "Ticker": [_canonical_ticker(tk) for tk in raw.index],
+            "Setor": sectors.to_numpy(),
+        })
+        universe = universe[universe["Setor"].astype(str).str.strip().ne("")].drop_duplicates(subset=["Ticker"]).reset_index(drop=True)
+        sector_map = universe.set_index("Ticker")["Setor"].to_dict()
+        df2["Setor"] = [sector_map.get(tk, "") for tk in df2.index]
+        # Non-physical FII segments (paper/CRI/FOF) report 0,00% vacancy as N/A.
+        if "Vacancia" in df2.columns:
+            non_physical = df2["Setor"].map(
+                lambda s: any(
+                    term in str(s).casefold()
+                    for term in ("títulos", "titulos", "papel", "cri", "fof", "fundo de fundos", "recebíveis", "recebiveis")
+                )
+            )
+            df2.loc[non_physical, "Vacancia"] = pd.NA
+        if "fetched_at" in raw.attrs:
+            df2.attrs["fetched_at"] = raw.attrs["fetched_at"]
+        source_label = str(raw.attrs.get("source") or default_source)
+        return df2, universe, source_label
+    except Exception:
+        logger.warning("get_us_sector_peers failed", exc_info=True)
+        return pd.DataFrame(), _empty_universe(), default_source
+
+
+def get_fii_sector_peers() -> tuple[pd.DataFrame, pd.DataFrame, str]:
+    """Build canonical B3 FII peer table and segment universe from live Fundamentus FIIs data."""
+    source_label = "Fundamentus · FIIs"
+    try:
+        raw = get_fii_market_data()
+        if not isinstance(raw, pd.DataFrame) or raw.empty:
+            return pd.DataFrame(), _empty_universe(), source_label
+        df2 = pd.DataFrame(index=raw.index)
+        if "pvp" in raw.columns:
+            df2["PVP"] = raw["pvp"]
+        if "dy" in raw.columns:
+            # get_fii_market_data returns DY in percentage points; peer tables store fractions.
+            df2["Div_Yield"] = pd.to_numeric(raw["dy"], errors="coerce") / 100.0
+        if "vacancia" in raw.columns:
+            df2["Vacancia"] = pd.to_numeric(raw["vacancia"], errors="coerce") / 100.0
+        if "liq2m" in raw.columns:
+            df2["Liq_2meses"] = raw["liq2m"]
+        df2.index = [_canonical_ticker(tk) for tk in df2.index]
+        df2 = df2[~df2.index.duplicated(keep="first")]
+
+        sectors = (
+            raw["setor"].fillna("").astype(str).str.strip()
+            if "setor" in raw.columns
+            else pd.Series("", index=raw.index, dtype=object)
+        )
+        universe = pd.DataFrame({
+            "Ticker": [_canonical_ticker(tk) for tk in raw.index],
+            "Setor": sectors.to_numpy(),
+        })
+        universe = universe[universe["Setor"].astype(str).str.strip().ne("")].drop_duplicates(subset=["Ticker"]).reset_index(drop=True)
+        sector_map = universe.set_index("Ticker")["Setor"].to_dict()
+        df2["Setor"] = [sector_map.get(tk, "") for tk in df2.index]
+        # Non-physical FII segments (paper/CRI/FOF) report 0,00% vacancy as N/A.
+        if "Vacancia" in df2.columns:
+            non_physical = df2["Setor"].map(
+                lambda s: any(
+                    term in str(s).casefold()
+                    for term in ("títulos", "titulos", "papel", "cri", "fof", "fundo de fundos", "recebíveis", "recebiveis")
+                )
+            )
+            df2.loc[non_physical, "Vacancia"] = pd.NA
+        if "fetched_at" in raw.attrs:
+            df2.attrs["fetched_at"] = raw.attrs["fetched_at"]
+        return df2, universe, source_label
+    except Exception:
+        logger.warning("get_fii_sector_peers failed", exc_info=True)
+        return pd.DataFrame(), _empty_universe(), source_label
+
+
+def get_reit_sector_peers() -> tuple[pd.DataFrame, pd.DataFrame, str]:
+    """Build canonical US REIT peer table and normalized segment universe from live Yahoo/Nasdaq data."""
+    from utils.assets import normalize_reit_sector
+
+    default_source = "Yahoo Finance · REITs EUA"
+    try:
+        raw = get_reit_market_data()
+        if not isinstance(raw, pd.DataFrame) or raw.empty:
+            return pd.DataFrame(), _empty_universe(), default_source
+        # Exclude REIT ETFs (e.g. XLRE, SCHH, REET) from individual REIT peer groups.
+        if "setor" in raw.columns:
+            is_etf = raw["setor"].fillna("").astype(str).str.contains(r"\betf\b", case=False, regex=True)
+            raw = raw.loc[~is_etf]
+        if raw.empty:
+            return pd.DataFrame(), _empty_universe(), default_source
+        df2 = pd.DataFrame(index=raw.index)
+        for src, dest in _REIT_PEERS_RENAME.items():
+            if src in raw.columns:
+                df2[dest] = raw[src]
+        df2.index = [_canonical_ticker(tk) for tk in df2.index]
+        df2 = df2[~df2.index.duplicated(keep="first")]
+
+        if "sector_gics" in raw.columns:
+            sectors = raw["sector_gics"].fillna("").astype(str).str.strip()
+        else:
+            sectors = pd.Series("", index=raw.index, dtype=object)
+        if "setor" in raw.columns:
+            fallback_sectors = raw["setor"].map(normalize_reit_sector)
+            sectors = sectors.where(sectors.ne(""), fallback_sectors)
+
+        universe = pd.DataFrame({
+            "Ticker": [_canonical_ticker(tk) for tk in raw.index],
+            "Setor": sectors.to_numpy(),
+        })
+        universe = universe[universe["Setor"].astype(str).str.strip().ne("")].drop_duplicates(subset=["Ticker"]).reset_index(drop=True)
+        sector_map = universe.set_index("Ticker")["Setor"].to_dict()
+        df2["Setor"] = [sector_map.get(tk, "") for tk in df2.index]
+        # Non-physical FII segments (paper/CRI/FOF) report 0,00% vacancy as N/A.
+        if "Vacancia" in df2.columns:
+            non_physical = df2["Setor"].map(
+                lambda s: any(
+                    term in str(s).casefold()
+                    for term in ("títulos", "titulos", "papel", "cri", "fof", "fundo de fundos", "recebíveis", "recebiveis")
+                )
+            )
+            df2.loc[non_physical, "Vacancia"] = pd.NA
+        if "fetched_at" in raw.attrs:
+            df2.attrs["fetched_at"] = raw.attrs["fetched_at"]
+        source_label = str(raw.attrs.get("source") or default_source)
+        return df2, universe, source_label
+    except Exception:
+        logger.warning("get_reit_sector_peers failed", exc_info=True)
+        return pd.DataFrame(), _empty_universe(), default_source
+
+
+def inject_ticker_row(
+    peers_df: pd.DataFrame,
+    universe_df: pd.DataFrame,
+    ticker: str,
+    sector: str,
+    metrics: dict,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return copies of ``(peers_df, universe_df)`` with ``ticker`` injected/supplemented.
+
+    Allows dynamically searched tickers (outside the catalog) to be ranked
+    against live same-market sector peers without mutating cached frames.
+    """
+    canonical = _canonical_ticker(ticker)
+    clean_sector = str(sector or "").strip()
+    if not canonical or not clean_sector:
+        return peers_df, universe_df
+
+    valid_cols = set(COLS_NEEDED) | set(AUX_COLS)
+    filtered_metrics = {
+        k: v for k, v in (metrics or {}).items()
+        if k in valid_cols and v is not None and not (isinstance(v, float) and not np.isfinite(v))
+    }
+
+    updated_peers = peers_df.copy() if isinstance(peers_df, pd.DataFrame) else pd.DataFrame()
+    if not updated_peers.empty:
+        updated_peers.attrs = dict(peers_df.attrs)
+    for col in filtered_metrics:
+        if col not in updated_peers.columns:
+            updated_peers[col] = pd.NA
+
+    if canonical in updated_peers.index:
+        for col, val in filtered_metrics.items():
+            if pd.isna(updated_peers.loc[canonical, col]):
+                updated_peers.loc[canonical, col] = val
+    elif filtered_metrics:
+        new_row = {col: pd.NA for col in updated_peers.columns}
+        new_row.update(filtered_metrics)
+        if "Setor" in updated_peers.columns:
+            new_row["Setor"] = clean_sector
+        updated_peers = pd.concat([updated_peers, pd.DataFrame([new_row], index=[canonical])])
+        if isinstance(peers_df, pd.DataFrame):
+            updated_peers.attrs = dict(peers_df.attrs)
+
+    updated_universe = (
+        universe_df.copy()
+        if isinstance(universe_df, pd.DataFrame) and {"Ticker", "Setor"}.issubset(universe_df.columns)
+        else _empty_universe()
+    )
+    existing_mask = updated_universe["Ticker"] == canonical
+    if existing_mask.any():
+        if updated_universe.loc[existing_mask, "Setor"].astype(str).str.strip().eq("").all():
+            updated_universe.loc[existing_mask, "Setor"] = clean_sector
+    else:
+        updated_universe = pd.concat(
+            [updated_universe, pd.DataFrame([{"Ticker": canonical, "Setor": clean_sector}])],
+            ignore_index=True,
+        )
+    return updated_peers, updated_universe
+
+
+_US_DUAL_CLASS_ISSUERS = {
+    "GOOGL": "GOOG",
+    "GOOG": "GOOG",
+    "FOXA": "FOX",
+    "FOX": "FOX",
+    "NWSA": "NWS",
+    "NWS": "NWS",
+}
+
+
+def _issuer_of(ticker, asset_class: str = "acao_br") -> str:
+    """Issuer key shared by a company's share classes across markets."""
+    canonical = _canonical_ticker(ticker)
+    if asset_class == "acao_br":
+        root = re.sub(r"\d+$", "", canonical)
+        return root[:4]
+    if asset_class in {"acao_us", "reit"}:
+        if canonical in _US_DUAL_CLASS_ISSUERS:
+            return _US_DUAL_CLASS_ISSUERS[canonical]
+        return re.sub(r"-[A-Z]$", "", canonical)
+    return canonical
+
+
+def _issuer_roots(index, asset_class: str = "acao_br") -> np.ndarray:
+    return np.array([_issuer_of(ticker, asset_class) for ticker in index], dtype=object)
+
+
+def _share_class_arrays(
+    frame: pd.DataFrame,
+    multiple: str,
+    asset_class: str = "acao_br",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One share class per issuer among the rows reporting ``multiple``.
 
     Returns ``(issuers, labels, values)`` choosing the class with highest usable
@@ -565,7 +1051,7 @@ def _share_class_arrays(frame: pd.DataFrame, multiple: str) -> tuple[np.ndarray,
         liq_keys = np.zeros(positions.size, dtype=float)
     order = sorted(range(positions.size), key=lambda idx: (float(liq_keys[idx]), ticker_keys[idx]))
     ordered = positions[order]
-    issuers = _issuer_roots(frame.index)
+    issuers = _issuer_roots(frame.index, asset_class=asset_class)
     seen_issuers: set[str] = set()
     chosen_list: list[int] = []
     for pos in ordered:
@@ -595,18 +1081,45 @@ class SectorContext:
     analysis cheap.
     """
 
-    __slots__ = ("peers", "columns", "sectors", "_sector_one_class", "_sector_frames")
+    __slots__ = (
+        "peers",
+        "columns",
+        "sectors",
+        "asset_class",
+        "extreme_multiples",
+        "negative_multiples",
+        "negative_equity_tickers",
+        "known_tickers",
+        "_sector_one_class",
+        "_sector_frames",
+    )
 
-    def __init__(self, peers, columns, sectors):
+    def __init__(
+        self,
+        peers,
+        columns,
+        sectors,
+        *,
+        asset_class: str = "acao_br",
+        extreme_multiples: dict[str, dict[str, float]] | None = None,
+        negative_multiples: dict[str, dict[str, float]] | None = None,
+        negative_equity_tickers: set[str] | None = None,
+        known_tickers: set[str] | None = None,
+    ):
         self.peers = peers
         self.columns = columns
         self.sectors = sectors
+        self.asset_class = asset_class
+        self.extreme_multiples = extreme_multiples or {}
+        self.negative_multiples = negative_multiples or {}
+        self.negative_equity_tickers = negative_equity_tickers or set()
+        self.known_tickers = known_tickers or set()
         self._sector_one_class: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         self._sector_frames: dict[str, pd.DataFrame] = {}
 
     @property
     def empty(self) -> bool:
-        return self.peers is None or self.peers.empty
+        return (self.peers is None or self.peers.empty) and not self.known_tickers
 
     def sector_one_class(self, multiple: str, setor: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """One share class per issuer chosen after limiting ``peers`` to ``setor``."""
@@ -615,7 +1128,7 @@ class SectorContext:
         if cached is not None:
             return cached
         members = self.sectors.get(setor) if setor in self.sectors else None
-        if self.empty or not members or multiple not in self.columns:
+        if self.peers is None or self.peers.empty or not members or multiple not in self.columns:
             empty = np.array([], dtype=object)
             result = (empty, empty, np.array([], dtype=float))
         else:
@@ -624,7 +1137,7 @@ class SectorContext:
                 in_sector = self.peers.index.isin(members)
                 sector_frame = self.peers.loc[in_sector]
                 self._sector_frames[setor] = sector_frame
-            result = _share_class_arrays(sector_frame, multiple)
+            result = _share_class_arrays(sector_frame, multiple, asset_class=self.asset_class)
         self._sector_one_class[key] = result
         return result
 
@@ -632,12 +1145,14 @@ class SectorContext:
 EMPTY_SECTOR_CONTEXT = SectorContext(None, (), {})
 
 
-def sector_context(peers_raw, b3_data) -> SectorContext:
+def sector_context(peers_raw, b3_data, *, asset_class: str = "acao_br") -> SectorContext:
     """Clean the whole-market peer table once for every ticker in an analysis."""
     if not isinstance(peers_raw, pd.DataFrame) or peers_raw.empty:
         return EMPTY_SECTOR_CONTEXT
     cols_available = [c for c in COLS_NEEDED if c in peers_raw.columns]
     aux_available = [c for c in AUX_COLS if c in peers_raw.columns]
+    if not cols_available and not aux_available:
+        return EMPTY_SECTOR_CONTEXT
     peers_df = peers_raw[cols_available + aux_available].copy()
     peers_df = peers_df[~peers_df.index.duplicated(keep="first")]
     for col in cols_available + aux_available:
@@ -650,28 +1165,59 @@ def sector_context(peers_raw, b3_data) -> SectorContext:
         negative_equity |= (peers_df["PVP"] < 0).to_numpy()
     if EQUITY_COL in peers_df.columns:
         negative_equity |= (peers_df[EQUITY_COL] <= 0).to_numpy()
+    negative_equity_tickers = set(peers_df.index[negative_equity])
     for mult in NEGATIVE_EQUITY_NULLED:
         if mult in peers_df.columns:
             peers_df.loc[negative_equity, mult] = pd.NA
 
+    # Capture per-ticker extreme (>= 500x) and negative loss-making valuation multiples
+    # before excluding them from the peer reference pool.
+    extreme_multiples: dict[str, dict[str, float]] = {}
+    negative_multiples: dict[str, dict[str, float]] = {}
+    for mult in VALUATION_LOWER_BETTER:
+        if mult not in peers_df.columns:
+            continue
+        series = peers_df[mult]
+        ext_mask = series.notna() & (series >= EXTREME_MULTIPLE_THRESHOLD)
+        if ext_mask.any():
+            for tk, val in series[ext_mask].items():
+                extreme_multiples.setdefault(tk, {})[mult] = float(val)
+        if mult in LOSS_MAKING_VALUATION:
+            neg_mask = series.notna() & (series < 0)
+            if neg_mask.any():
+                for tk, val in series[neg_mask].items():
+                    negative_multiples.setdefault(tk, {})[mult] = float(val)
+
     # Fundamentus usa 0 para indicar "não aplicável" na maioria dos múltiplos;
-    # Div. Yield = 0 é um pagador nulo real e permanece na distribuição.
-    # Remove também outliers absurdos nos múltiplos onde menor = melhor.
-    for mult, _name, lower_better, _categoria in MULTIPLES_CFG:
+    # Div_Yield, Div_Liq_Patrim e Vacancia = 0 são valores reais.
+    # Remove também outliers (< 0 ou >= 500) apenas nos múltiplos de Valuation.
+    for mult, _name, _lower_better, _categoria in _ALL_MULTIPLES_CFG:
         if mult not in peers_df.columns:
             continue
         if mult not in ZERO_IS_VALUE:
             peers_df.loc[peers_df[mult] == 0, mult] = pd.NA
-        if lower_better:
+        if mult in VALUATION_LOWER_BETTER:
             peers_df.loc[
                 (peers_df[mult].notna())
-                & ((peers_df[mult] < 0) | (peers_df[mult] >= 500)),
+                & ((peers_df[mult] < 0) | (peers_df[mult] >= EXTREME_MULTIPLE_THRESHOLD)),
                 mult,
             ] = pd.NA
+        elif mult == "Vacancia":
+            peers_df.loc[(peers_df[mult].notna()) & (peers_df[mult] < 0), mult] = pd.NA
 
-    has_value = peers_df[cols_available].notna().any(axis=1).to_numpy()
+    known_tickers = set(peers_df.index)
+    has_value = peers_df[cols_available].notna().any(axis=1).to_numpy() if cols_available else np.zeros(len(peers_df), dtype=bool)
     peers_df = peers_df[has_value]
-    return SectorContext(peers_df, tuple(cols_available), _sector_membership(b3_data))
+    return SectorContext(
+        peers_df,
+        tuple(cols_available),
+        _sector_membership(b3_data),
+        asset_class=asset_class,
+        extreme_multiples=extreme_multiples,
+        negative_multiples=negative_multiples,
+        negative_equity_tickers=negative_equity_tickers,
+        known_tickers=known_tickers,
+    )
 
 
 def compute_sector_ranking(
@@ -681,43 +1227,57 @@ def compute_sector_ranking(
     b3_data: pd.DataFrame,
     *,
     context: SectorContext | None = None,
+    asset_class: str = "acao_br",
+    subsector: str | None = None,
 ) -> pd.DataFrame:
-    """Rank one ticker's multiples against its Fundamentus sector peers.
+    """Rank one ticker's multiples against its same-market sector peers.
 
-    `peers_raw` is the (uncleaned) output of `get_sector_peers` — raw string
-    columns for the whole B3. `b3_data` is the acoes-listadas-b3.csv frame
-    (columns Ticker/Setor), used to restrict peers to the same sector. Pass the
-    shared `context` to rank many tickers of the same batch without re-cleaning
-    the peer table for each one.
-
-    Returns one row per available multiple in MULTIPLES_CFG with at least one
-    comparable peer in the same sector: Múltiplo, Valor, Mediana Setor,
-    Média Setor, Peers (n), Percentil, Veredicto.
-
-    - Percentil is the share of sector peers this ticker outperforms on that
-      multiple, with ties counted as half (midrank). The ticker's own issuer is
-      excluded from the peers, so the best peer-relative value is 100.
-    - Peers (n) counts the ticker plus its comparable peers (one share class per
-      issuer, the most liquid one).
-    - Mediana Setor and Média Setor (10% trimmed mean) describe the same sector
-      observations, including the ticker.
-
-    Empty DataFrame if the ticker has no usable data.
+    Returns one row per available multiple with at least one comparable peer in
+    the same sector: Categoria, Múltiplo, Valor, Mediana Setor, Média Setor,
+    Peers (n), Percentil, Veredicto, Extremo.
     """
-    context = context if context is not None else sector_context(peers_raw, b3_data)
+    context = context if context is not None else sector_context(peers_raw, b3_data, asset_class=asset_class)
     if context.empty:
         return pd.DataFrame()
-    peers_df = context.peers
-    if ticker not in peers_df.index:
+    effective_class = context.asset_class if context is not None else asset_class
+    if ticker not in context.known_tickers and (context.peers is None or ticker not in context.peers.index):
         return pd.DataFrame()
 
-    ticker_issuer = _issuer_of(ticker)
+    peers_df = context.peers
+    in_cleaned = peers_df is not None and ticker in peers_df.index
+    cfg = _multiples_for_asset_class(effective_class)
+    financial = (effective_class not in REAL_ESTATE_CLASSES) and is_financial_sector(setor, subsector)
+    excluded = FINANCIAL_EXCLUDED_MULTIPLES if financial else frozenset()
+
+    ticker_issuer = _issuer_of(ticker, effective_class)
+    ticker_extremes = context.extreme_multiples.get(ticker, {})
+    ticker_negatives = {
+        m: v for m, v in context.negative_multiples.get(ticker, {}).items() if m not in excluded
+    }
+    ticker_neg_equity = ticker in context.negative_equity_tickers
+    ticker_dy = (
+        float(peers_df.loc[ticker, "Div_Yield"])
+        if in_cleaned and "Div_Yield" in context.columns and pd.notna(peers_df.loc[ticker, "Div_Yield"])
+        else None
+    )
+
     rows = []
     raw_percentiles: dict[str, float] = {}
-    for mult, name, lower_better, categoria in MULTIPLES_CFG:
-        if mult not in context.columns or pd.isna(peers_df.loc[ticker, mult]):
+    emitted_extremes: dict[str, tuple[str, float]] = {}
+
+    for mult, name, lower_better, categoria in cfg:
+        if mult in excluded or mult not in context.columns:
             continue
-        val = float(peers_df.loc[ticker, mult])
+
+        is_extreme = False
+        if in_cleaned and pd.notna(peers_df.loc[ticker, mult]):
+            val = float(peers_df.loc[ticker, mult])
+        elif mult in ticker_extremes:
+            val = float(ticker_extremes[mult])
+            is_extreme = True
+        else:
+            continue
+
         # One share class per issuer, chosen after restricting to the same sector;
         # the ticker's own issuer never competes with itself.
         issuers, _labels, values = context.sector_one_class(mult, setor)
@@ -727,36 +1287,56 @@ def compute_sector_ranking(
         if n_peers == 0:
             # Sem peers comparáveis no setor não há percentil setorial; a linha não é emitida.
             continue
-        if lower_better:
-            beaten = (peer_values > val).sum()
-        else:
-            beaten = (peer_values < val).sum()
-        ties = (peer_values == val).sum()
-        pct = float((beaten + 0.5 * ties) / n_peers * 100)
+        if mult == "Vacancia" and val == 0.0 and np.all(peer_values == 0.0):
+            # All-zero vacancy across an entire segment means physical vacancy is not applicable.
+            continue
 
-        observed = np.append(peer_values, val)
-
-        if pct >= 70:
-            veredicto = "Favorável"
-        elif pct >= 40:
-            veredicto = "Neutro"
-        else:
+        if is_extreme:
+            pct = 0.0
             veredicto = "Desfavorável"
+            # Peer median/mean computed on peer_values only so the >= 500x outlier doesn't skew them.
+            mediana = float(np.median(peer_values))
+            media = float(trim_mean(peer_values, TRIM_PROPORTION))
+            emitted_extremes[mult] = (name, val)
+        else:
+            if lower_better:
+                beaten = (peer_values > val).sum()
+            else:
+                beaten = (peer_values < val).sum()
+            ties = (peer_values == val).sum()
+            pct = float((beaten + 0.5 * ties) / n_peers * 100)
+            observed = np.append(peer_values, val)
+            mediana = float(np.median(observed))
+            media = float(trim_mean(observed, TRIM_PROPORTION))
+            if pct >= 70:
+                veredicto = "Favorável"
+            elif pct >= 40:
+                veredicto = "Neutro"
+            else:
+                veredicto = "Desfavorável"
 
         raw_percentiles[name] = pct
+        decimals = 4 if name.endswith(" (%)") else 2
         rows.append(
             {
                 "Categoria": categoria,
                 "Múltiplo": name,
-                "Valor": round(val, 2),
-                "Mediana Setor": round(float(np.median(observed)), 2),
-                "Média Setor": round(float(trim_mean(observed, TRIM_PROPORTION)), 2),
+                "Valor": round(val, decimals),
+                "Mediana Setor": round(mediana, decimals),
+                "Média Setor": round(media, decimals),
                 "Peers (n)": n_peers + 1,
                 "Percentil": round(pct, 1),
                 "Veredicto": veredicto,
+                "Extremo": is_extreme,
             }
         )
 
     result = pd.DataFrame(rows)
     result.attrs["raw_percentiles"] = raw_percentiles
+    result.attrs["asset_class"] = effective_class
+    result.attrs["financial_sector"] = financial
+    result.attrs["extreme_multiples"] = emitted_extremes
+    result.attrs["negative_multiples"] = ticker_negatives
+    result.attrs["negative_equity"] = ticker_neg_equity
+    result.attrs["dividend_yield"] = ticker_dy
     return result

@@ -17,16 +17,17 @@ from backend.serialization import StrictModel, clean_json, csv_response
 from backend.state import artifact, begin, publish, session
 from utils.assets import (
     ASSET_CLASSES, ASSET_INDICATORS, EQUITY_CLASSES, asset_metadata, get_extra_asset_fundamentals, get_full_universe,
-    is_valid_asset_ticker, load_fii_market_data, market_asset_detail, normalize_ticker, parse_fixed_income_asset, provider_symbol,
+    is_valid_asset_ticker, load_fii_market_data, market_asset_detail, normalize_reit_sector, normalize_ticker,
+    normalize_us_sector, parse_fixed_income_asset, provider_symbol,
     search_yahoo_assets, supports_share_allocation, uses_market_quote,
 )
 from utils.formatting import extract_debt_metric, get_ev_ebitda_context, normalize_numeric_text
-from utils.home_data import (EMPTY_SECTOR_CONTEXT, build_analyst_synthesis, clear_fundamentus_cache,
-                             compute_sector_ranking, get_fundamentus_data, get_fundamentus_detail,
-                             get_sector_peers, sector_context)
+from utils.home_data import (EMPTY_SECTOR_CONTEXT, LOW_CONFIDENCE_MIN_PEERS, build_analyst_synthesis, clear_fundamentus_cache,
+                             compute_sector_ranking, get_fii_sector_peers, get_fundamentus_data, get_fundamentus_detail,
+                             get_reit_sector_peers, get_sector_peers, get_us_sector_peers, inject_ticker_row, sector_context)
 from utils.market_data import (clean_numeric_column, compute_target_upside, get_fii_market_data, get_liquidity_by_ticker,
-                               get_listed_stocks, get_universe_changes, get_market_target_data, get_sorted_tickers_by_liquidity,
-                               get_yahoo_info, get_yahoo_quotes)
+                               get_listed_stocks, get_reit_market_data, get_universe_changes, get_market_target_data,
+                               get_sorted_tickers_by_liquidity, get_us_market_data, get_yahoo_info, get_yahoo_quotes)
 from utils.treasury_data import TREASURY_TITLES
 from utils.equity_history import get_equity_history
 from utils.institutional_targets import get_institutional_targets
@@ -67,6 +68,7 @@ MARKET = [("price", "Cotacao"), ("low_52w", "Min_52_sem"), ("high_52w", "Max_52_
           ("volume_2m", "Vol_med_2m"), ("market_cap", "Valor_de_mercado")]
 # History and consensus only apply to equities and REITs.
 ENRICH_CLASSES = EQUITY_CLASSES | {"reit"}
+SYNTHESIS_CLASSES = frozenset({"acao_br", "acao_us", "fii", "reit"})
 STAGE_WORKERS = 8
 MAX_CONSENSUS_WORKERS = 8
 
@@ -443,16 +445,87 @@ def normalize_detail(frame):
     return result
 
 
-def build_analysis(raw, peers, tickers, universe):
+def _extract_peer_metrics_from_row(row, asset_class: str) -> dict:
+    """Convert one detail-frame row into canonical peer-table units (ratios and fractions)."""
+    metrics: dict[str, float] = {}
+    for src, dest in (
+        ("PL", "PL"),
+        ("PVP", "PVP"),
+        ("EV_EBITDA", "EV_EBITDA"),
+        ("EV_EBIT", "EV_EBIT"),
+        ("PSR", "PSR"),
+        ("Div_Liq_Patrim", "Div_Liq_Patrim"),
+        ("Liquidez_Corr", "Liq_Corr"),
+    ):
+        val = numeric(row.get(src))
+        if val is not None:
+            metrics[dest] = val / 100.0
+    for src, dest in (
+        ("ROE", "ROE"),
+        ("ROIC", "ROIC"),
+        ("Marg_Liquida", "Marg_Liquida"),
+        ("Marg_EBIT", "Marg_EBIT"),
+        ("Div_Yield", "Div_Yield"),
+        ("Cres_Rec_5a", "Cres_Rec_5a"),
+    ):
+        val = numeric(row.get(src))
+        if val is not None:
+            metrics[dest] = val / 100.0
+    liq = numeric(row.get("Vol_med_2m"))
+    if liq is not None:
+        metrics["Liq_2meses"] = liq
+    if asset_class == "fii":
+        fund = row.get("Fundo")
+        if isinstance(fund, dict):
+            vac = numeric(fund.get("vacancy"))
+            if vac is not None:
+                metrics["Vacancia"] = vac / 100.0
+    return metrics
+
+
+def _unpack_peer_bundle(bundle, default_source: str) -> tuple[pd.DataFrame, pd.DataFrame, str]:
+    if bundle is None:
+        return pd.DataFrame(), pd.DataFrame(columns=["Ticker", "Setor"]), default_source
+    peers_df, univ_df, source_label = bundle
+    peers_df = peers_df if isinstance(peers_df, pd.DataFrame) else pd.DataFrame()
+    univ_df = univ_df if isinstance(univ_df, pd.DataFrame) else pd.DataFrame(columns=["Ticker", "Setor"])
+    return peers_df, univ_df, str(source_label or default_source)
+
+
+def _sector_lookup_from_universe(univ_df: pd.DataFrame) -> dict[str, str]:
+    if not isinstance(univ_df, pd.DataFrame) or univ_df.empty or not {"Ticker", "Setor"}.issubset(univ_df.columns):
+        return {}
+    return univ_df.drop_duplicates("Ticker").set_index("Ticker")["Setor"].to_dict()
+
+
+def build_analysis(
+    raw,
+    peers,
+    tickers,
+    universe,
+    *,
+    us_peers=None,
+    fii_peers=None,
+    reit_peers=None,
+):
     raw = normalize_detail(raw)
     latest = raw[~raw.index.duplicated(keep="last")]
     indicator_columns = [source for _, source, *_ in INDICATORS if source in raw] + (["Empresa"] if "Empresa" in raw else [])
     indicator_frame = raw[indicator_columns].drop_duplicates(keep="last")
     indicator_frame = indicator_frame[~indicator_frame.index.duplicated(keep="last")]
     companies = []
-    sector_lookup = universe.drop_duplicates("Ticker").set_index("Ticker")["Setor"].to_dict()
-    # Clean the whole peer table once: the ranking for each ticker only reads from it.
-    peer_context = sector_context(peers, universe) if not peers.empty else EMPTY_SECTOR_CONTEXT
+    sector_lookup = _sector_lookup_from_universe(universe)
+    us_df, us_univ, us_source = _unpack_peer_bundle(us_peers, "Yahoo Finance · Ações EUA")
+    fii_df, fii_univ, fii_source = _unpack_peer_bundle(fii_peers, "Fundamentus · FIIs")
+    reit_df, reit_univ, reit_source = _unpack_peer_bundle(reit_peers, "Yahoo Finance · REITs EUA")
+    us_sector_lookup = _sector_lookup_from_universe(us_univ)
+    fii_sector_lookup = _sector_lookup_from_universe(fii_univ)
+    reit_sector_lookup = _sector_lookup_from_universe(reit_univ)
+    # Clean each whole-market peer table once: the ranking for each ticker only reads from it.
+    peer_context = sector_context(peers, universe, asset_class="acao_br") if isinstance(peers, pd.DataFrame) and not peers.empty else EMPTY_SECTOR_CONTEXT
+    us_context = sector_context(us_df, us_univ, asset_class="acao_us") if not us_df.empty else EMPTY_SECTOR_CONTEXT
+    fii_context = sector_context(fii_df, fii_univ, asset_class="fii") if not fii_df.empty else EMPTY_SECTOR_CONTEXT
+    reit_context = sector_context(reit_df, reit_univ, asset_class="reit") if not reit_df.empty else EMPTY_SECTOR_CONTEXT
     for ticker in tickers:
         present = ticker in latest.index
         row = latest.loc[ticker] if present else pd.Series(dtype=object)
@@ -461,6 +534,8 @@ def build_analysis(raw, peers, tickers, universe):
         asset_class = row["Classe"] if pd.notna(row.get("Classe")) else meta["asset_class"]
         source_name = row["Fonte"] if pd.notna(row.get("Fonte")) else "Fundamentus" if ticker in sector_lookup else None
         sector = str(row["Setor"]) if pd.notna(row.get("Setor")) else meta["sector"]
+        subsector_raw = row.get("Subsetor")
+        subsector = str(subsector_raw).strip() if pd.notna(subsector_raw) and str(subsector_raw).strip() else None
         applicable = ASSET_INDICATORS[asset_class]
         indicators, metric_groups, indicator_available = {}, {}, {}
         for key, source, label, unit, group, help_text in INDICATORS:
@@ -481,10 +556,94 @@ def build_analysis(raw, peers, tickers, universe):
                 metric = indicator_metric(key, label, unit, help_text, value, sector, negative_equity)
             metric_groups.setdefault(group, []).append(metric)
             indicator_available[key] = metric["value"] is not None
-        local_sector = sector_lookup.get(ticker, "") if asset_class == "acao_br" else ""
-        local_sector = local_sector.strip() if isinstance(local_sector, str) else ""
-        ranking = compute_sector_ranking(peers, ticker, local_sector, universe, context=peer_context) if not peers.empty and local_sector else pd.DataFrame()
-        synthesis = build_analyst_synthesis(peers, ticker, local_sector, universe, ranking=ranking, context=peer_context)
+
+        eligible = asset_class in SYNTHESIS_CLASSES
+        target_peers = pd.DataFrame()
+        target_univ = universe
+        target_ctx = None
+        target_sector = ""
+        target_source = source_name or ""
+        if asset_class == "acao_br":
+            raw_local = sector_lookup.get(ticker, "")
+            target_sector = raw_local.strip() if isinstance(raw_local, str) else ""
+            target_peers = peers if isinstance(peers, pd.DataFrame) else pd.DataFrame()
+            target_univ = universe
+            target_ctx = peer_context
+            target_source = "Fundamentus"
+        elif asset_class == "acao_us":
+            raw_us_sector = us_sector_lookup.get(ticker) or normalize_us_sector(row.get("Setor") if pd.notna(row.get("Setor")) else sector)
+            target_sector = raw_us_sector.strip() if isinstance(raw_us_sector, str) else ""
+            target_source = us_source
+            if not us_df.empty and target_sector:
+                if ticker not in us_df.index and present:
+                    target_peers, target_univ = inject_ticker_row(
+                        us_df, us_univ, ticker, target_sector, _extract_peer_metrics_from_row(row, "acao_us"),
+                    )
+                    target_ctx = None
+                else:
+                    target_peers, target_univ, target_ctx = us_df, us_univ, us_context
+        elif asset_class == "fii":
+            fund_seg = (row.get("Fundo") or {}).get("segment") if isinstance(row.get("Fundo"), dict) else None
+            raw_fii_sector = fii_sector_lookup.get(ticker) or fund_seg or (row.get("Setor") if pd.notna(row.get("Setor")) else sector)
+            target_sector = str(raw_fii_sector or "").strip()
+            target_source = fii_source
+            if not fii_df.empty and target_sector:
+                if ticker not in fii_df.index and present:
+                    target_peers, target_univ = inject_ticker_row(
+                        fii_df, fii_univ, ticker, target_sector, _extract_peer_metrics_from_row(row, "fii"),
+                    )
+                    target_ctx = None
+                else:
+                    target_peers, target_univ, target_ctx = fii_df, fii_univ, fii_context
+        elif asset_class == "reit":
+            raw_reit_sector = reit_sector_lookup.get(ticker) or normalize_reit_sector(
+                row.get("Setor") if pd.notna(row.get("Setor")) else sector,
+                subsector,
+            )
+            target_sector = str(raw_reit_sector or "").strip()
+            target_source = reit_source
+            if not reit_df.empty and target_sector:
+                if ticker not in reit_df.index and present:
+                    target_peers, target_univ = inject_ticker_row(
+                        reit_df, reit_univ, ticker, target_sector, _extract_peer_metrics_from_row(row, "reit"),
+                    )
+                    target_ctx = None
+                else:
+                    target_peers, target_univ, target_ctx = reit_df, reit_univ, reit_context
+
+        if eligible and not target_peers.empty and target_sector:
+            ranking = compute_sector_ranking(
+                target_peers,
+                ticker,
+                target_sector,
+                target_univ,
+                context=target_ctx,
+                asset_class=asset_class,
+                subsector=subsector,
+            )
+            synthesis = build_analyst_synthesis(
+                target_peers,
+                ticker,
+                target_sector,
+                target_univ,
+                ranking=ranking,
+                context=target_ctx,
+                asset_class=asset_class,
+                subsector=subsector,
+                source=target_source,
+            )
+        else:
+            ranking = pd.DataFrame()
+            synthesis = build_analyst_synthesis(
+                pd.DataFrame(),
+                ticker,
+                "",
+                universe,
+                asset_class=asset_class,
+                subsector=subsector,
+                source=target_source or source_name or "",
+            )
+
         raw_percentiles = dict(ranking.attrs.get("raw_percentiles") or {}) if not ranking.empty else {}
         raw_categories = synthesis.get("categorias_percentil_exato") or {}
         api_categories = {
@@ -494,19 +653,35 @@ def build_analysis(raw, peers, tickers, universe):
             }
             for category, entry in synthesis["categorias"].items()
         }
+        api_informational = {}
+        for category, entry in (synthesis.get("informational") or {}).items():
+            exact = raw_percentiles.get("Div. Yield (%)", entry["percentil"]) if category == "Dividendos" else entry["percentil"]
+            api_informational[category] = {**entry, "percentil_exato": float(exact)}
+
+        informational_names = set(api_informational.keys())
         details = []
         if not ranking.empty:
             for detail in ranking.to_dict("records"):
                 if detail["Peers (n)"] < 3 or pd.isna(detail["Valor"]) or pd.isna(detail["Percentil"]):
                     continue
                 is_percent = detail["Múltiplo"].endswith(" (%)")
-                details.append({"label": detail["Múltiplo"], "value": detail["Valor"] * (100 if is_percent else 1),
-                                "unit": "percent" if is_percent else "multiple", "median": detail["Mediana Setor"] * (100 if is_percent else 1),
-                                "mean": detail["Média Setor"] * (100 if is_percent else 1),
-                                "peers": int(detail["Peers (n)"]) - 1, "observations": detail["Peers (n)"],
-                                "percentile": detail["Percentil"],
-                                "percentile_raw": float(raw_percentiles.get(detail["Múltiplo"], detail["Percentil"])),
-                                "verdict": detail["Veredicto"], "category": detail["Categoria"]})
+                peers_count = int(detail["Peers (n)"]) - 1
+                details.append({
+                    "label": detail["Múltiplo"],
+                    "value": round(detail["Valor"] * 100, 2) if is_percent else detail["Valor"],
+                    "unit": "percent" if is_percent else "multiple",
+                    "median": round(detail["Mediana Setor"] * 100, 2) if is_percent else detail["Mediana Setor"],
+                    "mean": round(detail["Média Setor"] * 100, 2) if is_percent else detail["Média Setor"],
+                    "peers": peers_count,
+                    "observations": int(detail["Peers (n)"]),
+                    "percentile": detail["Percentil"],
+                    "percentile_raw": float(raw_percentiles.get(detail["Múltiplo"], detail["Percentil"])),
+                    "verdict": detail["Veredicto"],
+                    "category": detail["Categoria"],
+                    "low_confidence": peers_count < LOW_CONFIDENCE_MIN_PEERS,
+                    "extreme": bool(detail.get("Extremo", False)),
+                    "informational": detail["Categoria"] in informational_names,
+                })
         price_unit = row.get("Unidade_cotacao")
         quote_pair = row.get("Par_cotacao")
         volume_window = row.get("Janela_volume")
@@ -531,8 +706,19 @@ def build_analysis(raw, peers, tickers, universe):
                           "indicators": indicators, "indicator_available": indicator_available,
                           "metric_groups": metric_groups, "indicators_available": any(indicator_available.values()),
                           "health": health(row) if asset_class in EQUITY_CLASSES else {"metrics": [], "diagnostics": []},
-                          "synthesis": {**synthesis, "categorias": api_categories, "sector": local_sector or sector or None, "details": details,
-                          "favorable_categories": sum(c["veredicto"] == "Favorável" for c in synthesis["categorias"].values())}})
+                          "synthesis": {
+                              **synthesis,
+                              "eligible": eligible,
+                              "asset_class": asset_class,
+                              "source": synthesis.get("fonte") or target_source or source_name or None,
+                              "categorias": api_categories,
+                              "informational": api_informational,
+                              "alerts": list(synthesis.get("alertas_estruturados") or []),
+                              "low_confidence": bool(synthesis.get("low_confidence", False)),
+                              "sector": target_sector or sector or None,
+                              "details": details,
+                              "favorable_categories": sum(c["veredicto"] == "Favorável" for c in synthesis["categorias"].values()),
+                          }})
     shown = set().union(*(ASSET_INDICATORS[company["asset_class"]] for company in companies))
     fund_yields = any(company["asset_class"] in {"fii", "reit", "etf"} for company in companies)
     sources = dict.fromkeys(company["source"] for company in companies if company["available"])
@@ -633,6 +819,7 @@ def _extra_fundamentals_frame(tickers: list[str], b3_stocks: dict[str, dict], *,
             "PL": _scaled(ind.get("pl")),
             "PVP": _scaled(ind.get("pvp")),
             "EV_EBITDA": _scaled(ind.get("ev_ebitda")),
+            "PSR": _scaled(ind.get("psr")),
             "ROE": ind.get("roe"),
             "ROIC": ind.get("roic"),
             "Marg_Liquida": ind.get("net_margin"),
@@ -686,7 +873,7 @@ FRESHNESS_SECTIONS = ("fundamentals", "peers", "history", "consensus")
 def source_section(name: str) -> str | None:
     if name.startswith("fundamentus_detail"):
         return "fundamentals"
-    if name.startswith("sector_peers"):
+    if name.startswith(("sector_peers", "us_sector_peers", "fii_sector_peers", "reit_sector_peers")):
         return "peers"
     if name.startswith("history"):
         return "history"
@@ -739,8 +926,17 @@ def freshness_block(pairs):
     return merge_freshness({"sources": sources})
 
 
-def core_freshness(b3_tickers):
+def core_freshness(b3_tickers, *, has_us: bool = False, has_fii: bool = False, has_reit: bool = False):
     pairs = [("sector_peers", get_sector_peers, ())] if b3_tickers else []
+    if has_us:
+        us_source = get_us_sector_peers if hasattr(get_us_sector_peers, "freshness") else get_us_market_data
+        pairs.append(("us_sector_peers", us_source, ()))
+    if has_fii:
+        fii_source = get_fii_sector_peers if hasattr(get_fii_sector_peers, "freshness") else get_fii_market_data
+        pairs.append(("fii_sector_peers", fii_source, ()))
+    if has_reit:
+        reit_source = get_reit_sector_peers if hasattr(get_reit_sector_peers, "freshness") else get_reit_market_data
+        pairs.append(("reit_sector_peers", reit_source, ()))
     pairs += [(f"fundamentus_detail:{ticker}", get_fundamentus_detail, (ticker,)) for ticker in b3_tickers]
     return freshness_block(pairs)
 
@@ -1052,8 +1248,39 @@ def analyze(body: HomeRequest, request: Request):
                 logger.warning("Fundamentus detail unavailable for %s", ", ".join(batch), exc_info=True)
                 return None
 
+        def _safe_sector_peers():
+            try:
+                frame = get_sector_peers()
+                return frame if isinstance(frame, pd.DataFrame) else pd.DataFrame()
+            except Exception:
+                logger.warning("get_sector_peers failed", exc_info=True)
+                return pd.DataFrame()
+
+        def _safe_peer_bundle(loader, default_source: str):
+            try:
+                return _unpack_peer_bundle(loader(), default_source)
+            except Exception:
+                logger.warning("%s failed", getattr(loader, "__name__", "peer_loader"), exc_info=True)
+                return pd.DataFrame(), pd.DataFrame(columns=["Ticker", "Setor"]), default_source
+
+        needs_us_peers = any(initial_classes[ticker] == "acao_us" for ticker in tickers)
+        needs_fii_peers = any(initial_classes[ticker] == "fii" for ticker in tickers)
+        needs_reit_peers = any(initial_classes[ticker] == "reit" for ticker in tickers)
+
         # Every independent stage starts at t=0.
-        peers_future = stages.submit(get_sector_peers) if b3_tickers else None
+        peers_future = stages.submit(_safe_sector_peers) if b3_tickers else None
+        us_peers_future = (
+            stages.submit(_safe_peer_bundle, get_us_sector_peers, "Yahoo Finance · Ações EUA")
+            if needs_us_peers else None
+        )
+        fii_peers_future = (
+            stages.submit(_safe_peer_bundle, get_fii_sector_peers, "Fundamentus · FIIs")
+            if needs_fii_peers else None
+        )
+        reit_peers_future = (
+            stages.submit(_safe_peer_bundle, get_reit_sector_peers, "Yahoo Finance · REITs EUA")
+            if needs_reit_peers else None
+        )
         detail_future = stages.submit(_load_b3_detail, b3_tickers) if b3_tickers else None
         non_b3_future = (stages.submit(_extra_fundamentals_frame, detail_non_b3, {}, include_history=False)
                          if detail_non_b3 else None)
@@ -1096,8 +1323,29 @@ def analyze(body: HomeRequest, request: Request):
         if raw is None or raw.empty:
             source = "A Fundamentus" if not non_b3_tickers and not missing_b3 else "A fonte de dados"
             raise HTTPException(503, f"{source} não retornou dados para os ativos selecionados. Tente novamente.")
+
+        # Dynamic Yahoo classification may reveal acao_us/fii/reit tickers not known upfront.
+        resolved_classes = set(raw["Classe"].dropna().astype(str)) if "Classe" in raw.columns else set()
+        if "acao_us" in resolved_classes and us_peers_future is None:
+            us_peers_future = stages.submit(_safe_peer_bundle, get_us_sector_peers, "Yahoo Finance · Ações EUA")
+        if "fii" in resolved_classes and fii_peers_future is None:
+            fii_peers_future = stages.submit(_safe_peer_bundle, get_fii_sector_peers, "Fundamentus · FIIs")
+        if "reit" in resolved_classes and reit_peers_future is None:
+            reit_peers_future = stages.submit(_safe_peer_bundle, get_reit_sector_peers, "Yahoo Finance · REITs EUA")
+
         peers = peers_future.result() if peers_future is not None else pd.DataFrame()
-        result = build_analysis(raw, peers, tickers, universe_frame)
+        us_peers_bundle = us_peers_future.result() if us_peers_future is not None else None
+        fii_peers_bundle = fii_peers_future.result() if fii_peers_future is not None else None
+        reit_peers_bundle = reit_peers_future.result() if reit_peers_future is not None else None
+        result = build_analysis(
+            raw,
+            peers,
+            tickers,
+            universe_frame,
+            us_peers=us_peers_bundle,
+            fii_peers=fii_peers_bundle,
+            reit_peers=reit_peers_bundle,
+        )
         history_tickers, consensus_tickers = enrichable_tickers(result)
         for company in result["companies"]:
             if company["ticker"] in history_tickers:
@@ -1105,7 +1353,12 @@ def analyze(body: HomeRequest, request: Request):
         result["id"] = uuid.uuid4().hex
         result["revision"] = body.revision
         result["consensus"] = empty_consensus()
-        result["freshness"] = core_freshness(b3_tickers)
+        result["freshness"] = core_freshness(
+            b3_tickers,
+            has_us=us_peers_bundle is not None,
+            has_fii=fii_peers_bundle is not None,
+            has_reit=reit_peers_bundle is not None,
+        )
 
         if body.mode == "full":
             histories = history_future.result() if history_future is not None else {}
