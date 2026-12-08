@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import socket
 import time
+from typing import NamedTuple
 
 from bs4 import BeautifulSoup
 import email.utils
@@ -18,8 +19,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
 
+from utils import news_events
 from utils.assets import asset_metadata, normalize_ticker
 from utils.cache import cache_data
+from utils.news_events import are_events_compatible, extract_event_evidence
 from utils.treasury_data import TREASURY_TITLES
 
 
@@ -381,6 +384,36 @@ _INTERNATIONAL_TRUSTED_PROVIDER_NAMES = {
     "barrons": "Barron's",
     "ft": "Financial Times",
 }
+
+
+@functools.lru_cache(maxsize=None)
+def _canonical_outlet_name(name):
+    """One folded identity for every accepted spelling of a publisher name."""
+    folded = _fold_text(name).strip(" .")
+    if not folded:
+        return ""
+    for provider_names in (_TRUSTED_PROVIDER_NAMES, _INTERNATIONAL_TRUSTED_PROVIDER_NAMES):
+        canonical = provider_names.get(folded)
+        if canonical:
+            return _fold_text(canonical)
+    return folded
+
+
+@functools.lru_cache(maxsize=None)
+def _canonical_outlet_domain(url):
+    """Trusted publisher label for a URL's host, or ``""`` for an unknown host."""
+    try:
+        host = (urllib.parse.urlsplit(str(url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return ""
+    host = host.removeprefix("www.")
+    if not host:
+        return ""
+    for sources in (TRUSTED_NEWS_SOURCES, INTERNATIONAL_TRUSTED_NEWS_SOURCES):
+        for domain, label in sources.items():
+            if host == domain or host.endswith(f".{domain}"):
+                return _fold_text(label)
+    return ""
 
 
 def _matches_trusted_sources(sources, provider_names, source_url="", provider="", link="",
@@ -910,8 +943,529 @@ def _article_url_key(url):
     ))
 
 
-def parse_rss_items(xml_data, now=None, trusted_only=False, source_validator=None):
-    """Parse all recent unique entries returned by the feed, newest first."""
+_TITLE_PUBLISHER_DELIMITER_RE = re.compile(r"\s*(?:[-–—|]\s+|::\s*|:\s+)")
+# Comparison-only tokens keep signed values, decimals and percentages distinct.
+_TITLE_TOKEN_RE = re.compile(r"[+-]?\d+(?:[.,]\d+)*%?|[a-z0-9]+")
+# A dash used as a leading minus sign must survive as a sign, never as punctuation.
+_TITLE_NUMERIC_DASH_RE = re.compile(r"(?<!\w)[\u2013\u2014](?=\s*(?:r\$|us\$|\$|€|£|¥)?\s*\d)")
+_TITLE_SIGN_BEFORE_CURRENCY_RE = re.compile(r"(?<!\w)([+-])\s*(r\$|us\$|\$|€|£|¥)\s*(?=\d)")
+_TITLE_SPACED_SIGN_RE = re.compile(r"(?<!\w)([+-])\s+(?=\d)")
+# Currencies collapse to one token each, so €/$/R$ can never compare equal.
+_TITLE_CURRENCY_TOKENS = (
+    ("r$", "brl"),
+    ("us$", "usd"),
+    ("$", "usd"),
+    ("€", "eur"),
+    ("£", "gbp"),
+    ("¥", "jpy"),
+)
+_MASTHEAD_NAMES = frozenset(
+    set(_TRUSTED_PROVIDER_NAMES)
+    | set(_INTERNATIONAL_TRUSTED_PROVIDER_NAMES)
+    | {_fold_text(name) for name in (
+        *TRUSTED_NEWS_SOURCES.values(), *INTERNATIONAL_TRUSTED_NEWS_SOURCES.values(),
+    )}
+)
+
+
+def _strip_title_publisher(title, provider=""):
+    """Drop only a final delimited segment that is the feed provider or a known masthead."""
+    text = str(title or "").strip()
+    matches = list(_TITLE_PUBLISHER_DELIMITER_RE.finditer(text))
+    if not matches:
+        return text
+    last = matches[-1]
+    suffix = _fold_text(text[last.end():]).strip(" .")
+    if not suffix:
+        return text
+    known = _MASTHEAD_NAMES
+    if provider:
+        known = known | {_fold_text(provider).strip(" .")}
+    return text[:last.start()].rstrip() if suffix in known else text
+
+
+def _title_key_text(text):
+    """Fold comparison text while preserving numeric signs and currency identity."""
+    text = _fold_text(text).replace("\u2212", "-")
+    text = _TITLE_NUMERIC_DASH_RE.sub("-", text)
+    text = _TITLE_SIGN_BEFORE_CURRENCY_RE.sub(r"\2 \1", text)
+    text = _TITLE_SPACED_SIGN_RE.sub(r"\1", text)
+    for symbol, token in _TITLE_CURRENCY_TOKENS:
+        text = text.replace(symbol, f" {token} ")
+    return text
+
+
+def _article_title_key(title, provider=""):
+    """Comparison-only headline identity: folded, publisher-free, punctuation-collapsed.
+
+    Words, digits, signs, units and numeric boundaries are preserved, so ``1.5%``
+    never equals ``15%``, ``-2%`` never equals ``+2%`` and ``€100`` never equals
+    ``$100`` or ``R$ 100``. Display titles are untouched.
+    """
+    text = html.unescape(str(title or ""))
+    text = _strip_title_publisher(text, provider)
+    return " ".join(_TITLE_TOKEN_RE.findall(_title_key_text(text)))
+
+
+def _row_published(item):
+    """Aware UTC publication time, or ``None`` when a direct caller omitted it."""
+    published = item.get("published")
+    if not isinstance(published, datetime.datetime):
+        return None
+    if published.tzinfo is None:
+        published = published.replace(tzinfo=datetime.timezone.utc)
+    return published.astimezone(datetime.timezone.utc)
+
+
+def _published_rank(item):
+    """Whole-second UTC rank, or ``None`` when a direct caller omitted the timestamp."""
+    published = _row_published(item)
+    if published is None:
+        return None
+    return published.toordinal() * 86400 + published.hour * 3600 + published.minute * 60 + published.second
+
+
+def _row_text(item, field):
+    value = item.get(field)
+    return "" if value is None else str(value)
+
+
+def _row_content_key(item):
+    """Total, input-order-independent tie-break over every original row field."""
+    return tuple(sorted((str(key), str(value)) for key, value in item.items()))
+
+
+def _article_identity_keys(item):
+    """Both independent nonempty keys for one row: canonical URL and comparison title."""
+    keys = []
+    url_key = _article_url_key(item.get("link", ""))
+    if url_key:
+        keys.append(("url", url_key))
+    title_key = _article_title_key(item.get("title", ""), item.get("provider", ""))
+    if title_key:
+        keys.append(("title", title_key))
+    return tuple(keys)
+
+
+def _exact_article_groups(items):
+    """Connected components by shared URL or shared title, as lists of row indices.
+
+    Union-find makes the result independent of ingestion order: A/B sharing a URL
+    and B/C sharing a title collapse into one component.
+    """
+    items = list(items)
+    parent = list(range(len(items)))
+
+    def find(index):
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union(first, second):
+        left, right = find(first), find(second)
+        if left != right:
+            if left < right:
+                parent[right] = left
+            else:
+                parent[left] = right
+
+    first_seen = {}
+    for index, item in enumerate(items):
+        for key in _article_identity_keys(item):
+            owner = first_seen.setdefault(key, index)
+            if owner != index:
+                union(owner, index)
+
+    groups = {}
+    for index in range(len(items)):
+        groups.setdefault(find(index), []).append(index)
+    return list(groups.values())
+
+
+def _representative_key(item):
+    """Deterministic preference order: safe link, real lede, newest, importance, lexemes."""
+    url_key = _article_url_key(item.get("link", ""))
+    title_key = _article_title_key(item.get("title", ""), item.get("provider", ""))
+    published = _published_rank(item)
+    lede = rss_snippet(item.get("title", ""), item.get("summary", ""), item.get("provider", ""))
+    return (
+        0 if url_key else 1,
+        0 if lede else 1,
+        published is None,
+        -(published or 0),
+        -rank_news_importance(item.get("title", ""), item.get("summary", "")),
+        url_key,
+        title_key,
+        _row_text(item, "link"),
+        _row_text(item, "title"),
+        _row_text(item, "provider"),
+        _row_text(item, "summary"),
+        _row_text(item, "language"),
+        _row_text(item, "source_url"),
+        _row_text(item, "date"),
+        _row_text(item, "ticker"),
+        _row_content_key(item),
+    )
+
+
+def _select_representative(rows):
+    return min(rows, key=_representative_key)
+
+
+def _newest_first_key(item):
+    """Newest first; equal timestamps prefer a usable link, then stable lexical identity."""
+    published = _published_rank(item)
+    url_key = _article_url_key(item.get("link", ""))
+    return (
+        published is None,
+        -(published or 0),
+        0 if url_key else 1,
+        url_key,
+        _article_title_key(item.get("title", ""), item.get("provider", "")),
+        _row_content_key(item),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Event-cycle grouping
+# ---------------------------------------------------------------------------
+
+_EVENT_CYCLE_LIMIT = datetime.timedelta(hours=36)
+
+# Central banks are named subjects for policy-decision evidence.
+_CENTRAL_BANK_SUBJECTS = {
+    "bcb": ("banco central do brasil", "copom", "bcb", "banco central"),
+    "fed": ("fed", "federal reserve", "fomc"),
+    "ecb": ("banco central europeu", "european central bank", "bce", "ecb"),
+    "boe": ("boe", "bank of england"),
+    "boj": ("boj", "bank of japan"),
+}
+
+# Issuer roots naming the same company: one canonical id so an alias never
+# points at two subjects and turns every event into an ambiguous pair.
+_CANONICAL_SUBJECT_ROOTS = {
+    "EMBJ": "EMBR",
+    "AXIA": "ELET",
+    "MOTV": "CCRO",
+    "BHIA": "VVAR",
+    "GOAU": "GGBR",
+}
+
+
+@functools.lru_cache(maxsize=1)
+def _news_subject_lookup():
+    """Cached canonical subject id -> unambiguous aliases, reusing issuer data."""
+    subjects: dict[str, set[str]] = {}
+
+    def add(canonical, aliases):
+        bucket = subjects.setdefault(str(canonical), set())
+        for alias in aliases:
+            folded = _fold_text(alias).strip()
+            if folded:
+                bucket.add(folded)
+
+    for root, aliases in _ISSUER_ALIASES.items():
+        add(root, aliases)
+    _, by_root = _listed_issuer_index()
+    for root, tickers in by_root.items():
+        for ticker in tickers:
+            add(root.upper(), _ticker_aliases(ticker))
+    for ticker, aliases in _INTERNATIONAL_ISSUER_ALIASES.items():
+        add(ticker, (ticker,) if len(ticker) > 2 else ())
+        add(ticker, aliases)
+    # Company display names attach only to subjects that already exist as issuers,
+    # so pseudo-tickers such as SELIC never shadow a central bank.
+    for ticker, company in TICKER_TO_COMPANY.items():
+        canonical = ticker[:4] if ticker[:4] in by_root else ticker
+        if canonical in subjects:
+            add(canonical, (company,))
+            if len(ticker) > 2:
+                add(canonical, (ticker,))
+    for bank, aliases in _CENTRAL_BANK_SUBJECTS.items():
+        add(bank, aliases)
+
+    merged: dict[str, set[str]] = {}
+    for canonical, aliases in subjects.items():
+        target = _CANONICAL_SUBJECT_ROOTS.get(canonical, canonical)
+        merged.setdefault(target, set()).update(aliases)
+
+    # An alias belongs to exactly one subject.  A shared alias would make a
+    # headline match several subjects at once, so no event evidence is emitted.
+    owners: dict[str, str] = {}
+    for canonical in sorted(merged):
+        for alias in sorted(merged[canonical]):
+            owners.setdefault(alias, canonical)
+    return {
+        canonical: tuple(sorted(
+            (alias for alias in aliases if owners[alias] == canonical),
+            key=len, reverse=True,
+        ))
+        for canonical, aliases in merged.items()
+    }
+
+
+@functools.lru_cache(maxsize=1)
+def _compiled_news_subject_lookup():
+    """The subject lookup in the matcher form, when ``news_events`` offers one."""
+    lookup = _news_subject_lookup()
+    compile_lookup = getattr(news_events, "compile_subject_lookup", None)
+    return compile_lookup(lookup) if compile_lookup is not None else lookup
+
+
+@functools.lru_cache(maxsize=8192)
+def _cached_event_evidence(folded_title):
+    return extract_event_evidence(folded_title, _compiled_news_subject_lookup())
+
+
+def _article_event_evidence(item):
+    title = _fold_text(item.get("title", "")).strip()
+    return _cached_event_evidence(title) if title else None
+
+
+def _event_signature(evidence):
+    return (evidence.family, evidence.subjects, evidence.stage, evidence.period)
+
+
+def _evidences_compatible(evidences):
+    unique = list(dict.fromkeys(evidences))
+    for index, first in enumerate(unique):
+        for second in unique[index + 1:]:
+            if not are_events_compatible(first, second):
+                return False
+    return True
+
+
+def _group_identity(rows, indices):
+    """Order-independent identity for one group of row indices."""
+    return tuple(sorted(_row_content_key(rows[index]) for index in indices))
+
+
+def _group_order_key(rows, indices):
+    """Stable time + canonical key order for a group."""
+    times = [time for time in (_row_published(rows[index]) for index in indices) if time is not None]
+    earliest = min(times) if times else datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+    return (earliest, _group_identity(rows, indices))
+
+
+def _outlet_key(item):
+    """Canonical outlet identity: a trusted domain first, then the provider spelling."""
+    for field in ("source_url", "link"):
+        domain = _canonical_outlet_domain(item.get(field, ""))
+        if domain:
+            return domain
+    return _canonical_outlet_name(item.get("provider", ""))
+
+
+def _group_providers(rows, indices):
+    providers = (_outlet_key(rows[index]) for index in indices)
+    return {provider for provider in providers if provider}
+
+
+def _cycle_article_groups(items):
+    """Exact components, conservatively joined by compatible event evidence.
+
+    Exact identity always applies across the full window.  Event evidence joins
+    two components only when every member has a valid timestamp, the evidence is
+    pairwise compatible, the combined span is at most 36 hours inclusive, and
+    distinct known outlets are involved.  Anything ambiguous stays separate.
+    """
+    items = list(items)
+    exact_groups = _exact_article_groups(items)
+    evidences = [_article_event_evidence(item) for item in items]
+
+    infos = []
+    for indices in exact_groups:
+        members = [evidences[index] for index in indices]
+        times = [_row_published(items[index]) for index in indices]
+        has_times = all(time is not None for time in times)
+        span_ok = bool(times) and has_times and (max(times) - min(times)) <= _EVENT_CYCLE_LIMIT
+        has_evidence = all(member is not None for member in members)
+        internal_ok = has_evidence and _evidences_compatible(members)
+        mergeable = bool(span_ok and internal_ok)
+        infos.append({
+            "indices": list(indices),
+            "signature": _event_signature(members[0]) if mergeable else None,
+            "mergeable": mergeable,
+            "order": _group_order_key(items, indices),
+        })
+
+    parent = list(range(len(infos)))
+    members_by_root = {index: list(info["indices"]) for index, info in enumerate(infos)}
+
+    def find(index):
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union(first, second):
+        left, right = find(first), find(second)
+        if left != right:
+            root, other = min(left, right), max(left, right)
+            parent[other] = root
+            members_by_root[root] = members_by_root[root] + members_by_root.pop(other)
+
+    def can_join(first_root, second_root):
+        left, right = members_by_root[first_root], members_by_root[second_root]
+        combined = left + right
+        times = [_row_published(items[index]) for index in combined]
+        if any(time is None for time in times):
+            return False
+        if max(times) - min(times) > _EVENT_CYCLE_LIMIT:
+            return False
+        left_providers, right_providers = _group_providers(items, left), _group_providers(items, right)
+        if not left_providers or not right_providers:
+            return False
+        if len(left_providers | right_providers) < 2:
+            return False
+        combined_evidence = [evidences[index] for index in combined]
+        if any(evidence is None for evidence in combined_evidence):
+            return False
+        return _evidences_compatible(combined_evidence)
+
+    def _evidences_contradict(first_evs, second_evs):
+        for left in first_evs:
+            left_facts = left.fact_map()
+            for right in second_evs:
+                if (left.family, left.subjects, left.stage, left.period) != (
+                    right.family, right.subjects, right.stage, right.period
+                ):
+                    return True
+                right_facts = right.fact_map()
+                if any(left_facts[k] != right_facts[k] for k in left_facts.keys() & right_facts.keys()):
+                    return True
+        return False
+
+    # Identify evidence-ambiguous components independent of publication order:
+    # if component c can join both u and v, while u and v directly contradict
+    # each other on a shared fact, c must remain separate regardless of order.
+    by_signature: dict[tuple, list[int]] = {}
+    for component, info in enumerate(infos):
+        if info["mergeable"]:
+            by_signature.setdefault(info["signature"], []).append(component)
+    ambiguous: set[int] = set()
+    for bucket in by_signature.values():
+        if len(bucket) < 3:
+            continue
+        neighbors = {
+            comp: [other for other in bucket if other != comp and can_join(comp, other)]
+            for comp in bucket
+        }
+        for comp, adj in neighbors.items():
+            if len(adj) < 2:
+                continue
+            for pos, first_other in enumerate(adj):
+                first_evs = [evidences[i] for i in members_by_root[first_other]]
+                for second_other in adj[pos + 1:]:
+                    second_evs = [evidences[i] for i in members_by_root[second_other]]
+                    if _evidences_contradict(first_evs, second_evs):
+                        ambiguous.add(comp)
+                        break
+                if comp in ambiguous:
+                    break
+
+    signature_index: dict[tuple, list[int]] = {}
+    for component in sorted(range(len(infos)), key=lambda index: infos[index]["order"]):
+        info = infos[component]
+        if not info["mergeable"] or component in ambiguous:
+            continue
+        # Collect every current group this component could join.  Two or more
+        # compatible groups mean the evidence is ambiguous: keep it separate
+        # instead of attaching it to whichever group happened to come first.
+        compatible_roots = []
+        for other in signature_index.get(info["signature"], ()):
+            other_root = find(other)
+            if other_root in compatible_roots:
+                continue
+            if can_join(component, other_root):
+                compatible_roots.append(other_root)
+        if len(compatible_roots) == 1:
+            union(component, compatible_roots[0])
+        signature_index.setdefault(info["signature"], []).append(component)
+
+    result = [sorted(indices) for indices in members_by_root.values()]
+    result.sort(key=lambda indices: _group_order_key(items, indices))
+    return result
+
+
+def _datetime_rank(value):
+    return value.toordinal() * 86400 + value.hour * 3600 + value.minute * 60 + value.second
+
+
+def deduplicate_news_items(items):
+    """Group exact and same-cycle stories from one feed, newest representative first."""
+    items = list(items)
+    groups = _cycle_article_groups(items)
+    representatives = [
+        dict(_select_representative([items[index] for index in group]))
+        for group in groups
+    ]
+    return sorted(representatives, key=_newest_first_key)
+
+
+class PortfolioNewsSample(NamedTuple):
+    """Selected representatives and per-ticker selected counts."""
+
+    articles: list
+    counts: dict
+
+
+def sample_portfolio_news(items_by_ticker, now, *, window_days=7, max_per_ticker=10):
+    """Select up to ``max_per_ticker`` distinct stories per ticker, then publish the union.
+
+    Returns a :class:`PortfolioNewsSample` (unpackable as ``articles, counts``).
+    Each article is a copied representative with its selecting ``tickers``
+    sorted; ``counts`` preserves the input ticker order and includes zero for
+    empty tickers.  Caller rows are never mutated.
+    """
+    cutoff = now - datetime.timedelta(days=window_days)
+    tickers = list(items_by_ticker)
+    rows, memberships = [], []
+    for ticker in tickers:
+        for item in items_by_ticker.get(ticker) or ():
+            published = _row_published(item)
+            if published is None or not (cutoff <= published <= now):
+                continue
+            rows.append(item)
+            memberships.append({ticker})
+
+    groups = _cycle_article_groups(rows)
+    per_ticker = {ticker: [] for ticker in tickers}
+    for group_index, group in enumerate(groups):
+        latest_by_ticker = {}
+        for index in group:
+            published = _row_published(rows[index])
+            for ticker in memberships[index]:
+                if ticker not in latest_by_ticker or published > latest_by_ticker[ticker]:
+                    latest_by_ticker[ticker] = published
+        identity = _group_identity(rows, group)
+        for ticker, latest in latest_by_ticker.items():
+            per_ticker[ticker].append((-_datetime_rank(latest), identity, group_index))
+
+    selected = {
+        ticker: [entry[2] for entry in sorted(per_ticker[ticker])[:max_per_ticker]]
+        for ticker in tickers
+    }
+    counts = {ticker: len(selected[ticker]) for ticker in tickers}
+
+    selecting: dict[int, set[str]] = {}
+    for ticker in tickers:
+        for group_index in selected[ticker]:
+            selecting.setdefault(group_index, set()).add(ticker)
+
+    articles = []
+    for group_index, selecting_tickers in selecting.items():
+        group = groups[group_index]
+        representative = dict(_select_representative([rows[index] for index in group]))
+        representative["tickers"] = sorted(selecting_tickers)
+        articles.append((representative, _group_order_key(rows, group)))
+    articles.sort(key=lambda entry: (_newest_first_key(entry[0]), entry[1]))
+    return PortfolioNewsSample([article for article, _ in articles], counts)
+
+
+def parse_rss_candidates(xml_data, now=None, trusted_only=False, source_validator=None):
+    """Parse every recent eligible feed entry, before any identity grouping."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     cutoff = now - datetime.timedelta(days=7)
     root = ET.fromstring(xml_data)
@@ -946,32 +1500,28 @@ def parse_rss_items(xml_data, now=None, trusted_only=False, source_validator=Non
         candidates.append({"title": title, "link": link, "date": published.strftime("%d/%m/%Y %H:%M UTC"),
                           "published": published, "provider": source, "source_url": source_url,
                           "summary": description[:1200]})
+    return candidates
 
-    def normalized(value):
-        return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value).casefold()).strip()
 
-    unique = []
-    seen_urls = set()
-    seen_titles_without_url = set()
-    for item in sorted(candidates, key=lambda article: article["published"], reverse=True):
-        url_key = _article_url_key(item["link"])
-        title_key = normalized(item["title"])
-        if url_key:
-            if url_key in seen_urls:
-                continue
-            seen_urls.add(url_key)
-        else:
-            if title_key in seen_titles_without_url:
-                continue
-            seen_titles_without_url.add(title_key)
-        unique.append(item)
-    return unique
+def parse_rss_items(xml_data, now=None, trusted_only=False, source_validator=None):
+    """Parse all recent unique entries returned by the feed, newest first."""
+    candidates = parse_rss_candidates(
+        xml_data, now=now, trusted_only=trusted_only, source_validator=source_validator
+    )
+    representatives = [
+        _select_representative([candidates[index] for index in group])
+        for group in _exact_article_groups(candidates)
+    ]
+    return sorted(representatives, key=_newest_first_key)
 
 
 def recent_rss_sample(items, now):
-    """Keep up to 10 newest unique entries per feed after the rolling cutoff."""
-    cutoff = now - datetime.timedelta(days=7)
-    return [item for item in items if cutoff <= item["published"] <= now][:10]
+    """Keep up to 10 newest distinct stories from one feed within the rolling cutoff."""
+    sample = sample_portfolio_news({"_": list(items)}, now)
+    return [
+        {key: value for key, value in article.items() if key != "tickers"}
+        for article in sample.articles
+    ]
 
 
 _NEGATIONS = {"nao", "nunca", "jamais", "sem"}
@@ -1184,25 +1734,17 @@ def has_scoring_evidence(article):
 
 def merge_shared_articles(items):
     """Show a shared story once while retaining every ticker it covers."""
-    merged, by_url, by_title = [], {}, {}
-    for item in items:
-        url_key = _article_url_key(item.get("link", ""))
-        title_key = " ".join(
-            unicodedata.normalize("NFKC", str(item.get("title", ""))).casefold().split()
+    items = list(items)
+    merged = []
+    for group in _cycle_article_groups(items):
+        members = [items[index] for index in group]
+        representative = dict(_select_representative(members))
+        representative["tickers"] = sorted(
+            {str(member["ticker"]) for member in members if member.get("ticker")}
         )
-        index = by_url.get(url_key) if url_key else None
-        if index is None and title_key and not url_key:
-            index = by_title.get(title_key)
-        if index is None:
-            index = len(merged)
-            merged.append({**item, "tickers": [item["ticker"]]})
-        elif item["ticker"] not in merged[index]["tickers"]:
-            merged[index]["tickers"].append(item["ticker"])
-        if url_key:
-            by_url[url_key] = index
-        if title_key and not url_key:
-            by_title[title_key] = index
-    return merged
+        merged.append((representative, _group_order_key(items, group)))
+    merged.sort(key=lambda entry: (_newest_first_key(entry[0]), entry[1]))
+    return [representative for representative, _ in merged]
 
 
 def aggregate_ticker_sentiment(items, weights):
