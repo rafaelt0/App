@@ -76,6 +76,7 @@ def empty_consensus() -> dict:
     return {
         "rows": [],
         "failed_tickers": [],
+        "institutional_failed_tickers": [],
         "has_targets": False,
         "source": "Yahoo Finance",
         "institutions": [],
@@ -203,7 +204,7 @@ def _fetch_institutional_one(ticker, asset_classes=None, company_names=None):
         return get_institutional_targets(ticker, **inputs) or {"items": [], "sources": []}
     except Exception:
         logger.warning("Institutional targets unavailable for %s", ticker, exc_info=True)
-        return {"items": [], "sources": []}
+        return {"items": [], "sources": [], "failed": True}
 
 
 def finalize_institutional(inst, *, price, currency):
@@ -295,12 +296,14 @@ def fetch_consensus_concurrently(eligible, *, refresh=False, skip_yahoo=None, as
 
 
 def assemble_consensus(fetched):
-    rows, failed, has_targets = [], [], False
+    rows, failed, institutional_failed, has_targets = [], [], [], False
     institutions, institutional_sources = [], []
     for ticker, market, inst in fetched:
         if "_error" in market:
             failed.append(ticker)
             market = {}
+        if inst.get("failed") and ticker not in institutional_failed:
+            institutional_failed.append(ticker)
         price = positive(market.get("price")) or positive(market.get("regular_price"))
         targets = {key: positive(market.get(key)) for key in ("target_low", "target_mean", "target_median", "target_high")}
         has_targets |= any(value is not None for value in targets.values())
@@ -319,6 +322,7 @@ def assemble_consensus(fetched):
     return {
         "rows": rows,
         "failed_tickers": failed,
+        "institutional_failed_tickers": institutional_failed,
         "has_targets": has_targets,
         "source": "Yahoo Finance",
         "institutions": institutions,

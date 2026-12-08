@@ -452,6 +452,47 @@ def test_consensus_fetches_market_and_institutional_targets_in_parallel(monkeypa
 
 
 
+def _consensus_mocks(monkeypatch, institutional_by_ticker, markets=None):
+    markets = markets or {}
+    monkeypatch.setattr(home, "get_market_target_data", lambda ticker: markets.get(ticker, {"price": 10.0, "target_mean": 12.0, "currency": "BRL"}))
+    monkeypatch.setattr(home, "get_institutional_targets", lambda ticker, **kw: institutional_by_ticker.get(ticker, {"items": [], "sources": [], "failed": False}))
+
+
+def test_consensus_propagates_institutional_failure_for_br_and_us(monkeypatch):
+    _consensus_mocks(monkeypatch, {
+        "PETR4": {"items": [], "sources": [], "failed": True},
+        "AAPL": {"items": [], "sources": [], "failed": True},
+    })
+    result = home.consensus(["PETR4", "AAPL"])
+    assert result["institutional_failed_tickers"] == ["PETR4", "AAPL"]
+    assert result["failed_tickers"] == []
+    assert result["has_targets"] is True  # market targets unaffected
+    assert home.empty_consensus()["institutional_failed_tickers"] == []
+
+
+def test_consensus_mixed_br_us_institutional_targets(monkeypatch):
+    _consensus_mocks(monkeypatch, {
+        "PETR4": {"items": [{"ticker": "PETR4", "institution": "XP", "target_price": 50.0, "currency": "BRL", "source": "Money Times"}], "sources": ["Money Times"], "failed": False},
+        "AAPL": {"items": [{"ticker": "AAPL", "institution": "JPMorgan", "target_price": 300.0, "currency": "USD", "source": "Yahoo Finance"}], "sources": ["Yahoo Finance"], "failed": False},
+    }, markets={"AAPL": {"price": 200.0, "target_mean": 250.0, "currency": "USD"}})
+    result = home.consensus(["PETR4", "AAPL"])
+    assert result["institutional_failed_tickers"] == []
+    by_ticker = {i["ticker"]: i for i in result["institutions"]}
+    assert by_ticker["PETR4"]["currency"] == "BRL" and by_ticker["PETR4"]["upside"] == pytest.approx(400.0)
+    assert by_ticker["AAPL"]["currency"] == "USD" and by_ticker["AAPL"]["upside"] == pytest.approx(50.0)
+
+
+def test_consensus_excludes_non_eligible_asset_classes(monkeypatch):
+    classes = {"PETR4": "acao_br", "BOVA11": "etf", "HGLG11": "fii", "CDI": "titulo"}
+    assert home.consensus_eligible(list(classes), classes) == ["PETR4"]
+    inst_calls = []
+    monkeypatch.setattr(home, "get_market_target_data", lambda ticker: {"price": 10.0})
+    monkeypatch.setattr(home, "get_institutional_targets", lambda ticker, **kw: inst_calls.append(ticker) or {"items": [], "sources": [], "failed": False})
+    result = home.consensus(list(classes), asset_classes=classes)
+    assert [row["ticker"] for row in result["rows"]] == ["PETR4"]
+    assert inst_calls == ["PETR4"]
+
+
 def test_consensus_refresh_only_evicts_analyzed_selection(home_api, monkeypatch):
     client, ctx, _ = home_api
 

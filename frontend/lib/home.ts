@@ -19,6 +19,7 @@ export type InstitutionalTarget = {
 export type Consensus = {
   rows: Record<string, unknown>[];
   failed_tickers: string[];
+  institutional_failed_tickers?: string[];
   has_targets: boolean;
   source: string;
   institutions?: InstitutionalTarget[];

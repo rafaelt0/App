@@ -37,6 +37,7 @@ from utils.cache import cache_data
 from utils.market_data import compute_target_upside
 from utils.news import (
     TICKER_TO_COMPANY,
+    TRUSTED_NEWS_SOURCES,
     _ISSUER_ALIASES,
     _TRUSTED_PROVIDER_NAMES,
     _fold_text,
@@ -51,9 +52,9 @@ logger = logging.getLogger(__name__)
 
 MAX_AGE_DAYS = 365
 RSS_MAX_AGE_DAYS = 180
-PARSER_VERSION = 1
+PARSER_VERSION = 2
 MAX_ITEMS_PER_TICKER = 12
-MAX_BODY_FETCHES_PER_TICKER = 4
+MAX_BODY_FETCHES_PER_TICKER = 6
 BODY_FETCH_BUDGET_SECONDS = 5.0
 ARTICLE_FETCH_DEADLINE = 3.0
 BODY_MIN_CHARS = 80
@@ -73,6 +74,67 @@ _INSTITUTION_PORTALS = {
     "bradescobbi.com.br": "Bradesco BBI",
     "agorainvestimentos.com.br": "Ágora Investimentos",
 }
+
+# Dedicated institutional-research allowlist, kept separate from the narrowed
+# headline allowlist in utils/news.py: Brazilian research outlets that routinely
+# republish per-firm price targets are trusted here for research reports only.
+_TRUSTED_RESEARCH_SOURCES = {
+    **TRUSTED_NEWS_SOURCES,
+    "moneytimes.com.br": "Money Times",
+    "seudinheiro.com": "Seu Dinheiro",
+    "valorinveste.globo.com": "Valor Investe",
+    "einvestidor.estadao.com.br": "E-Investidor",
+    "suno.com.br": "Suno",
+    "investnews.com.br": "InvestNews",
+    "br.investing.com": "Investing.com",
+    "conteudos.xpi.com.br": "XP Investimentos",
+    "investalk.bb.com.br": "InvesTalk",
+    "analisa.genialinvestimentos.com.br": "Genial Analisa",
+    "borainvestir.b3.com.br": "Bora Investir",
+    "economia.uol.com.br": "UOL Economia",
+    "timesbrasil.com.br": "Times Brasil",
+    **_INSTITUTION_PORTALS,
+}
+
+_TRUSTED_RESEARCH_PROVIDER_NAMES = {
+    **{_fold_text(name): name for name in _TRUSTED_RESEARCH_SOURCES.values()},
+    **_TRUSTED_PROVIDER_NAMES,
+    "money times": "Money Times",
+    "seu dinheiro": "Seu Dinheiro",
+    "valor investe": "Valor Investe",
+    "e-investidor": "E-Investidor",
+    "e investidor": "E-Investidor",
+    "suno": "Suno",
+    "suno research": "Suno",
+    "investnews": "InvestNews",
+    "investing.com": "Investing.com",
+    "investing.com brasil": "Investing.com",
+    "investing": "Investing.com",
+    "investalk": "InvesTalk",
+    "genial analisa": "Genial Analisa",
+    "bora investir": "Bora Investir",
+    "uol economia": "UOL Economia",
+    "economia uol": "UOL Economia",
+    "times brasil": "Times Brasil",
+    "xp conteudos": "XP Investimentos",
+}
+
+# Paywalled mastheads whose article bodies often cannot be extracted; open
+# research outlets are fetched first so they do not starve the body budget.
+_PAYWALLED_RESEARCH_DOMAINS = frozenset({
+    "valor.globo.com",
+    "estadao.com.br",
+    "folha.uol.com.br",
+    "oglobo.globo.com",
+    "braziljournal.com",
+    "bloomberglinea.com.br",
+})
+_PAYWALLED_RESEARCH_PROVIDERS = frozenset(
+    _fold_text(name) for name in (
+        "Valor Econômico", "Estadão", "Folha de S.Paulo", "O Globo",
+        "Brazil Journal", "Bloomberg Línea", "Bloomberg Linea",
+    )
+)
 
 # Ordered longest/most-specific first so "UBS BB" matches before "UBS" and "Itaú BBA" before "Itaú".
 RENOWNED_INSTITUTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -384,17 +446,29 @@ def _extract_pt_action(folded: str) -> str | None:
     return None
 
 
+def _host_of(candidate: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(str(candidate or "").strip()).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
+
+
+def _host_matches(host: str, domains) -> bool:
+    return bool(host) and any(host == domain or host.endswith(f".{domain}") for domain in domains)
+
+
 def _is_trusted_research_source(source_url: str = "", provider: str = "", link: str = "") -> bool:
     if is_trusted_news_source(source_url=source_url, provider=provider, link=link):
         return True
-    for candidate in (source_url, link):
-        try:
-            host = (urllib.parse.urlsplit(str(candidate or "").strip()).hostname or "").lower().removeprefix("www.")
-        except ValueError:
-            host = ""
-        if host and any(host == domain or host.endswith(f".{domain}") for domain in _INSTITUTION_PORTALS):
-            return True
-    return _fold_text(provider).strip() in _PROVIDER_INSTITUTION
+    hosts = [_host_of(source_url), _host_of(link)]
+    if any(_host_matches(host, _TRUSTED_RESEARCH_SOURCES) for host in hosts):
+        return True
+    if _fold_text(provider).strip() in (
+        _TRUSTED_RESEARCH_PROVIDER_NAMES.keys() | _PROVIDER_INSTITUTION.keys()
+    ):
+        # Provider names only vouch for a source when no URL contradicts them.
+        return not _host_of(source_url)
+    return False
 
 
 def _headline_matches_ticker(headline: str, ticker: str, company_name: str | None = None) -> bool:
@@ -946,8 +1020,53 @@ def _parse_yahoo_upgrades_downgrades(
     return rows
 
 
-def _rss_query(ticker: str) -> str:
-    return f'{ticker} "preço-alvo" when:180d'
+_RSS_AMBIGUOUS_ALIASES = frozenset({"vale", "b3", "tim", "via", "weg"})
+
+
+def _clean_rss_alias(raw: str) -> str | None:
+    text = " ".join(str(raw or "").split()).strip(" .")
+    tokens = text.split()
+    while tokens and _fold_text(tokens[-1]).strip(".") in {"s.a", "s/a", "sa", "cia", "companhia"}:
+        tokens.pop()
+    alias = " ".join(tokens).strip(" .")
+    folded = _fold_text(alias)
+    if len(folded) < 4 or folded in _RSS_AMBIGUOUS_ALIASES:
+        return None
+    if not re.search(r"[a-zà-ÿ]", folded):
+        return None
+    return alias
+
+
+def _rss_company_alias(ticker: str, company_name: str | None = None) -> str | None:
+    """Unambiguous issuer alias for RSS recall, derived deterministically from the ticker.
+
+    Ticker maps win over a caller-supplied company name so the fetch path and
+    the cache-clear path (which only knows the ticker) build the same query.
+    """
+    canonical = str(ticker or "").strip().upper()
+    if canonical in TICKER_TO_COMPANY:
+        alias = _clean_rss_alias(TICKER_TO_COMPANY[canonical])
+        if alias:
+            return alias
+    prefix = canonical[:4]
+    # B3SA3's root is B3SA; the shared prefix logic above already uses [:4].
+    for raw in _ISSUER_ALIASES.get(prefix, ()):
+        alias = _clean_rss_alias(raw)
+        if alias:
+            return alias[:1].upper() + alias[1:] if alias.islower() else alias
+    if company_name:
+        alias = _clean_rss_alias(company_name)
+        if alias:
+            return alias
+    return None
+
+
+def _rss_query(ticker: str, company_name: str | None = None) -> str:
+    canonical = str(ticker or "").strip().upper()
+    alias = _rss_company_alias(canonical, company_name)
+    if alias and _fold_text(alias) != _fold_text(canonical):
+        return f'({canonical} OR "{alias}") "preço-alvo" when:180d'
+    return f'{canonical} "preço-alvo" when:180d'
 
 
 def _normalize_rss_query(query: str) -> str:
@@ -1065,9 +1184,25 @@ def _clear_article_body_cache(include_l2: bool = False) -> None:
 _article_body_cached.clear = _clear_article_body_cache
 
 
-def _body_priority(entry: dict) -> tuple[int, dt.datetime]:
+_OPEN_RESEARCH_SUBDOMAINS = frozenset({"einvestidor.estadao.com.br"})
+
+
+def _is_paywalled_research_entry(entry: dict) -> bool:
+    if _fold_text(entry.get("provider", "")).strip() in _PAYWALLED_RESEARCH_PROVIDERS:
+        return True
+    hosts = [_host_of(entry.get(field, "")) for field in ("source_url", "link")]
+    if any(_host_matches(host, _OPEN_RESEARCH_SUBDOMAINS) for host in hosts):
+        return False
+    return any(_host_matches(host, _PAYWALLED_RESEARCH_DOMAINS) for host in hosts)
+
+
+def _body_priority(entry: dict) -> tuple[int, int, dt.datetime]:
     folded = _fold_text(f"{entry.get('title', '')} {entry.get('description', '')}")
-    return (1 if re.search(_TARGET_KW, folded) else 0, entry["published"])
+    has_keyword = 1 if re.search(_TARGET_KW, folded) else 0
+    # Open research outlets outrank paywalled mastheads so the bounded
+    # body-fetch budget is not spent on paywall stubs first.
+    is_open = 0 if _is_paywalled_research_entry(entry) else 1
+    return (has_keyword, is_open, entry["published"])
 
 
 def _enrich_entries_with_bodies(
@@ -1235,6 +1370,7 @@ def _parse_rss_institutional_targets(
         entries.append({
             "title": title,
             "link": link,
+            "source_url": source_url,
             "provider": provider,
             "published": published,
             "description": description,
@@ -1262,7 +1398,10 @@ def _parse_rss_institutional_targets(
             continue
         entry_parsed = dict(parsed)
         entry_parsed["published_at"] = entry["published"].strftime("%Y-%m-%d")
-        canonical_provider = _TRUSTED_PROVIDER_NAMES.get(_fold_text(entry["provider"]).strip())
+        canonical_provider = (
+            _TRUSTED_RESEARCH_PROVIDER_NAMES.get(_fold_text(entry["provider"]).strip())
+            or _TRUSTED_PROVIDER_NAMES.get(_fold_text(entry["provider"]).strip())
+        )
         entry_parsed["source"] = canonical_provider or entry["provider"] or "Notícia financeira"
         entry_parsed["source_url"] = (
             entry["link"] if entry["link"].startswith(("http://", "https://")) else None
@@ -1327,7 +1466,9 @@ def _fetch_institutional_targets_cached(
     # 2. Trusted Brazilian financial RSS reports for B3 equities.
     if not items and _resolved_class == "acao_br":
         try:
-            xml_data = _fetch_google_news_rss_cached(_normalize_rss_query(_rss_query(canonical)))
+            xml_data = _fetch_google_news_rss_cached(
+                _normalize_rss_query(_rss_query(canonical, _resolved_company))
+            )
             fetch_bodies = os.environ.get(_BODY_FETCH_ENV, "1") != "0"
             items = _parse_rss_institutional_targets(
                 xml_data,
@@ -1459,6 +1600,16 @@ def _normalize_target_tickers(tickers) -> list[str]:
     return normalized
 
 
+def _evict_rss_query(ticker: str, *, include_l2: bool) -> None:
+    """Evict every RSS query variant the fetch path may have used for ``ticker``."""
+    keys = {
+        _normalize_rss_query(_rss_query(ticker)),
+        _normalize_rss_query(_rss_query(ticker, asset_metadata(ticker).get("company"))),
+    }
+    for key in sorted(keys):
+        _call_clear(_fetch_google_news_rss_cached, key, include_l2=include_l2)
+
+
 def clear_institutional_targets_for_tickers(tickers) -> None:
     """Drop RSS discovery and parsed evidence for ``tickers`` only.
 
@@ -1469,11 +1620,7 @@ def clear_institutional_targets_for_tickers(tickers) -> None:
     if not selected:
         return
     for ticker in selected:
-        _call_clear(
-            _fetch_google_news_rss_cached,
-            _normalize_rss_query(_rss_query(ticker)),
-            include_l2=True,
-        )
+        _evict_rss_query(ticker, include_l2=True)
         _call_clear(_fetch_institutional_targets_cached, ticker, include_l2=True)
 
 
@@ -1485,11 +1632,7 @@ def _clear_institutional_target_caches(*tickers, include_l2: bool = True, **kwar
         # An explicit selection never widens to a global clear, even when the
         # iterable is empty: only the parameterless form clears everything.
         for ticker in _normalize_target_tickers(requested):
-            _call_clear(
-                _fetch_google_news_rss_cached,
-                _normalize_rss_query(_rss_query(ticker)),
-                include_l2=include_l2,
-            )
+            _evict_rss_query(ticker, include_l2=include_l2)
             _call_clear(_fetch_institutional_targets_cached, ticker, include_l2=include_l2)
         return
     _call_clear(_fetch_institutional_targets_cached, include_l2=include_l2)

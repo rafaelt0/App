@@ -40,6 +40,7 @@ const consensusApplicable = ({ ready }: Availability) =>
   ready.consensus.rows.length > 0
   || (ready.consensus.institutions?.length ?? 0) > 0
   || (ready.consensus.failed_tickers?.length ?? 0) > 0
+  || (ready.consensus.institutional_failed_tickers?.length ?? 0) > 0
   || (ready.enrichment !== undefined && consensusTickers(ready).length > 0);
 
 /** Inline loading status for the second Home phase, announced without stealing focus. */
@@ -219,6 +220,7 @@ function OverviewTargets({ ready, single, color, onOpenTab, enriching, enrichmen
         </tr>;
       })}</tbody>
     </table></ScrollX>}
+    {!hasTargets && institutions.length > 0 && <InstitutionalTargetsTable items={institutions.slice(0, 6)} single={false} color={color} />}
   </>;
 }
 
@@ -427,6 +429,9 @@ const resultTabs: ResultTab[] = [
     const awaiting = isAwaiting(ready);
     const hasTargets = hasTargetCoverage(ready);
     const failed = ready.consensus.failed_tickers ?? [];
+    const institutionalFailed = ready.consensus.institutional_failed_tickers ?? [];
+    const providerFailedTickers = [...new Set([...failed, ...institutionalFailed])];
+    const providerFailed = (failed.length > 0 && !hasTargets) || institutionalFailed.length > 0;
     return <>
       <FreshnessNote freshness={ready.freshness} section="preco-alvo" />
       <h4 className="tab-sub">Preços-alvo por instituição</h4>
@@ -434,8 +439,8 @@ const resultTabs: ResultTab[] = [
       {institutions.length > 0
         ? <InstitutionalTargetsTable items={institutions} single={single} color={color} />
         : !awaiting && !enrichmentError
-          ? failed.length > 0 && !hasTargets
-            ? <EmptyCoverage title="Não foi possível carregar os preços-alvo no momento" detail={`Falha ao consultar ${failed.join(", ")} nas fontes.`} />
+          ? providerFailed
+            ? <EmptyCoverage title="Não foi possível carregar os preços-alvo no momento" detail={`Falha ao consultar ${providerFailedTickers.join(", ")} nas fontes.`} />
             : !hasTargets && tickers.length > 0
               ? <EmptyCoverage title="Nenhum preço-alvo disponível" detail="A busca nas fontes públicas terminou sem relatórios." />
               : <Notice>Nenhuma instituição com preço-alvo recente encontrado nas fontes públicas para os ativos selecionados.</Notice>
