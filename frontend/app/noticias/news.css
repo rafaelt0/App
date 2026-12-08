@@ -6,8 +6,8 @@
 .filter-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .filter-chips .chip { padding-right: 6px; }
 .feed { margin: 0; padding: 0; list-style: none; }
-.feed-row { display: grid; grid-template-columns: 82px 96px 92px 70px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); font-size: 12px; content-visibility: auto; contain-intrinsic-size: auto 44px; }
-.feed-row:hover { background: rgb(255 255 255 / .025); }
+.feed-row { display: grid; grid-template-columns: 82px 96px 92px 70px minmax(0, 1fr); gap: 12px; align-items: baseline; padding: 9px 14px; border-bottom: 1px solid var(--border-subtle); font-size: 12px; content-visibility: auto; contain-intrinsic-size: auto 48px; transition: background-color 150ms; }
+.feed-row:hover { background: rgb(255 255 255 / .028); }
 .feed-row time { color: var(--text-3); font-family: var(--mono); }
 .feed-tickers { overflow: hidden; color: var(--text-primary); font: 600 11.5px var(--mono); letter-spacing: .02em; text-overflow: ellipsis; white-space: nowrap; }
 .feed-tone { display: inline-flex; align-items: center; gap: 4px; justify-self: start; padding: 0 6px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); font-size: 11px; line-height: 18px; }
@@ -69,7 +69,7 @@
   #feed-noticias { scroll-margin-top: calc(var(--cmd-h) + 8px); }
 }
 .news-context-links { display: flex; flex-wrap: wrap; gap: 8px 14px; font: 13px var(--sans); }
-.news-filters { display: grid; gap: 8px; padding: 12px 10px; border-bottom: 1px solid var(--border-subtle); }
+.news-filters { display: grid; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border-subtle); }
 .news-filters h3 { font: 600 14px var(--sans); }
 .news-filter-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 8px; }
 .news-filter-fields select { min-height: 36px; }

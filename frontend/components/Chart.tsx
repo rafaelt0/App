@@ -19,13 +19,13 @@ export function preloadPlotly(): void {
 }
 
 /* Presentation-only theme shared by every server figure; keep in sync with the tokens in globals.css. */
-const ink = { text: "#F3F5F9", secondary: "#C5CAD6", muted: "#9AA2B4", canvas: "#0F1116", raised: "#23262F" };
+const ink = { text: "#F4F7FC", secondary: "#C6D0E1", muted: "#8E9DB5", canvas: "#0E1420", raised: "#233047" };
 const axisStyle: Partial<Plotly.LayoutAxis> = {
-  gridcolor: "rgba(255, 255, 255, 0.06)", griddash: "solid", gridwidth: 1, zerolinecolor: "rgba(197, 202, 214, 0.3)", zerolinewidth: 1,
-  linecolor: "rgba(255, 255, 255, 0.12)", ticks: "", automargin: true, tickfont: { size: 11, color: ink.muted },
+  gridcolor: "rgba(186, 208, 242, 0.07)", griddash: "solid", gridwidth: 1, zerolinecolor: "rgba(198, 208, 225, 0.3)", zerolinewidth: 1,
+  linecolor: "rgba(186, 208, 242, 0.14)", ticks: "", automargin: true, tickfont: { size: 11, color: ink.muted },
 };
 const spikes: Partial<Plotly.LayoutAxis> = {
-  showspikes: true, spikemode: "across", spikesnap: "cursor", spikethickness: 1, spikedash: "solid", spikecolor: "rgba(139, 147, 255, 0.45)",
+  showspikes: true, spikemode: "across", spikesnap: "cursor", spikethickness: 1, spikedash: "solid", spikecolor: "rgba(132, 126, 255, 0.5)",
 };
 const FALLBACK_MONO = "IBM Plex Mono, ui-monospace, monospace";
 /** Plotly writes SVG text, so a CSS variable string never resolves; read the token once from the document instead. */
@@ -90,9 +90,9 @@ function lastValueTags(data: Trace[], layout: Partial<Plotly.Layout>, mono: stri
     }
     if (last === undefined) return [];
     const percent = String(yaxis.tickformat ?? "").includes("%") || /:[^}]*%}/.test(trace.hovertemplate ?? "");
-    const color = trace.line?.color ?? (typeof trace.marker?.color === "string" ? trace.marker.color : "#8B93FF");
+    const color = trace.line?.color ?? (typeof trace.marker?.color === "string" ? trace.marker.color : "#847EFF");
     return [{ xref: "paper", x: 1, xanchor: "left", xshift: 6, yref: "y", y: last, text: tagText(last, percent), showarrow: false,
-      bgcolor: color, borderpad: 3, font: { family: mono, size: 11, color: "#0E1015" } } as Partial<Plotly.Annotations>];
+      bgcolor: color, borderpad: 3, font: { family: mono, size: 11, color: "#090D16" } } as Partial<Plotly.Annotations>];
   });
 }
 
@@ -133,7 +133,7 @@ function themed(figure: PlotFigure, family: string, hasCaption: boolean, coarse:
     hovermode: coarse ? "closest" : layout.hovermode ?? (series ? "x unified" : "closest"),
     hoverlabel: { bgcolor: ink.raised, bordercolor: "rgba(255, 255, 255, 0.14)", align: "left", namelength: -1, font: { family, size: 11.5, color: ink.text } },
     // The default light modebar is a gray artifact on the dark canvas.
-    modebar: { ...layout.modebar, bgcolor: "rgba(0,0,0,0)", color: ink.muted, activecolor: "#8B93FF", orientation: "h" },
+    modebar: { ...layout.modebar, bgcolor: "rgba(0,0,0,0)", color: ink.muted, activecolor: "#847EFF", orientation: "h" },
     legend: { ...layout.legend, orientation: "h", x: 0, xanchor: "left", y: metrics.legendY, yanchor: "bottom", bgcolor: "rgba(0,0,0,0)", borderwidth: 0, font: { size: 11, color: ink.secondary }, itemsizing: "constant" },
     bargap: layout.bargap ?? .3,
     annotations: [...(layout.annotations ?? []), ...tags],
