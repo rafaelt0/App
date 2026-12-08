@@ -1118,6 +1118,69 @@ def test_selective_ticker_refresh_reuses_url_resolutions_and_article_bodies(monk
         it.get_institutional_targets.clear()
 
 
+def test_trusted_research_sources_include_dedicated_outlets_without_widening_news():
+    from utils.news import is_trusted_news_source
+
+    for url, provider in [
+        ("https://www.moneytimes.com.br/x", "Money Times"),
+        ("https://www.seudinheiro.com/x", "Seu Dinheiro"),
+        ("https://valorinveste.globo.com/x", "Valor Investe"),
+        ("https://einvestidor.estadao.com.br/x", "E-Investidor"),
+        ("https://www.suno.com.br/x", "Suno"),
+        ("https://investnews.com.br/x", "InvestNews"),
+        ("https://br.investing.com/x", "Investing.com"),
+        ("https://conteudos.xpi.com.br/x", "XP Investimentos"),
+        ("https://investalk.bb.com.br/x", "InvesTalk"),
+        ("https://analisa.genialinvestimentos.com.br/x", "Genial Analisa"),
+        ("https://borainvestir.b3.com.br/x", "Bora Investir"),
+        ("https://economia.uol.com.br/x", "UOL Economia"),
+        ("https://timesbrasil.com.br/x", "Times Brasil"),
+    ]:
+        assert it._is_trusted_research_source(source_url=url, provider=provider), url
+        assert it._is_trusted_research_source(source_url="", provider=provider), provider
+    # Headline curation stays narrow: E-Investidor remains excluded from news.
+    assert not is_trusted_news_source(source_url="https://einvestidor.estadao.com.br/x", provider="E-Investidor")
+    assert not it._is_trusted_research_source(source_url="https://example.com/x", provider="Blog Qualquer")
+
+
+def test_parser_version_and_body_budget():
+    assert it.PARSER_VERSION == 2
+    assert it.MAX_BODY_FETCHES_PER_TICKER == 6
+
+
+def test_body_priority_ranks_open_outlets_above_paywalled_mastheads():
+    now = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)
+    open_entry = {"title": "EMBR3 preco-alvo", "description": "", "provider": "Money Times",
+                  "link": "https://www.moneytimes.com.br/x", "published": now - dt.timedelta(days=5)}
+    einvestidor = {"title": "EMBR3 preco-alvo", "description": "", "provider": "E-Investidor",
+                   "source_url": "https://einvestidor.estadao.com.br", "link": "https://einvestidor.estadao.com.br/x",
+                   "published": now - dt.timedelta(days=5)}
+    paywalled = {"title": "EMBR3 preco-alvo", "description": "", "provider": "Valor Econômico",
+                 "link": "https://valor.globo.com/x", "published": now}
+    assert it._body_priority(open_entry) > it._body_priority(paywalled)
+    assert it._body_priority(einvestidor) > it._body_priority(paywalled)
+
+
+def test_rss_query_includes_unambiguous_company_alias_and_clear_evicts_same_key(monkeypatch):
+    assert '"Embraer"' in it._rss_query("EMBR3")
+    assert '"Ambev"' in it._rss_query("ABEV3")
+    assert '"Eletrobras"' in it._rss_query("ELET3")
+    assert '"Embraer"' in it._rss_query("EMBR3", "Embraer")
+    # Ticker-only fallback stays for tickers without a clean alias.
+    assert it._rss_query("WEGE3") == 'WEGE3 "preço-alvo" when:180d'
+
+    cleared = []
+    monkeypatch.setattr(it, "_call_clear", lambda fn, *args, include_l2=True: cleared.append((fn, args)))
+    it.clear_institutional_targets_for_tickers(["EMBR3"])
+    rss_keys = [args[0] for fn, args in cleared if fn is it._fetch_google_news_rss_cached]
+    assert it._normalize_rss_query(it._rss_query("EMBR3")) in rss_keys
+
+    cleared.clear()
+    it._clear_institutional_target_caches("ABEV3")
+    rss_keys = [args[0] for fn, args in cleared if fn is it._fetch_google_news_rss_cached]
+    assert it._normalize_rss_query(it._rss_query("ABEV3")) in rss_keys
+
+
 def test_article_text_cache_stores_only_valid_extraction(monkeypatch):
     it._article_text_cached.clear(include_l2=True)
     calls = []

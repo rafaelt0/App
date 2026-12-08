@@ -565,6 +565,18 @@ def test_missing_fx_does_not_return_usd_positions_as_reais(monkeypatch):
     assert list(portfolio_data.get_portfolio_trade_prices.__wrapped__(tuple(prices))) == ["IMAB11.SA"]
 
 
+def test_b3sa3_is_brazilian_stock_and_us_tickers_stay_us():
+    meta = assets.asset_metadata("B3SA3")
+    assert meta["asset_class"] == "acao_br"
+    assert meta["currency"] == "BRL"
+    assert meta["yahoo_symbol"] == "B3SA3.SA"
+    assert assets.provider_symbol("B3SA3") == "B3SA3.SA"
+    for ticker in ("AAPL", "MSFT", "NVDA", "BRK-B", "PLTR", "T", "V"):
+        us = assets.asset_metadata(ticker)
+        assert us["asset_class"] == "acao_us", ticker
+        assert us["currency"] == "USD", ticker
+
+
 def test_fx_alias_preserves_catalog_identity_and_saved_weight():
     assert assets.provider_symbol("USDBRL=X") == "BRL=X"
     assert assets.asset_metadata("BRL=X")["asset_class"] == "outros"

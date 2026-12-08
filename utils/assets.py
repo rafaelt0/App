@@ -384,7 +384,13 @@ for ticker, (title, maturity) in TREASURY_TITLES.items():
 _DYNAMIC_ASSETS_LOCK = threading.Lock()
 _DYNAMIC_ASSETS: dict[str, dict[str, Any]] = {}
 
-_B3_STOCK_PATTERN = re.compile(r"^[A-Z]{4}(?:3|4|5|6|11|31|32|33|34|35|39)$")
+# B3 roots are four alphanumeric characters: usually letters (PETR), but some
+# carry a digit (B3SA3 -> root B3SA). US tickers are letters/dash/dot only and
+# never end in a B3 share-class suffix after a four-character root, so this
+# cannot misclassify AAPL/MSFT/NVDA/BRK-B/PLTR/T/V.
+_B3_STOCK_PATTERN = re.compile(
+    r"^[A-Z][A-Z0-9]{2}[A-Z](?:3|4|5|6|11|31|32|33|34|35|39)$"
+)
 _VALID_TICKER_PATTERN = re.compile(r"^\^?[A-Z0-9][A-Z0-9.\-=+]{0,23}$")
 # Yahoo exchange codes (and their display names) for US listings; every other venue is a global listing.
 _US_EQUITY_EXCHANGES = frozenset({
