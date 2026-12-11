@@ -1,4 +1,4 @@
-"""Dividend and annual statement history for listed equities, read from Yahoo Finance.
+"""Dividend and annual statement history for listed equities, read from Yahoo Finance (Nasdaq statements for US stocks when Yahoo has none).
 
 Every field is optional: a source that does not publish dividends, statements or a
 fiscal-year end returns null for that block instead of a zero or an estimate.
@@ -184,6 +184,39 @@ def _empty(ticker: str, note: str | None = None) -> dict[str, Any]:
     }
 
 
+def _nasdaq_statements(ticker: str) -> list[dict[str, Any]]:
+    """Nasdaq annual statements for US stocks and REITs; tests replace this seam."""
+    from utils.assets import nasdaq_annual_statements
+
+    return nasdaq_annual_statements(ticker)
+
+
+def _nasdaq_fallback(canonical: str) -> dict[str, Any] | None:
+    """Nasdaq annual statements when Yahoo returns nothing for a US stock or REIT.
+
+    Nasdaq publishes no dividend history or growth rates, so those stay null.
+    """
+    try:
+        statements = _nasdaq_statements(canonical)
+    except Exception:
+        logger.warning("Nasdaq history unavailable for %s", canonical, exc_info=True)
+        return None
+    if not statements:
+        return None
+    return {
+        "ticker": canonical,
+        "available": True,
+        "currency": "USD",
+        "dividends": None,
+        "statements": statements,
+        "fiscal_year_end": statements[0]["period_end"],
+        "revenue_growth": None,
+        "earnings_growth": None,
+        "source": "Nasdaq",
+        "note": None,
+    }
+
+
 @cache_data(ttl=HISTORY_TTL, stale=86400, max_entries=512, persist=True,
             cache_if=lambda block: block.get("available"))
 def get_equity_history(ticker: str, symbol: str | None = None) -> dict[str, Any]:
@@ -212,7 +245,7 @@ def get_equity_history(ticker: str, symbol: str | None = None) -> dict[str, Any]
         )
     except Exception:
         logger.warning("Yahoo Finance history unavailable for %s", yahoo_symbol, exc_info=True)
-        return _empty(canonical, "Yahoo Finance não retornou o histórico deste ativo.")
+        return _nasdaq_fallback(canonical) or _empty(canonical, "Yahoo Finance não retornou o histórico deste ativo.")
     currency = str(info.get("currency") or "").strip().upper() or None
     if currency is None:
         try:
@@ -224,6 +257,8 @@ def get_equity_history(ticker: str, symbol: str | None = None) -> dict[str, Any]
     growth = finite_number(info.get("revenueGrowth"))
     earnings_growth = finite_number(info.get("earningsGrowth"))
     available = bool(dividends or statements)
+    if not available and (fallback := _nasdaq_fallback(canonical)) is not None:
+        return fallback
     return {
         "ticker": canonical,
         "available": available,

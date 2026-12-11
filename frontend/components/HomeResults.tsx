@@ -151,76 +151,82 @@ function InstitutionalTargetsTable({ items, single, color }: { items: Institutio
   </table></ScrollX>;
 }
 
-function OverviewTargets({ ready, single, color, onOpenTab, enriching, enrichmentError, onRetryEnrichment }: { ready: HomeResult; single: boolean; color: (ticker: string) => string | undefined; onOpenTab: () => void; enriching: boolean; enrichmentError: string | null; onRetryEnrichment?: () => void }) {
+/** Analyst consensus (mean target, range, rating) from Yahoo Finance, or Nasdaq when Yahoo has no target block. */
+function ConsensusSummary({ ready, single, color }: { ready: HomeResult; single: boolean; color: (ticker: string) => string | undefined }) {
   const rows = ready.consensus.rows;
-  const institutions = ready.consensus.institutions ?? [];
-  const tickers = consensusTickers(ready);
-  const phase = tickers.length > 0 ? enrichmentPhase(ready, enriching) : null;
-  const hasTargets = hasTargetCoverage(ready);
-  if (!hasTargets && !institutions.length && !phase) return null;
-  const heading = <div className="tab-sub-bar">
-    <h4 className="tab-sub">Preço-alvo · Consenso e instituições</h4>
-    <button type="button" className="link-btn" onClick={onOpenTab}>Ver detalhes na aba Preço-alvo →</button>
-  </div>;
+  if (!rows.length || !hasTargetCoverage(ready)) return null;
+  const sources = [...new Set(rows.map(row => typeof row.source === "string" ? row.source : "Yahoo Finance"))];
+  const foot = <p className="tab-foot">Consenso de analistas: {sources.join(" · ")}.</p>;
   if (single) {
     const row = rows[0];
-    const currency = typeof row?.currency === "string" ? row.currency : "BRL";
-    const low = typeof row?.target_low === "number" ? row.target_low : null;
-    const high = typeof row?.target_high === "number" ? row.target_high : null;
-    const mean = typeof row?.target_mean === "number" ? row.target_mean : null;
-    const upside = typeof row?.upside === "number" ? row.upside : null;
-    const count = typeof row?.analyst_count === "number" ? row.analyst_count : null;
-    const rec = typeof row?.recommendation === "string" && row.recommendation !== "—" ? row.recommendation : null;
+    const currency = typeof row.currency === "string" ? row.currency : "BRL";
+    const low = typeof row.target_low === "number" ? row.target_low : null;
+    const high = typeof row.target_high === "number" ? row.target_high : null;
+    const mean = typeof row.target_mean === "number" ? row.target_mean : null;
+    const upside = typeof row.upside === "number" ? row.upside : null;
+    const count = typeof row.analyst_count === "number" ? row.analyst_count : null;
+    const rec = typeof row.recommendation === "string" && row.recommendation !== "—" ? row.recommendation : null;
     const metrics: Metric[] = [
       { label: "Alvo médio (consenso)", value: mean, unit: "money", currency },
       { label: "Potencial (alvo médio)", value: upside, unit: "percent", digits: 1, signed: true },
       { label: "Faixa (mín. – máx.)", value: low !== null && high !== null ? `${formatValue(low, "money", 2, currency)} – ${formatValue(high, "money", 2, currency)}` : null },
       { label: "Consenso", value: rec ? (count ? `${rec} (${count})` : rec) : count ? `${count} opiniões` : null },
     ];
-    return <>
-      {heading}
-      <FreshnessNote freshness={ready.freshness} section="preco-alvo" />
-      <EnrichmentNotice phase={phase} message={enrichmentError} onRetry={onRetryEnrichment} retrying={enriching} />
-      {rows.length > 0 && hasTargets && <Metrics items={metrics} />}
-      {institutions.length > 0 && <InstitutionalTargetsTable items={institutions.slice(0, 6)} single color={color} />}
-    </>;
+    return <><Metrics items={metrics} />{foot}</>;
   }
+  const institutions = ready.consensus.institutions ?? [];
   const byTicker = new Map<string, InstitutionalTarget[]>();
   for (const item of institutions) {
     const list = byTicker.get(item.ticker) ?? [];
     list.push(item);
     byTicker.set(item.ticker, list);
   }
+  return <><ScrollX label="Resumo de preço-alvo por ativo"><table className="grid inst-targets">
+    <caption className="visually-hidden">Resumo de preço-alvo por ativo</caption>
+    <thead><tr>
+      <th scope="col">Ativo</th>
+      <th scope="col" className="num">Cotação</th>
+      <th scope="col" className="num">Alvo médio</th>
+      <th scope="col" className="num">Potencial</th>
+      <th scope="col">Consenso</th>
+      <th scope="col">Instituições em destaque</th>
+    </tr></thead>
+    <tbody>{rows.map(row => {
+      const ticker = String(row.ticker);
+      const currency = typeof row.currency === "string" ? row.currency : "BRL";
+      const price = typeof row.price === "number" ? row.price : null;
+      const mean = typeof row.target_mean === "number" ? row.target_mean : null;
+      const upside = typeof row.upside === "number" ? row.upside : null;
+      const count = typeof row.analyst_count === "number" ? row.analyst_count : null;
+      const rec = typeof row.recommendation === "string" && row.recommendation !== "—" ? row.recommendation : null;
+      const top = (byTicker.get(ticker) ?? []).slice(0, 3);
+      return <tr key={ticker}>
+        <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(ticker) ?? "#9aa2b4" }} aria-hidden="true" />{ticker}</span></th>
+        <td className="num" data-label="Cotação">{price !== null ? <ValueText value={price} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
+        <td className="num" data-label="Alvo médio">{mean !== null ? <ValueText value={mean} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
+        <td className="num" data-label="Potencial"><UpsideCell value={upside} /></td>
+        <td data-label="Consenso">{rec ? (count ? `${rec} (${count})` : rec) : <span className="muted">—</span>}</td>
+        <td className="ell" data-label="Instituições em destaque">{top.length ? top.map(item => item.target_price !== null ? `${item.institution} ${formatValue(item.target_price, "money", 2, item.currency)}` : `${item.institution}${item.recommendation ? ` (${item.recommendation})` : item.action ? ` (${item.action})` : ""}`).join(" · ") : <span className="muted">—</span>}</td>
+      </tr>;
+    })}</tbody>
+  </table></ScrollX>{foot}</>;
+}
+
+function OverviewTargets({ ready, single, color, onOpenTab, enriching, enrichmentError, onRetryEnrichment }: { ready: HomeResult; single: boolean; color: (ticker: string) => string | undefined; onOpenTab: () => void; enriching: boolean; enrichmentError: string | null; onRetryEnrichment?: () => void }) {
+  const institutions = ready.consensus.institutions ?? [];
+  const tickers = consensusTickers(ready);
+  const phase = tickers.length > 0 ? enrichmentPhase(ready, enriching) : null;
+  const hasTargets = hasTargetCoverage(ready);
+  if (!hasTargets && !institutions.length && !phase) return null;
   return <>
-    {heading}
+    <div className="tab-sub-bar">
+      <h4 className="tab-sub">Preço-alvo · Consenso e instituições</h4>
+      <button type="button" className="link-btn" onClick={onOpenTab}>Ver detalhes na aba Preço-alvo →</button>
+    </div>
     <FreshnessNote freshness={ready.freshness} section="preco-alvo" />
     <EnrichmentNotice phase={phase} message={enrichmentError} onRetry={onRetryEnrichment} retrying={enriching} />
-    {rows.length > 0 && hasTargets && <ScrollX label="Resumo de preço-alvo por ativo"><table className="grid inst-targets">
-      <caption className="visually-hidden">Resumo de preço-alvo por ativo</caption>
-      <thead><tr>
-        <th scope="col">Ativo</th>
-        <th scope="col" className="num">Cotação</th>
-        <th scope="col" className="num">Alvo médio</th>
-        <th scope="col" className="num">Potencial</th>
-        <th scope="col">Instituições em destaque</th>
-      </tr></thead>
-      <tbody>{rows.map(row => {
-        const ticker = String(row.ticker);
-        const currency = typeof row.currency === "string" ? row.currency : "BRL";
-        const price = typeof row.price === "number" ? row.price : null;
-        const mean = typeof row.target_mean === "number" ? row.target_mean : null;
-        const upside = typeof row.upside === "number" ? row.upside : null;
-        const top = (byTicker.get(ticker) ?? []).slice(0, 3);
-        return <tr key={ticker}>
-          <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(ticker) ?? "#9aa2b4" }} aria-hidden="true" />{ticker}</span></th>
-          <td className="num" data-label="Cotação">{price !== null ? <ValueText value={price} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
-          <td className="num" data-label="Alvo médio">{mean !== null ? <ValueText value={mean} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
-          <td className="num" data-label="Potencial"><UpsideCell value={upside} /></td>
-          <td className="ell" data-label="Instituições em destaque">{top.length ? top.map(item => item.target_price !== null ? `${item.institution} ${formatValue(item.target_price, "money", 2, item.currency)}` : `${item.institution}${item.recommendation ? ` (${item.recommendation})` : item.action ? ` (${item.action})` : ""}`).join(" · ") : <span className="muted">—</span>}</td>
-        </tr>;
-      })}</tbody>
-    </table></ScrollX>}
-    {!hasTargets && institutions.length > 0 && <InstitutionalTargetsTable items={institutions.slice(0, 6)} single={false} color={color} />}
+    <ConsensusSummary ready={ready} single={single} color={color} />
+    {(single || !hasTargets) && institutions.length > 0 && <InstitutionalTargetsTable items={institutions.slice(0, 6)} single={single} color={color} />}
   </>;
 }
 
@@ -329,7 +335,9 @@ function HistoryPanel({ companies }: { companies: Company[] }) {
         columns={[{key:"year",label:"Ano",unit:"integer"},{key:"total",label:"Total por ação",unit:"money",currency}]} rows={annual} />}
       {periods.length > 0 && <Table caption={`Demonstrações anuais de ${company.ticker}`} rowKey="period_end"
         columns={visibleColumns(statementColumns, periods)} rows={periods} />}
-      <p className="tab-foot">Proventos e demonstrações anuais do Yahoo Finance, na moeda de cotação. Períodos e campos ausentes na fonte não são preenchidos.</p>
+      <p className="tab-foot">{history.source === "Nasdaq"
+        ? "Demonstrações anuais da Nasdaq em US$ (Yahoo Finance indisponível para este ativo); a Nasdaq não publica histórico de proventos nem taxas de crescimento."
+        : "Proventos e demonstrações anuais do Yahoo Finance, na moeda de cotação."} Períodos e campos ausentes na fonte não são preenchidos.</p>
     </section>;
   })}</>;
 }
@@ -434,8 +442,9 @@ const resultTabs: ResultTab[] = [
     const providerFailed = (failed.length > 0 && !hasTargets) || institutionalFailed.length > 0;
     return <>
       <FreshnessNote freshness={ready.freshness} section="preco-alvo" />
-      <h4 className="tab-sub">Preços-alvo por instituição</h4>
       <EnrichmentNotice phase={phase} message={enrichmentError ?? null} onRetry={onRetryEnrichment} retrying={enriching} />
+      {hasTargets && <><h4 className="tab-sub">Consenso de analistas</h4><ConsensusSummary ready={ready} single={single} color={color} /></>}
+      <h4 className="tab-sub">Preços-alvo por instituição</h4>
       {institutions.length > 0
         ? <InstitutionalTargetsTable items={institutions} single={single} color={color} />
         : !awaiting && !enrichmentError
@@ -483,11 +492,13 @@ const resultTabs: ResultTab[] = [
     const alerts = eligible.flatMap(company => (company.synthesis.alerts ?? []).map((alert, idx) => ({ ticker: company.ticker, key: `${company.ticker}-${alert.code}-${idx}`, alert })));
     const sources = Array.from(new Set(eligible.map(company => company.synthesis.source).filter((src): src is string => Boolean(src))));
     const sourceText = sources.length ? sources.join(" · ") : "Fundamentus";
+    // The class badge only helps tell assets apart when the selection mixes classes.
+    const showClass = new Set(eligible.map(company => company.asset_class)).size > 1;
     return <>
       <ScrollX label="Síntese setorial por ativo"><table className="grid synth-table">
         <thead><tr>
           <th scope="col">Ativo</th>
-          <th scope="col">Classe</th>
+          {showClass && <th scope="col">Classe</th>}
           <th scope="col">Setor</th>
           <th scope="col" className="num">Áreas fav.</th>
           {categories.map(category => <th scope="col" key={category} title={`Mediana dos percentis dos indicadores de ${name(category)}`}>{name(category)}</th>)}
@@ -495,7 +506,7 @@ const resultTabs: ResultTab[] = [
         </tr></thead>
         <tbody>{eligible.map(company => <tr key={company.ticker}>
           <th scope="row">{company.ticker}</th>
-          <td data-label="Classe"><span className="asset-badge">{classLabel(company.asset_class)}</span></td>
+          {showClass && <td data-label="Classe"><span className="asset-badge">{classLabel(company.asset_class)}</span></td>}
           <td className="ell" data-label="Setor">{company.synthesis.sector ?? "Setor indisponível"}</td>
           <td className="num" data-label="Áreas fav.">
             {company.synthesis.favorable_categories}/{company.synthesis.categorias_validas}
@@ -505,7 +516,7 @@ const resultTabs: ResultTab[] = [
           {hasInfoDividends && <td data-label="Dividendos (info.)">{renderMeter("Dividendos (info.)", company.synthesis.informational?.Dividendos, true)}</td>}
         </tr>)}</tbody>
       </table></ScrollX>
-      <p className="legend">Cada área exibe a mediana dos percentis dos seus indicadores (0 a 100; não é um percentil próprio da área no setor). Leitura pelos valores sem arredondamento: fav. favorável (≥ 70) · neutro (40 a &lt; 70) · desf. desfavorável (&lt; 40, em âmbar). Para ações, <strong>Dividendos (info.)</strong> é complementar e não penaliza empresas de crescimento ou recompra em Áreas fav.; para FIIs e REITs, <strong>Rendimentos</strong> é pilar principal. <strong>amostra red.</strong> sinaliza indicadores ou pilares com menos de 5 outros emissores no setor.</p>
+      <p className="legend">Mediana dos percentis de cada área no setor (0 a 100) · fav. ≥ 70 · neutro 40 a &lt; 70 · desf. &lt; 40 · amostra red.: menos de 5 outros emissores.</p>
       {alerts.length > 0 && <ul className="synth-alerts" aria-label="Alertas da síntese setorial">{alerts.map(({ ticker, key, alert }) => {
         const tone = alert.severity === "danger" ? "danger" : alert.severity === "warning" ? "warning" : "info";
         const glyph = tone === "danger" ? "✕" : tone === "warning" ? "!" : "i";
@@ -544,7 +555,11 @@ const resultTabs: ResultTab[] = [
           };
         })} />
       </details> : null)}
-      <p className="tab-foot">Percentil é a proporção de outros emissores do mesmo mercado e setor superados no indicador (empates exatos contam pela metade); &ldquo;Outros emissores&rdquo; é o denominador do percentil, enquanto &ldquo;Obs. (com ativo)&rdquo; inclui o próprio ativo na mediana e na média aparada (10% em cada ponta). Cada emissor entra uma vez por setor e indicador, pela classe mais líquida (desempate determinístico por ticker). Valores exibidos são arredondados para leitura e não implicam empate exato; a classificação usa os percentis sem arredondamento. Fontes: {sourceText}. Síntese meramente descritiva — não constitui recomendação de investimento.</p>
+      <details className="disclosure"><summary>Como ler a síntese · metodologia e fontes</summary>
+        <p className="tab-foot">Cada área exibe a mediana dos percentis dos seus indicadores (0 a 100; não é um percentil próprio da área no setor). Leitura pelos valores sem arredondamento: fav. favorável (≥ 70) · neutro (40 a &lt; 70) · desf. desfavorável (&lt; 40, em âmbar). Para ações, <strong>Dividendos (info.)</strong> é complementar e não penaliza empresas de crescimento ou recompra em Áreas fav.; para FIIs e REITs, <strong>Rendimentos</strong> é pilar principal. <strong>amostra red.</strong> sinaliza indicadores ou pilares com menos de 5 outros emissores no setor.</p>
+        <p className="tab-foot">Percentil é a proporção de outros emissores do mesmo mercado e setor superados no indicador (empates exatos contam pela metade); &ldquo;Outros emissores&rdquo; é o denominador do percentil, enquanto &ldquo;Obs. (com ativo)&rdquo; inclui o próprio ativo na mediana e na média aparada (10% em cada ponta). Cada emissor entra uma vez por setor e indicador, pela classe mais líquida (desempate determinístico por ticker). Valores exibidos são arredondados para leitura e não implicam empate exato; a classificação usa os percentis sem arredondamento.</p>
+      </details>
+      <p className="tab-foot">Fontes: {sourceText}. Síntese meramente descritiva — não constitui recomendação de investimento.</p>
     </>;
   } },
 ];

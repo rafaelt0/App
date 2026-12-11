@@ -1532,6 +1532,123 @@ def _get_nasdaq_fundamentals(symbol: str, asset_class: str, currency: str) -> di
     return detail
 
 
+_NASDAQ_CONSENSUS_KEYS = {
+    "strong buy": "strongbuy", "buy": "buy", "neutral": "hold", "hold": "hold",
+    "underperform": "underperform", "sell": "sell", "strong sell": "strongsell",
+}
+
+
+def _nasdaq_equity(ticker: str) -> tuple[str, dict[str, Any]] | None:
+    """US-listed stock or REIT symbol Nasdaq publishes analyst and statement data for."""
+    canonical = normalize_ticker(ticker)
+    meta = asset_metadata(canonical)
+    symbol = provider_symbol(canonical)
+    if (str(meta.get("currency") or "").upper() != "USD" or meta.get("asset_class") not in {"acao_us", "reit"}
+            or not re.fullmatch(r"[A-Z]+(?:-[A-Z])?", symbol)):
+        return None
+    return symbol, meta
+
+
+def _nasdaq_table_columns(table: dict[str, Any] | None) -> dict[str, dict[str, float]]:
+    """Every dated column of a Nasdaq financial table, keyed by ISO period end."""
+    if not isinstance(table, dict) or not isinstance(table.get("headers"), dict) or not isinstance(table.get("rows"), list):
+        return {}
+    columns: dict[str, str] = {}
+    for key, header in table["headers"].items():
+        if key == "value1":
+            continue
+        try:
+            columns[key] = dt.datetime.strptime(str(header).strip(), "%m/%d/%Y").date().isoformat()
+        except ValueError:
+            continue
+    periods: dict[str, dict[str, float]] = {period: {} for period in columns.values()}
+    for row in table["rows"]:
+        if not isinstance(row, dict):
+            continue
+        label = str(row.get("value1") or "").strip()
+        for key, period in columns.items():
+            number = _parse_nasdaq_number(row.get(key))
+            if label and number is not None and label not in periods[period]:
+                periods[period][label] = number
+    return periods
+
+
+@cache_data(ttl=6 * 3600, cache_if=bool)
+def nasdaq_annual_statements(ticker: str, max_periods: int = 5) -> list[dict[str, Any]]:
+    """Annual statements from Nasdaq in the Yahoo history shape, in USD (Nasdaq reports $ thousands)."""
+    resolved = _nasdaq_equity(ticker)
+    if resolved is None:
+        return []
+    symbol, _ = resolved
+    financials = _fetch_nasdaq_json(f"company/{symbol.replace('-', '.')}/financials", {"frequency": "1"})
+    income = _nasdaq_table_columns(financials.get("incomeStatementTable"))
+    balance = _nasdaq_table_columns(financials.get("balanceSheetTable"))
+    cash = _nasdaq_table_columns(financials.get("cashFlowTable"))
+
+    def _usd(block: dict[str, float], label: str) -> float | None:
+        value = block.get(label)
+        return value * 1000.0 if value is not None else None
+
+    rows = []
+    for period in sorted(set(income) | set(balance) | set(cash), reverse=True)[:max_periods]:
+        inc, bal, cf = income.get(period, {}), balance.get(period, {}), cash.get(period, {})
+        operating_cash = _usd(cf, "Net Cash Flow-Operating")
+        capex = _usd(cf, "Capital Expenditures")
+        row = {
+            "period_end": period,
+            "revenue": _usd(inc, "Total Revenue"),
+            "net_income": _usd(inc, "Net Income"),
+            "operating_income": _usd(inc, "Operating Income"),
+            "operating_cash_flow": operating_cash,
+            # Nasdaq reports capital expenditures as an outflow; free cash flow is operating cash minus capex.
+            "free_cash_flow": operating_cash - abs(capex) if operating_cash is not None and capex is not None else None,
+            "total_assets": _usd(bal, "Total Assets"),
+            "total_equity": _usd(bal, "Total Equity"),
+        }
+        if any(value is not None for key, value in row.items() if key != "period_end"):
+            rows.append(row)
+    return rows
+
+
+@cache_data(ttl=3600, cache_if=bool)
+def get_nasdaq_target_data(ticker: str) -> dict[str, Any]:
+    """Nasdaq analyst consensus in the Yahoo target-block shape; empty when Nasdaq has none."""
+    resolved = _nasdaq_equity(ticker)
+    if resolved is None:
+        return {}
+    symbol, meta = resolved
+    data = _fetch_nasdaq_json(f"analyst/{symbol.replace('-', '.')}/targetprice", {})
+    overview = data.get("consensusOverview") if isinstance(data.get("consensusOverview"), dict) else {}
+
+    def _target(key: str) -> float | None:
+        value = _parse_nasdaq_number(overview.get(key))
+        return value if value is not None and value > 0 else None
+
+    targets = {"target_low": _target("lowPriceTarget"), "target_mean": _target("priceTarget"),
+               "target_high": _target("highPriceTarget")}
+    if all(value is None for value in targets.values()):
+        return {}
+    counts = [_parse_nasdaq_number(overview.get(key)) for key in ("buy", "hold", "sell")]
+    known_counts = [count for count in counts if count is not None and count >= 0]
+    analyst_count = int(sum(known_counts)) if known_counts else None
+    history = data.get("historicalConsensus") if isinstance(data.get("historicalConsensus"), list) else []
+    latest = history[-1].get("z") if history and isinstance(history[-1], dict) and isinstance(history[-1].get("z"), dict) else {}
+    rating = _NASDAQ_CONSENSUS_KEYS.get(str(latest.get("consensus") or "").strip().lower())
+    quote = _get_nasdaq_quote(symbol, meta["asset_class"], "USD") or {}
+    return {
+        "company_name": meta.get("company"),
+        "currency": "USD",
+        "price": quote.get("price"),
+        "regular_price": None,
+        **targets,
+        "target_median": None,
+        "analyst_count": analyst_count or None,
+        "recommendation": rating,
+        "recommendation_mean": None,
+        "source": "Nasdaq",
+    }
+
+
 def get_extra_asset_fundamentals(
     ticker: str, *, fii_table: pd.DataFrame | None = None, b3_stock: dict | None = None,
     include_history: bool = True,

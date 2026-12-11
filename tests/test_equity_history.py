@@ -311,3 +311,59 @@ def test_history_hydrates_from_l2_after_restart_without_upstream_calls(monkeypat
     assert second == first
     assert calls == {"ticker": 4, "info": 1}, "a persisted history block must not touch Yahoo again"
     equity_history.get_equity_history.clear(include_l2=True)
+
+
+def test_us_history_falls_back_to_nasdaq_statements_when_yahoo_is_empty(monkeypatch):
+    monkeypatch.setattr(equity_history, "_ticker", lambda symbol: FakeTicker())
+    monkeypatch.setattr(equity_history, "get_yahoo_info", lambda symbol: {})
+    statements = [{"period_end": "2025-12-31", "revenue": 4.0e9, "net_income": 1.6e9, "operating_income": None,
+                   "operating_cash_flow": None, "free_cash_flow": None, "total_assets": None, "total_equity": None}]
+    monkeypatch.setattr(equity_history, "_nasdaq_statements", lambda ticker: statements if ticker == "PLTR" else [])
+
+    block = equity_history.get_equity_history("PLTR", "PLTR")
+
+    assert block["available"] is True
+    assert block["source"] == "Nasdaq"
+    assert block["statements"] == statements
+    assert block["dividends"] is None and block["revenue_growth"] is None
+    assert block["fiscal_year_end"] == "2025-12-31"
+
+
+def test_us_history_falls_back_to_nasdaq_when_yahoo_raises(monkeypatch):
+    def fail(symbol):
+        raise RuntimeError("rate limited")
+
+    monkeypatch.setattr(equity_history, "_ticker", fail)
+    monkeypatch.setattr(equity_history, "_nasdaq_statements", lambda ticker: [{"period_end": "2024-12-31", "revenue": 1.0}])
+
+    block = equity_history.get_equity_history("PLTR", "PLTR")
+
+    assert block["available"] is True and block["source"] == "Nasdaq"
+
+
+def test_nasdaq_annual_statements_scale_thousands_and_derive_free_cash_flow(monkeypatch):
+    def table(rows):
+        return {"headers": {"value1": "Period Ending:", "value2": "12/31/2025", "value3": "12/31/2024"},
+                "rows": [{"value1": label, "value2": a, "value3": b} for label, a, b in rows]}
+
+    payload = {
+        "incomeStatementTable": table([("Total Revenue", "$4,475,446", "$2,865,507"),
+                                       ("Operating Income", "$1,414,015", "-$161,201"),
+                                       ("Net Income", "$1,625,033", "--")]),
+        "balanceSheetTable": table([("Total Assets", "$8,900,392", "$6,340,884"), ("Total Equity", "$7,387,268", "")]),
+        "cashFlowTable": table([("Net Cash Flow-Operating", "$2,134,473", "$1,153,865"),
+                                ("Capital Expenditures", "-$33,882", "--")]),
+    }
+    assets.nasdaq_annual_statements.clear()
+    monkeypatch.setattr(assets, "_fetch_nasdaq_json", lambda path, params: payload if path == "company/PLTR/financials" else {})
+
+    rows = assets.nasdaq_annual_statements("PLTR")
+    assets.nasdaq_annual_statements.clear()
+
+    assert [row["period_end"] for row in rows] == ["2025-12-31", "2024-12-31"]
+    assert rows[0]["revenue"] == pytest.approx(4_475_446_000.0)
+    assert rows[0]["free_cash_flow"] == pytest.approx(2_100_591_000.0)
+    assert rows[1]["operating_income"] == pytest.approx(-161_201_000.0)
+    assert rows[1]["net_income"] is None and rows[1]["total_equity"] is None and rows[1]["free_cash_flow"] is None
+    # B3 stocks never reach Nasdaq.
+    assert assets.nasdaq_annual_statements("PETR4") == []

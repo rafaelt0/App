@@ -17,7 +17,7 @@ from backend.serialization import StrictModel, clean_json, csv_response
 from backend.state import artifact, begin, publish, session
 from utils.assets import (
     ASSET_CLASSES, ASSET_INDICATORS, EQUITY_CLASSES, asset_metadata, get_extra_asset_fundamentals, get_full_universe,
-    is_valid_asset_ticker, load_fii_market_data, market_asset_detail, normalize_reit_sector, normalize_ticker,
+    get_nasdaq_target_data, is_valid_asset_ticker, load_fii_market_data, market_asset_detail, normalize_reit_sector, normalize_ticker,
     normalize_us_sector, parse_fixed_income_asset, provider_symbol,
     search_yahoo_assets, supports_share_allocation, uses_market_quote,
 )
@@ -242,8 +242,36 @@ def finalize_institutional(inst, *, price, currency):
     return {**inst, "items": items, "sources": sources}
 
 
+_TARGET_KEYS = ("target_low", "target_mean", "target_median", "target_high")
+
+
+def _with_nasdaq_targets(ticker, market):
+    """Fill a missing Yahoo target block (outage, rate limit or Nasdaq-backed core) from Nasdaq.
+
+    Only US stocks and REITs have a Nasdaq consensus; every other market is returned unchanged.
+    Yahoo values that did arrive (quote, company name) are kept; Nasdaq only fills the gaps.
+    """
+    market = market or {}
+    if any(positive(market.get(key)) is not None for key in _TARGET_KEYS):
+        return market
+    try:
+        fallback = get_nasdaq_target_data(ticker) or {}
+    except Exception:
+        logger.warning("Nasdaq consensus unavailable for %s", ticker, exc_info=True)
+        fallback = {}
+    if not fallback:
+        return market
+    merged = {key: value for key, value in market.items() if key != "_error"}
+    for key, value in fallback.items():
+        if merged.get(key) is None:
+            merged[key] = value
+    merged["source"] = fallback.get("source", "Nasdaq")
+    return merged
+
+
 def _join_consensus_ticker(ticker, market, inst, reference_prices=None, company_names=None):
     meta = asset_metadata(ticker)
+    market = _with_nasdaq_targets(ticker, market)
     price = (positive(market.get("price")) or positive(market.get("regular_price"))
              or positive((reference_prices or {}).get(ticker)))
     currency = str(market.get("currency") or meta["currency"]).upper()
@@ -316,17 +344,19 @@ def assemble_consensus(fetched):
             if src not in institutional_sources:
                 institutional_sources.append(src)
         rows.append({"ticker": ticker, "company": market.get("company_name") or ticker,
+                     "source": market.get("source") or "Yahoo Finance",
                      "currency": str(market.get("currency") or asset_metadata(ticker)["currency"]).upper(), "price": price, **targets,
                      "upside": compute_target_upside(price, targets["target_mean"]),
                      "analyst_count": int(count) if count else None,
                      "recommendation": recommendation(market.get("recommendation"), market.get("recommendation_mean"))})
     has_institutional_targets = any(item.get("target_price") is not None for item in institutions)
+    consensus_sources = list(dict.fromkeys(row["source"] for row in rows)) or ["Yahoo Finance"]
     return {
         "rows": rows,
         "failed_tickers": failed,
         "institutional_failed_tickers": institutional_failed,
         "has_targets": has_targets,
-        "source": "Yahoo Finance",
+        "source": " · ".join(consensus_sources),
         "institutions": institutions,
         "has_institutional_targets": has_institutional_targets,
         "institutional_sources": institutional_sources,
