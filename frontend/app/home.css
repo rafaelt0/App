@@ -189,9 +189,9 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 .link-btn:hover:not(:disabled) { background: none; border-color: transparent; text-decoration: underline; }
 .inst-targets a { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-3); text-underline-offset: 2px; }
 .inst-targets a:hover { color: var(--brand-primary); text-decoration-color: var(--brand-primary); }
-.synth-table td { min-width: 124px; }
-.pctl { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
-.pctl-track { position: relative; width: 52px; height: 6px; border: 1px solid var(--border-strong); }
+.synth-table td { white-space: nowrap; }
+.pctl { display: inline-flex; align-items: center; gap: 4px 6px; }
+.pctl-track { position: relative; width: 40px; height: 6px; border: 1px solid var(--border-strong); }
 .pctl-track span { position: absolute; inset: 0 auto 0 0; background: var(--text-3); }
 .pctl.is-fav .pctl-track span { background: var(--text-2); }
 .pctl.is-unfav .pctl-track span { background: var(--warn); }

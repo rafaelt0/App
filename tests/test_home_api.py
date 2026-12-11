@@ -327,6 +327,37 @@ def test_consensus_fallback_currency_invalid_numbers_and_failure(monkeypatch):
     assert result["rows"][1]["price"] is None
 
 
+def test_us_consensus_falls_back_to_nasdaq_when_yahoo_has_no_targets(monkeypatch):
+    nasdaq = {"company_name": "Palantir Technologies Inc.", "currency": "USD", "price": 180.0, "regular_price": None,
+              "target_low": 80.0, "target_mean": 225.0, "target_median": None, "target_high": 274.0,
+              "analyst_count": 27, "recommendation": "buy", "recommendation_mean": None, "source": "Nasdaq"}
+    monkeypatch.setattr(home, "get_market_target_data", lambda ticker: {"_error": "Too Many Requests"})
+    monkeypatch.setattr(home, "get_nasdaq_target_data", lambda ticker: nasdaq if ticker == "PLTR" else {})
+
+    result = home.consensus(["PLTR"])
+
+    row = result["rows"][0]
+    assert result["failed_tickers"] == [] and result["has_targets"]
+    assert row["target_mean"] == 225.0 and row["analyst_count"] == 27 and row["recommendation"] == "Compra"
+    assert row["upside"] == pytest.approx(25.0)
+    assert row["source"] == "Nasdaq" and result["source"] == "Nasdaq"
+
+    # A Nasdaq-backed core skips Yahoo, and Nasdaq still answers.
+    skipped = home.consensus(["PLTR"], skip_yahoo={"PLTR"}, markets={"PLTR": {"price": 1.0}})
+    assert skipped["failed_tickers"] == [] and skipped["rows"][0]["target_mean"] == 225.0
+
+
+def test_yahoo_targets_are_never_replaced_by_nasdaq(monkeypatch):
+    monkeypatch.setattr(home, "get_market_target_data", lambda ticker: {"price": 100.0, "target_mean": 120.0, "currency": "USD"})
+    called = []
+    monkeypatch.setattr(home, "get_nasdaq_target_data", lambda ticker: called.append(ticker) or {"target_mean": 1.0})
+
+    result = home.consensus(["PLTR"])
+
+    assert called == []
+    assert result["rows"][0]["target_mean"] == 120.0 and result["rows"][0]["source"] == "Yahoo Finance"
+
+
 def test_explicit_gate_revision_and_owner_bound_artifact(home_api, monkeypatch):
     client, ctx, _ = home_api
     assert client.post("/api/home/consensus/refresh", json={"tickers": ctx.selection, "revision": 0}).status_code == 409

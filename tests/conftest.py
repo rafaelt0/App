@@ -5,7 +5,7 @@ import os
 import pytest
 
 from backend import home
-from utils import assets
+from utils import assets, equity_history
 
 # Every test starts with the shared L2 cache disabled. Tests that need it opt in
 # with monkeypatch.setenv("B3LAB_CACHE_DB", str(tmp_path / "cache.db")).
@@ -41,3 +41,5 @@ def stub_equity_history(monkeypatch):
     monkeypatch.setattr(home, "get_equity_history", _unavailable)
     monkeypatch.setattr(assets, "get_equity_history", _unavailable)
     monkeypatch.setattr(home, "get_institutional_targets", _empty_institutional_targets)
+    monkeypatch.setattr(home, "get_nasdaq_target_data", lambda ticker: {})
+    monkeypatch.setattr(equity_history, "_nasdaq_statements", lambda ticker: [])
