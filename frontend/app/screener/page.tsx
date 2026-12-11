@@ -52,7 +52,8 @@ export default function ScreenerPage() {
   /** Delay before the next query: 0 on the first mount and after a discrete click, the input debounce while typing or dragging. */
   const queryDelay=useRef(0);
   const orderedTickers=useRef("");
-  const lastQueriedKey=useRef("");
+  // Refreshing the preset list must not cancel a pending search.
+  const configReady = config !== null;
   const revision=useRef(session?.revision);
   revision.current=session?.revision;
   useEffect(()=>{setVisibleCount(resultPageSize);},[result?.id,sort.field,sort.direction,assetClass]);
@@ -62,18 +63,14 @@ export default function ScreenerPage() {
     return ()=>{active=false;generation.current++;};
   },[reload]);
   useEffect(()=>{
-    if(!session || !config)return;
-    if(controls.liq2m_enabled && (!Number.isFinite(controls.liq2m_min) || controls.liq2m_min<0 || controls.liq2m_min>liquidityMax)) {lastQueriedKey.current="";setResult(null);setError("A liquidez mínima deve estar entre 0 e 100 milhões na moeda do ativo.");setBusy(false);return;}
-    if(controls.pl_enabled && controls.pl_min>controls.pl_max) {lastQueriedKey.current="";setResult(null);setError("O P/L mínimo não pode ser maior que o P/L máximo.");setBusy(false);return;}
+    if(!session || !configReady)return;
+    if(controls.liq2m_enabled && (!Number.isFinite(controls.liq2m_min) || controls.liq2m_min<0 || controls.liq2m_min>liquidityMax)) {setResult(null);setError("A liquidez mínima deve estar entre 0 e 100 milhões na moeda do ativo.");setBusy(false);return;}
+    if(controls.pl_enabled && controls.pl_min>controls.pl_max) {setResult(null);setError("O P/L mínimo não pode ser maior que o P/L máximo.");setBusy(false);return;}
     const criteria=canonicalCriteria(controls);
     if(Object.values(criteria).some(value=>typeof value==="number" && !Number.isFinite(value))) {
-      lastQueriedKey.current="";setResult(null);setError("Preencha todos os limites dos critérios ativos com números válidos.");setBusy(false);return;
+      setResult(null);setError("Preencha todos os limites dos critérios ativos com números válidos.");setBusy(false);return;
     }
     const rev=session.revision;
-    const reqKey=JSON.stringify([assetClass,sort.field,sort.direction,criteria,rev,reload]);
-    // Stale-config revalidation must not schedule a duplicate query for identical inputs.
-    if(reqKey===lastQueriedKey.current) return;
-    lastQueriedKey.current=reqKey;
     const gen=++generation.current;
     const delay=queryDelay.current;
     queryDelay.current=inputDelayMs;
@@ -91,10 +88,10 @@ export default function ScreenerPage() {
         orderedTickers.current=identity;
         setResult(value);
         setVisible(current=>current===null ? value.default_columns:current.filter(key=>value.available_columns.some(column=>column.key===key)));
-      }).catch(exc=>{if(gen===generation.current && revision.current===rev){lastQueriedKey.current="";setResult(null);setError(exc.message);}}).finally(()=>{if(gen===generation.current)setBusy(false);});
+      }).catch(exc=>{if(gen===generation.current && revision.current===rev){setResult(null);setError(exc.message);}}).finally(()=>{if(gen===generation.current)setBusy(false);});
     },delay);
     return ()=>{clearTimeout(timer);generation.current++;};
-  },[config,controls,sort,assetClass,reload,session?.revision]);
+  },[configReady,controls,sort,assetClass,reload,session?.revision]);
   async function sourceRefresh() {
     generation.current++;invalidateCache("screener:");setResult(null);setSelected(null);setActionBusy(true);setError(null);
     try {const response=await refreshFundamentus();setNotice(`Cache Fundamentus atualizado (${response.removed} entradas removidas). ${response.scope}.`);queryDelay.current=0;setReload(value=>value+1);}
