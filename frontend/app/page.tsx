@@ -254,7 +254,7 @@ export default function HomePage() {
   const undo = sectorUndo?.revision === session.revision ? sectorUndo : null;
 
   return <div className="desk desk-home">
-    <div className="home-main">
+    <div className="home-main" data-overview={!selection.length && !busy && !analysisError}>
     <Monitor selection={selection} stocks={stocks} watchlist={session.watchlist} ready={ready} busy={disabled}
       picker={<>
         <StockPicker

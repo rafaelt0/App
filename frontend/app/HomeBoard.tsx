@@ -133,14 +133,16 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
   const classList = quickTickersByClass[starterClass]?.map(ticker => byTicker.get(ticker)).filter((stock): stock is Stock => !!stock) ?? [];
   const starters = starterClass === "acao_br" && liquid.length ? liquid.slice(0, 14) : classList.length ? classList : quickTickers.map(ticker => byTicker.get(ticker)).filter((stock): stock is Stock => !!stock);
   const [showAll, setShowAll] = useState(false);
-  const shownStarters = showAll ? starters : starters.slice(0, 6);
+  const wide = useMedia("(min-width: 901px)");
+  const initialRows = wide ? 14 : 6;
+  const shownStarters = showAll ? starters : starters.slice(0, initialRows);
   const quote = (ticker: string) => {
     const item = stripQuote(strip, ticker);
     const company = companies.get(ticker);
     if (item) return { value: item.value as number | null, change: item.change, source: `Yahoo Finance com atraso, ${shortDate(item.as_of)}` };
     return { value: company?.market.price ?? null, change: null, source: company?.market.last_quote_date ? `Cotação de referência, ${company.market.last_quote_date.split("-").reverse().join("/")}` : "Sem cotação no painel" };
   };
-  return <Pane id="selecao-de-acoes" title="Seleção de ativos" area="mon" className="pane-monitor" meta={selection.length ? `${selection.length} de ${MAX_SELECTION} ativos` : updatingQuotes ? <Revalidating /> : undefined} flush>
+  return <Pane id="selecao-de-acoes" title={selection.length ? "Seleção de ativos" : "Monitor de ativos"} area="mon" className="pane-monitor" meta={selection.length ? `${selection.length} de ${MAX_SELECTION} ativos` : updatingQuotes ? <Revalidating /> : undefined} flush>
     <div className="monitor-start">
       {picker}
       <div className="monitor-start-hints" aria-hidden="true">
@@ -183,7 +185,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
       })}</tbody>
     </table></ScrollX> : <>
       <div className="quick-bar">
-        <h3 className="pane-sub">Ativos para análise rápida</h3>
+        <h3 className="visually-hidden">Ativos para análise rápida</h3>
         <div className="quick-cats" role="group" aria-label="Classes de ativos em destaque">
           {starterTabs.map(tab => <button type="button" key={tab.key} aria-pressed={starterClass === tab.key} onClick={() => { setStarterClass(tab.key); setShowAll(false); }}>{tab.label}</button>)}
         </div>
@@ -208,8 +210,8 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
           const identity = [stock.company, stock.sector, assetBadge(stock)].filter(Boolean).join(" · ");
           const showClassCol = ["titulo", "etf", "outros"].includes(starterClass);
           return <tr key={stock.ticker}>
-            <th scope="row"><button type="button" className="row-btn" disabled={busy} aria-label={`Analisar ${stock.ticker} agora`} onClick={() => onQuick(stock.ticker)}><span className="tk"><StockLogo ticker={stock.ticker} company={stock.company} size={16} />{stock.ticker}</span><span className="quick-action" aria-hidden="true">Analisar</span></button>
-              <span className="quick-identity">{identity}</span>
+            <th scope="row" title={identity}><button type="button" className="row-btn" disabled={busy} aria-label={`Analisar ${stock.ticker} agora`} onClick={() => onQuick(stock.ticker)}><span className="tk"><StockLogo ticker={stock.ticker} company={stock.company} size={16} />{stock.ticker}</span><span className="quick-action" aria-hidden="true">Analisar</span></button>
+              <span className="quick-identity">{stock.company || stock.ticker}<span>{stock.sector && ` · ${stock.sector}`} · {assetBadge(stock)}</span></span>
             </th>
             <td className="ell quick-detail">{stock.company || "—"} <small className="muted">· {stock.sector}</small></td>
             {showClassCol && <td className="num quick-detail"><span className="asset-badge">{assetBadge(stock)}</span></td>}
@@ -218,7 +220,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
           </tr>;
         })}</tbody>
       </table></ScrollX>
-      {starters.length > 6 && <button type="button" className="more-rows" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>{showAll ? "Mostrar menos ativos" : `Ver mais ${starters.length - 6} ativos`}</button>}
+      {starters.length > initialRows && <button type="button" className="more-rows" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>{showAll ? "Mostrar menos ativos" : `Ver mais ${starters.length - initialRows} ativos`}</button>}
     </>}
     {watchlist.length > 0 && <>
       <h3 className="pane-sub">Favoritos</h3>
@@ -232,7 +234,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
         </li>;
       })}</ul>
     </>}
-    <p className="pane-foot">Últ./Var. na lista rápida: Yahoo Finance com atraso. Tesouro Direto: PU de compra do Tesouro Transparente. CDI: taxa anual do BCB, variação em p.p. CDB e IPCA+: taxa do contrato, não um preço de mercado.</p>
+    {!selection.length && <p className="pane-foot">{starterClass === "titulo" ? "Tesouro Direto · PU de compra do Tesouro Transparente. CDI · taxa anual do BCB, variação em p.p. CDB e IPCA+ · taxa do contrato, sem cotação de mercado." : "Cotações com atraso · Yahoo Finance"}</p>}
   </Pane>;
 }
 
@@ -333,7 +335,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     <span className="sector-row-bar" aria-hidden="true"><span style={{ width: `${Math.max(4, item.share * 100)}%` }} /></span>
     {item.topTickers.length > 0 && <span className="sector-row-tickers">{item.topTickers.join(" · ")}</span>}
   </>;
-  return <Pane title="Mapa de calor · B3" area="sec" className="pane-sectors" narrowCollapsed
+  return <Pane title="Mapa de calor" area="sec" className="pane-sectors" narrowCollapsed
     meta={<>{b3Stocks.length} ações B3 · {sectors.size} setores{changes.kind === "ready" && changes.pending ? <> <Revalidating /></> : changes.kind === "ready" && changes.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</>}
     actions={<button type="button" disabled={busy} onClick={onRefresh} title="Limpa o cache compartilhado da Fundamentus e busca novos dados">Atualizar Fundamentus</button>}>
     <div className="hm-controls">
@@ -393,9 +395,9 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
       })}
       {laid.flatMap(sector => sector.items.map(block => {
         const level = tone(block.change, color.step);
-        const big = block.w >= 64 && block.h >= 52, medium = !big && block.w >= 34 && block.h >= 30;
+        const big = block.w >= 64 && block.h >= 52, medium = !big && block.w >= 43 && block.h >= 30;
         const font = big ? Math.round(Math.min(22, Math.max(11, Math.min(block.w / 5.5, block.h / 4.5)))) : 10;
-        const logo = big ? Math.round(Math.min(32, Math.max(16, block.h / 4))) : 14;
+        const logo = block.w >= 86 && block.h >= 84 ? 22 : 0;
         const inside = selection.includes(block.ticker);
         const label = describe(block, sector.key);
         const value = changes.kind === "loading" ? "…" : block.change === null ? "s/d" : formatValue(block.change, "fraction", big ? 2 : 1, "BRL", true);
@@ -404,8 +406,8 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
           disabled={busy || (!inside && full)} aria-label={inside ? `${label}. Já está na seleção.` : full ? `${label}. Seleção cheia.` : `${selection.length ? "Adicionar à seleção" : "Analisar"}: ${label}`}
           onClick={() => { if (!inside) onAdd(block.ticker); }} onMouseEnter={() => setFocus(label)} onMouseLeave={() => setFocus(null)} onFocus={() => setFocus(label)} onBlur={() => setFocus(null)}>
           {(big || medium) && <span className="hm-body" aria-hidden="true">
-            <StockLogo ticker={block.ticker} company={block.company} size={logo} />
-            {big && <b style={{ fontSize: font }}>{block.ticker}</b>}
+            {logo > 0 && <StockLogo ticker={block.ticker} company={block.company} size={logo} />}
+            <b style={{ fontSize: font }}>{block.ticker}</b>
             <span style={{ fontSize: big ? Math.max(10, Math.round(font * .72)) : 10 }}>{value}</span>
           </span>}
         </button>;
@@ -413,7 +415,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     </div>
     <div className="hm-legend">
       <span className="hm-readout" aria-hidden="true">{focus ?? <>Área: {sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}</>}</span>
-      <span className="hm-scale" role="img" aria-label={`Escala de ${color.label.toLocaleLowerCase("pt-BR")}: vermelho para queda, cinza para zero, verde para alta, mais forte a cada ${formatValue(color.step, "fraction", 0)}; hachurado sem dado`}>
+      <span className="hm-scale" role="img" aria-label={`Escala de ${color.label.toLocaleLowerCase("pt-BR")}: vermelho para queda, cinza para zero, verde para alta, mais forte a cada ${formatValue(color.step, "fraction", 0)}; contorno tracejado sem dado`}>
         <span className="hm-swatches">{[-4, -3, -2, -1, 0, 1, 2, 3, 4].map(level => <i key={level} data-tone={level} />)}</span>
         <span className="hm-ticks" aria-hidden="true">{[[1, -3], [2, -2], [3, -1], [4.5, 0], [6, 1], [7, 2], [8, 3]].map(([at, n]) => <span key={n} style={{ left: at * 24 }}>{n === 0 ? "0" : `${n < 0 ? "−" : "+"}${formatValue(Math.abs(n) * color.step, "fraction", 0)}`}</span>)}</span>
       </span>
@@ -504,7 +506,7 @@ export function Headlines() {
     return () => { request.current++; };
   }, []);
   const stale = feed.kind === "ready" && feed.pending;
-  return <Pane title="Manchetes do mercado" area="news" className="pane-news" meta={feed.kind === "ready" ? <>{feed.data.window_hours} h · relevância{stale ? <> <Revalidating /></> : feed.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</> : undefined}
+  return <Pane title="Manchetes do mercado" className="pane-news" meta={feed.kind === "ready" ? <>{feed.data.window_hours} h · relevância{stale ? <> <Revalidating /></> : feed.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</> : undefined}
     actions={<button type="button" disabled={feed.kind === "loading"} onClick={() => void load()}>Atualizar</button>} flush>
     {feed.kind === "loading" && <Loading>Buscando manchetes…</Loading>}
     {feed.kind === "error" && <Notice tone="negative">{feed.message}</Notice>}

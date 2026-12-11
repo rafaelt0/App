@@ -244,7 +244,7 @@ export default function SimulationPage() {
   </>;
 
   if (loading || (hasPortfolioContext && preparing)) return <div className="desk">{notes}<Loading>Restaurando contexto da carteira…</Loading></div>;
-  const preview = <details className="disclosure"><summary>Ver prévia da simulação</summary>
+  const preview = <details className="disclosure" open><summary>Prévia da simulação</summary>
     <div className="board is-preview"><SimulationPreview /></div>
   </details>;
   if (!ready) return <>
