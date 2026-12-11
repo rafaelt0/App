@@ -1,5 +1,6 @@
 "use client";
 
+import { Icon, PageIcon } from "./Icon";
 import Link from "next/link";
 import { useApp } from "./AppProvider";
 import { Loading } from "./ui";
@@ -9,7 +10,7 @@ const overview = [
   { href: "/portfolio", title: "Carteira", detail: "Escolha ações, calcule a distribuição dos pesos e avalie o desempenho histórico." },
   { href: "/simulacao", title: "Simulação", detail: "Explore cenários futuros para uma carteira calculada." },
   { href: "/noticias", title: "Notícias", detail: "Leia as matérias recentes sobre os ativos da carteira e veja o tom da cobertura." },
-];
+] as const;
 
 export default function Welcome() {
   const { loading, openTutorial } = useApp();
@@ -21,13 +22,13 @@ export default function Welcome() {
       {loading ? <Loading>Carregando a sessão e a lista de ativos…</Loading>
         : <>
           <div className="onboarding-actions">
-            <Link className="button-link primary" href="/">Analisar ações <span aria-hidden="true">→</span></Link>
-            <button type="button" onClick={openTutorial}>Ver tutorial interativo</button>
+            <Link className="button-link primary" href="/">Analisar ações <Icon name="arrow" /></Link>
+            <button type="button" onClick={openTutorial}><Icon name="tutorial" />Ver tutorial interativo</button>
           </div>
           <nav aria-label="Ferramentas do B3Lab">
             <ul className="welcome-steps">
               {overview.map(item => <li key={item.href}>
-                <Link href={item.href}><strong>{item.title} <span aria-hidden="true">→</span></strong><p>{item.detail}</p></Link>
+                <Link href={item.href}><strong><PageIcon href={item.href} />{item.title} <Icon name="arrow" /></strong><p>{item.detail}</p></Link>
               </li>)}
             </ul>
           </nav>

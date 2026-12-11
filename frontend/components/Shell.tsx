@@ -1,5 +1,6 @@
 "use client";
 
+import { Icon, PageIcon, type PagePath } from "./Icon";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
@@ -28,7 +29,7 @@ export function stripQuote(strip: Strip | null, ticker: string): StripItem | und
 /** One color per position in the selection, shared by chips, monitor rows and comparison bars. */
 export const tickerColor = (index: number) => comparisonColors[index % comparisonColors.length];
 
-type View = { key: string; href: string; label: string; title?: string; description: string; ready?: (session: Session) => boolean; requirement?: string };
+type View = { key: string; href: PagePath; label: string; title?: string; description: string; ready?: (session: Session) => boolean; requirement?: string };
 export const views: View[] = [
   { key: "F1", href: "/", label: "Início", title: "Análise de ativos", description: "Cotações, fundamentos e comparação setorial" },
   { key: "F2", href: "/portfolio", label: "Carteira", description: "Otimização, alocação em cotas e desempenho histórico em reais.", ready: session => session.portfolio_ready, requirement: "Aguardando cálculo" },
@@ -68,7 +69,7 @@ function Tape() {
   return <section className="tape" aria-label="Cotações com atraso" data-paused={paused}>
     <div className="tape-viewport"><div className="tape-track" style={{ animationDuration: `${items.length * 5}s` }}>{list()}{list(true)}</div></div>
     <span className={`tape-source${strip.stale ? " is-stale-data" : ""}`}>{strip.stale ? "! Desatualizado · " : ""}Yahoo · atraso · {updatedLabel}</span>
-    <button type="button" className="tape-toggle" aria-pressed={paused} aria-label={paused ? "Retomar rolagem das cotações" : "Pausar rolagem das cotações"} onClick={() => setPaused(!paused)}>{paused ? "▶" : "❚❚"}</button>
+    <button type="button" className="tape-toggle" aria-pressed={paused} aria-label={paused ? "Retomar rolagem das cotações" : "Pausar rolagem das cotações"} onClick={() => setPaused(!paused)}><Icon name={paused ? "play" : "pause"} size={13} filled /></button>
   </section>;
 }
 
@@ -251,7 +252,7 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
         else if (event.key === "Enter" && expanded && current >= 0) { event.preventDefault(); if (!settling) void choose(options[current], true); }
         else if (event.key === "Escape") { event.preventDefault(); if (open) setOpen(false); else if (picker.query) picker.clearQuery(); else input.current?.blur(); }
       }} />
-    {picker.query && <button type="button" className="cmd-clear" aria-label="Limpar busca" onMouseDown={event => event.preventDefault()} onClick={() => { picker.clearQuery(); setActive(0); input.current?.focus(); }}>×</button>}
+    {picker.query && <button type="button" className="cmd-clear" aria-label="Limpar busca" onMouseDown={event => event.preventDefault()} onClick={() => { picker.clearQuery(); setActive(0); input.current?.focus(); }}><Icon name="close" size={14} /></button>}
     {!compact && <kbd className="cmd-kbd" aria-hidden="true">{shortcut}</kbd>}
     {open && <div className="cmd-dropdown">
       <div className="picker-cats" role="group" aria-label="Filtrar por classe de ativo">
@@ -270,7 +271,7 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
             className={`cmd-option${selected ? " is-selected" : ""}${option.kind === "batch" ? " is-batch" : ""}`}
             onMouseMove={() => { if (index !== current) setActive(index); }} onMouseDown={event => event.preventDefault()} onClick={() => void choose(option, false)}>
             {option.kind === "batch" ? <>
-              <span className="cmd-option-mark" aria-hidden="true">+</span>
+              <span className="cmd-option-mark" aria-hidden="true"><Icon name="plus" size={14} /></span>
               <b>+{option.stocks.length}</b>
               <span className="cmd-option-name">
                 Adicionar {option.stocks.map(s => s.ticker).join(", ")}
@@ -280,16 +281,16 @@ function CommandSearch({ onFlash, compact }: { onFlash: (flash: Flash) => void; 
               <span className="cmd-option-hint">adicionar</span>
               <span />
             </> : option.kind === "view" ? <>
-              <span className="cmd-option-mark" aria-hidden="true">↗</span><b>{option.view.key}</b><span className="cmd-option-name">Ir para {option.view.label}</span><span className="cmd-option-liq" /><span className="cmd-option-hint">abrir</span><span />
+              <span className="cmd-option-mark" aria-hidden="true"><PageIcon href={option.view.href} /></span><b>{option.view.key}</b><span className="cmd-option-name">Ir para {option.view.label}</span><span className="cmd-option-liq" /><span className="cmd-option-hint">abrir</span><span />
             </> : <>
-              <span className="cmd-option-mark" aria-hidden="true">{selected ? "✓" : "+"}</span>
+              <span className="cmd-option-mark" aria-hidden="true"><Icon name={selected ? "check" : "plus"} size={14} /></span>
               <b>{option.stock.ticker}</b>
               <span className="cmd-option-name">{option.stock.company || "Ativo"}<small>{assetBadge(option.stock)} · {option.stock.sector || "Mercado"}</small></span>
               <span className="cmd-option-liq" title="Volume financeiro médio diário em 2 meses">{option.stock.liquidity === null ? option.stock.currency ?? "—" : formatCompactValue(option.stock.liquidity, "money", 1)}</span>
               <span className="cmd-option-hint">{selected ? "remover" : picker.isFull ? "cheia" : "adicionar"}</span>
               <button type="button" className="cmd-star" tabIndex={-1} aria-pressed={favorite} aria-label={favorite ? `Remover ${option.stock.ticker} dos favoritos` : `Adicionar ${option.stock.ticker} aos favoritos`}
                 onMouseDown={event => event.preventDefault()}
-                onClick={event => { event.stopPropagation(); void toggleFavorite(option.stock.ticker).catch(reason => onFlash({ text: String(reason instanceof Error ? reason.message : reason), tone: "negative" })); }}>{favorite ? "★" : "☆"}</button>
+                onClick={event => { event.stopPropagation(); void toggleFavorite(option.stock.ticker).catch(reason => onFlash({ text: String(reason instanceof Error ? reason.message : reason), tone: "negative" })); }}><Icon name="star" filled={favorite} /></button>
             </>}
           </li>;
         })}
@@ -388,13 +389,13 @@ function TrayQuickAdd({ selection, onToggle, onAddMany }: { selection: readonly 
           else if (event.key === "Escape" && picker.query) { event.preventDefault(); event.stopPropagation(); picker.clearQuery(); setActive(0); }
         }}
       />
-      {picker.query && <button type="button" className="picker-clear" aria-label="Limpar busca" onMouseDown={event => event.preventDefault()} onClick={() => { picker.clearQuery(); setActive(0); input.current?.focus(); }}>×</button>}
+      {picker.query && <button type="button" className="picker-clear" aria-label="Limpar busca" onMouseDown={event => event.preventDefault()} onClick={() => { picker.clearQuery(); setActive(0); input.current?.focus(); }}><Icon name="close" size={14} /></button>}
     </div>
     {showResults && <div className="tray-results-box">
       {optionCount > 0 ? <ul className="tray-results" id={`${id}-list`} role="listbox" aria-label="Sugestões para adicionar">
         {hasBatch && picker.batch && <li key="__batch__" role="option" aria-selected={current === 0} className="is-batch"
           onMouseMove={() => { if (current !== 0) setActive(0); }} onMouseDown={event => event.preventDefault()} onClick={() => trigger(0, false)}>
-          <span className="tray-mark" aria-hidden="true">+</span>
+          <span className="tray-mark" aria-hidden="true"><Icon name="plus" size={14} /></span>
           <b>+{picker.batch.addable.length}</b>
           <span>{picker.batch.addable.map(s => s.ticker).join(", ")}</span>
         </li>}
@@ -405,7 +406,7 @@ function TrayQuickAdd({ selection, onToggle, onAddMany }: { selection: readonly 
           return <li key={stock.ticker} role="option" aria-selected={current === position} aria-disabled={rowDisabled || undefined}
             className={selected ? "is-selected" : undefined}
             onMouseMove={() => { if (current !== position) setActive(position); }} onMouseDown={event => event.preventDefault()} onClick={() => { if (!rowDisabled) trigger(position, false); }}>
-            <span className="tray-mark" aria-hidden="true">{selected ? "✓" : "+"}</span>
+            <span className="tray-mark" aria-hidden="true"><Icon name={selected ? "check" : "plus"} size={14} /></span>
             <b>{stock.ticker}</b>
             <span>{stock.company || stock.sector || "Ativo"}</span>
           </li>;
@@ -501,7 +502,7 @@ function SelectionChips({ onFlash }: { onFlash: (flash: Flash) => void }) {
     <ul className="cmd-chips" ref={list} aria-label="Ativos selecionados">
       {selection.map((ticker, index) => <li key={ticker} className="chip" title={known.get(ticker) ?? ticker}>
         <i style={{ background: tickerColor(index) }} aria-hidden="true" />{ticker}
-        <button type="button" aria-label={`Remover ${ticker}`} onClick={() => remove(ticker)}>×</button>
+        <button type="button" aria-label={`Remover ${ticker}`} onClick={() => remove(ticker)}><Icon name="close" size={14} /></button>
       </li>)}
     </ul>
     {hidden > 0 && <button type="button" className="cmd-more" aria-expanded={open} onClick={() => setOpen(value => !value)} aria-label={`Mais ${hidden} ${hidden === 1 ? "ativo" : "ativos"} na seleção`}>+{hidden}</button>}
@@ -510,11 +511,11 @@ function SelectionChips({ onFlash }: { onFlash: (flash: Flash) => void }) {
       <TrayQuickAdd selection={selection} onToggle={toggleStock} onAddMany={addMany} />
       {selection.length ? <ol>{selection.map((ticker, index) => <li key={ticker}>
         <i style={{ background: tickerColor(index) }} aria-hidden="true" /><b>{ticker}</b><span>{known.get(ticker) ?? "Fora da lista B3"}</span>
-        <button type="button" aria-label={`Remover ${ticker}`} onClick={() => remove(ticker)}>×</button>
+        <button type="button" aria-label={`Remover ${ticker}`} onClick={() => remove(ticker)}><Icon name="close" size={14} /></button>
       </li>)}</ol> : <p className="tray-empty">Nenhum ativo selecionado. Busque acima ou use {shortcut}.</p>}
       <div className="tray-foot">
         {unaddedFavorites.length > 0 && selection.length < MAX_SELECTION && (
-          <button type="button" onClick={addFavorites}>★ Favoritos (+{Math.min(unaddedFavorites.length, MAX_SELECTION - selection.length)})</button>
+          <button type="button" onClick={addFavorites}><Icon name="star" filled /> Favoritos (+{Math.min(unaddedFavorites.length, MAX_SELECTION - selection.length)})</button>
         )}
         {selection.length > 0 && <button type="button" onClick={() => void update([], "Seleção limpa.")}>Limpar</button>}
       </div>
@@ -652,7 +653,7 @@ export default function Shell({ children }: { children: ReactNode }) {
       }}>
         <Link href="/" className="cmd-brand" aria-label="B3Lab, Início" onClick={() => setPendingHref(null)}><BrandMark /><span className="cmd-word"><b>B3</b>Lab</span></Link>
         <CommandSearch onFlash={showFlash} compact={compact} />
-        <button ref={menuButton} type="button" className="cmd-menu" aria-expanded={menu} aria-controls="cmd-drawer" onClick={() => setMenu(value => !value)}>{menu ? "Fechar" : "Menu"}</button>
+        <button ref={menuButton} type="button" className="cmd-menu" aria-expanded={menu} aria-controls="cmd-drawer" onClick={() => setMenu(value => !value)}><Icon name={menu ? "close" : "menu"} />{menu ? "Fechar" : "Menu"}</button>
         <div className="cmd-drawer" id="cmd-drawer">
           <nav className="cmd-views" aria-label="Páginas do B3Lab">{views.map(view => {
             const ready = !session || !view.ready || view.ready(session);
@@ -668,11 +669,11 @@ export default function Shell({ children }: { children: ReactNode }) {
               }}
               onPointerEnter={() => warmIntent(view.href)} onFocus={() => warmIntent(view.href)}
               aria-current={pathname === view.href ? "page" : undefined} aria-keyshortcuts={`${view.key} Alt+${view.key.slice(1)}`} title={`${view.label} (${view.key} ou Alt+${view.key.slice(1)})${ready ? "" : ` · ${view.requirement}`}`}>
-              <kbd aria-hidden="true">{view.key}</kbd>{view.label}{view.ready && <span className={`cmd-ready${ready ? " is-ready" : ""}`} aria-hidden="true" />}
+              <PageIcon href={view.href} />{view.label}<kbd aria-hidden="true">{view.key}</kbd>{view.ready && <span className={`cmd-ready${ready ? " is-ready" : ""}`} aria-hidden="true" />}
               {!ready && <small className="cmd-req">{view.requirement}</small>}
             </Link>;
           })}</nav>
-          <button type="button" className="cmd-tutorial" onClick={() => { setMenu(false); openTutorial(); }}>Ver tutorial</button>
+          <button type="button" className="cmd-tutorial" onClick={() => { setMenu(false); openTutorial(); }}><Icon name="tutorial" />Ver tutorial</button>
           <SelectionChips onFlash={showFlash} />
           <Clock />
         </div>
@@ -683,8 +684,8 @@ export default function Shell({ children }: { children: ReactNode }) {
       </div>
       <main id="conteudo" className="mesa-main" tabIndex={-1}>
         {!loading && view && <header className="workspace-intro">
-          <div><h1>{view.title ?? view.label}</h1><p>{view.description}</p></div>
-          {pathname === "/" && session && <button type="button" onClick={openTutorial}>Ver tutorial</button>}
+          <div><h1><PageIcon href={view.href} />{view.title ?? view.label}</h1><p>{view.description}</p></div>
+          {pathname === "/" && session && <button type="button" onClick={openTutorial}><Icon name="tutorial" />Ver tutorial</button>}
         </header>}
         {children}
       </main>

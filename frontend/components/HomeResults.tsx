@@ -582,7 +582,7 @@ export default function HomeResults({ ready, selection, enriching = false, enric
     setSelectedTab(tabs[next].id);
     document.getElementById(`home-tab-${tabs[next].id}`)?.focus();
   }
-  return <Pane title="Resultado da análise" className="pane-result" meta={`${companies.length} ${companies.length === 1 ? "ativo" : "ativos"}`} actions={<ExportButton path={`/api/home/${ready.id}/fundamentals.csv`}>CSV</ExportButton>} flush>
+  return <Pane icon="results" title="Resultado da análise" className="pane-result" meta={`${companies.length} ${companies.length === 1 ? "ativo" : "ativos"}`} actions={<ExportButton path={`/api/home/${ready.id}/fundamentals.csv`}>CSV</ExportButton>} flush>
     <div className="tabs" role="tablist" aria-label="Seções da análise">{tabs.map((tab, index) => {
       const selected = tab.id === activeTab.id;
       return <button type="button" role="tab" key={tab.id} id={`home-tab-${tab.id}`} aria-controls={`home-panel-${tab.id}`} aria-selected={selected} tabIndex={selected ? 0 : -1} onClick={() => setSelectedTab(tab.id)} onKeyDown={event => moveFocus(event, index)}>{tab.label}</button>;

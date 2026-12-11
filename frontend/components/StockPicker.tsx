@@ -1,5 +1,6 @@
 "use client";
 
+import { Icon } from "./Icon";
 import { useEffect, useId, useRef, useState } from "react";
 import { ASSET_CLASS_FILTERS, assetBadge, clampActiveIndex, type PickerFilter } from "../lib/tickerSearch";
 import { useAssetPicker } from "../lib/useAssetPicker";
@@ -170,7 +171,7 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
               input.current?.focus();
             }}
           >
-            ×
+            <Icon name="close" size={14} />
           </button>
         )}
       </div>
@@ -249,7 +250,7 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
                     <StockLogo ticker={stock.ticker} company={stock.company} size={24} />
                     <span className="stock-picker-company">
                       <b>
-                        <span className="picker-mark" aria-hidden="true">{selected ? "✓" : "+"}</span>
+                        <span className="picker-mark" aria-hidden="true"><Icon name={selected ? "check" : "plus"} size={14} /></span>
                         {stock.ticker} <small className="asset-badge">{assetBadge(stock)}</small>
                       </b>
                       <span>{stock.company || stock.sector || "Ativo"}</span>
@@ -274,7 +275,7 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
                           });
                         }}
                       >
-                        {favorite ? "★" : "☆"}
+                        <Icon name="star" filled={favorite} />
                       </button>
                     </span>
                   </li>

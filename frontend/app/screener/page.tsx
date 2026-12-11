@@ -1,4 +1,5 @@
 "use client";
+import { Icon } from "../../components/Icon";
 import { useEffect, useRef, useState, useTransition } from "react";
 import type { ReactNode } from "react";
 import Link from "next/link";
@@ -191,7 +192,7 @@ export default function ScreenerPage() {
   const remainingRows=result ? result.rows.length-revealedCount : 0;
   const selectionSet=new Set(session.selection);
   return <div className="desk desk-split desk-screener">
-    <Pane title="Filtrar ativos" className="pane-params" narrowCollapsed meta={chips.length ? `${chips.length} ${chips.length===1 ? "critério ativo":"critérios ativos"}` : "nenhum critério"}>
+    <Pane icon="settings" title="Filtrar ativos" className="pane-params" narrowCollapsed meta={chips.length ? `${chips.length} ${chips.length===1 ? "critério ativo":"critérios ativos"}` : "nenhum critério"}>
       <label>Classe de ativo<select value={assetClass} disabled={!config} onChange={event=>{
         const nextClass=event.target.value as ScreenerAssetClass;
         queryDelay.current=0;
@@ -226,7 +227,7 @@ export default function ScreenerPage() {
           ? "Cotação do Yahoo Finance, com atraso. Se o Yahoo não entrega P/L, P/VP, ROE ou EV/EBITDA, esses indicadores vêm do último exercício anual na Nasdaq; proventos são os pagos nos últimos 12 meses. Valores em USD, sem conversão."
           : `${assetClass === "all" ? "Cotações por linha: B3 e FIIs na Fundamentus, ações EUA no Yahoo Finance e demais ativos com cotação do Yahoo quando disponível. " : "Cotação do Yahoo Finance quando disponível. "}Os demais indicadores vêm do catálogo de referência. Valores monetários e limites usam a moeda de cada ativo, sem conversão.`}</p>
     </Pane>
-    <Pane title="Resultados" className="pane-screener" flush
+    <Pane icon="results" title="Resultados" className="pane-screener" flush
       meta={<span role="status" aria-live="polite" style={busy ? {display:"inline-flex",alignItems:"center",gap:6}:undefined}>
         {error || invalidCriteria ? "Resultado indisponível" : result && !busy
           ? <><b className="scr-count">{result.matched_count}</b> de {result.total_count}{result.metrics.mean_dy !== null ? ` · Proventos / preço médios ${formatValue(result.metrics.mean_dy,"percent",2)}` : ""}{result.metrics.mean_roe !== null ? ` · ROE médio ${formatValue(result.metrics.mean_roe,"percent",2)}` : ""}{result.fetched_at ? ` · coleta há ${result.age_minutes} min`:""}</>
@@ -234,7 +235,7 @@ export default function ScreenerPage() {
       </span>}
       actions={result && !busy ? <ExportButton path={`/api/screener/${result.id}/results.csv`}>CSV {result.matched_count}</ExportButton> : undefined}>
       <div className="scr-active" tabIndex={-1} ref={barRef} aria-label="Critérios ativos">
-        {chips.length ? <ul className="scr-chips">{chips.map(chip=><li key={chip.key} className="chip"><span title={chip.title}>{chip.label}</span><button type="button" aria-label={`Remover critério ${chip.label}`} onClick={()=>removeCriterion(chip.enabled)}>×</button></li>)}</ul>:<span className="muted">Nenhum critério ativo; todos os ativos são exibidos.</span>}
+        {chips.length ? <ul className="scr-chips">{chips.map(chip=><li key={chip.key} className="chip"><span title={chip.title}>{chip.label}</span><button type="button" aria-label={`Remover critério ${chip.label}`} onClick={()=>removeCriterion(chip.enabled)}><Icon name="close" size={14} /></button></li>)}</ul>:<span className="muted">Nenhum critério ativo; todos os ativos são exibidos.</span>}
       </div>
       {notice && <Notice tone="positive">{notice}</Notice>}
       {undoSelection && undoSelection.revision === session.revision && <Notice tone="positive"><span className="scr-undo">{undoSelection.mode==="only" ? `Seleção substituída por ${undoSelection.ticker} (eram ${undoSelection.before.length} ativos).` : `${undoSelection.ticker} adicionada à seleção (${undoSelection.before.length+1}/${MAX_SELECTION}).`}</span><button disabled={actionBusy} onClick={()=>void undoOnly()}>Desfazer</button><Link className="button-link" href={`/?${new URLSearchParams({ analisar: session.selection.join(",") })}`}>Analisar seleção →</Link></Notice>}
@@ -251,7 +252,7 @@ export default function ScreenerPage() {
             {typeof selectedRow?.source==="string" && <span className="muted ell" title={`Fonte: ${selectedRow.source}${selectedQuote ? ` · cotação de ${selectedQuote}` : ""}`}>Fonte: {selectedRow.source}{selectedQuote ? ` · cotação de ${selectedQuote}` : ""}</span>}
             <button disabled={actionBusy || navigating || selectionSet.has(selectedCurrent)} onClick={()=>void handoff("add")}>{selectionSet.has(selectedCurrent) ? "Já na seleção":"Adicionar à seleção"}</button>
             <button disabled={actionBusy} onClick={()=>void handoff("only")}>Manter só {selectedCurrent} na seleção</button>
-            <button disabled={actionBusy} aria-pressed={session.watchlist.includes(selectedCurrent)} onClick={()=>void favorite()}>{session.watchlist.includes(selectedCurrent) ? "★ Favorito":"☆ Favoritar"}</button>
+            <button disabled={actionBusy} aria-pressed={session.watchlist.includes(selectedCurrent)} onClick={()=>void favorite()}><Icon name="star" filled={session.watchlist.includes(selectedCurrent)} />{session.watchlist.includes(selectedCurrent) ? "Favorito" : "Favoritar"}</button>
           </> : <span className="muted">Escolha um ativo para adicioná-lo à seleção do B3Lab. Use “Analisar” ou “Comparar” para ver os dados aplicáveis.</span>}
         </div>
         <ScrollX label="Ativos que atendem aos critérios" className={`scr-scroll${busy ? " is-stale":""}`}>

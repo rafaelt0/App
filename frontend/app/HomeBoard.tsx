@@ -1,4 +1,5 @@
 "use client";
+import { Icon } from "../components/Icon";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MAX_SELECTION, type AssetClass, type Stock } from "../components/AppProvider";
 import { Change, stripQuote, tickerColor, useMarket } from "../components/Shell";
@@ -142,7 +143,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
     if (item) return { value: item.value as number | null, change: item.change, source: `Yahoo Finance com atraso, ${shortDate(item.as_of)}` };
     return { value: company?.market.price ?? null, change: null, source: company?.market.last_quote_date ? `Cotação de referência, ${company.market.last_quote_date.split("-").reverse().join("/")}` : "Sem cotação no painel" };
   };
-  return <Pane id="selecao-de-acoes" title={selection.length ? "Seleção de ativos" : "Monitor de ativos"} area="mon" className="pane-monitor" meta={selection.length ? `${selection.length} de ${MAX_SELECTION} ativos` : updatingQuotes ? <Revalidating /> : undefined} flush>
+  return <Pane icon="monitor" id="selecao-de-acoes" title={selection.length ? "Seleção de ativos" : "Monitor de ativos"} area="mon" className="pane-monitor" meta={selection.length ? `${selection.length} de ${MAX_SELECTION} ativos` : updatingQuotes ? <Revalidating /> : undefined} flush>
     <div className="monitor-start">
       {picker}
       <div className="monitor-start-hints" aria-hidden="true">
@@ -178,8 +179,8 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
             <td className="ell" data-label="Setor">{[company?.identity.sector, company?.identity.subsector].filter(Boolean).join(" · ") || stock?.sector || "Setor não informado"}</td>
           </> : <td className="num" data-label="Liq. 2m / Moeda">{stock?.liquidity == null ? <span className="muted">{currency}</span> : formatCompactValue(stock.liquidity, "money", 1, currency)}</td>}
           <td className="row-tools" data-label="Ações">
-            <button type="button" className="icon-btn" aria-pressed={favorite} aria-label={favorite ? `Remover ${ticker} dos favoritos` : `Adicionar ${ticker} aos favoritos`} onClick={() => onFavorite(ticker)}>{favorite ? "★" : "☆"}</button>
-            <button type="button" className="icon-btn" aria-label={`Remover ${ticker}`} disabled={busy} onClick={() => onRemove(ticker)}>×</button>
+            <button type="button" className="icon-btn" aria-pressed={favorite} aria-label={favorite ? `Remover ${ticker} dos favoritos` : `Adicionar ${ticker} aos favoritos`} onClick={() => onFavorite(ticker)}><Icon name="star" filled={favorite} /></button>
+            <button type="button" className="icon-btn" aria-label={`Remover ${ticker}`} disabled={busy} onClick={() => onRemove(ticker)}><Icon name="close" size={14} /></button>
           </td>
         </tr>;
       })}</tbody>
@@ -230,7 +231,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
         return <li key={ticker}><b>{ticker}</b><span className="ell">{byTicker.get(ticker)?.company ?? "Fora da lista B3"}</span>
           {known && !inside && <button type="button" disabled={busy || selection.length >= MAX_SELECTION} onClick={() => onAdd(ticker)} aria-label={selection.length ? `Adicionar ${ticker} à seleção` : `Analisar ${ticker}`}>{selection.length ? "Adicionar" : "Analisar"}</button>}
           {inside && <span className="muted">na seleção</span>}
-          <button type="button" className="icon-btn" aria-label={`Remover ${ticker} dos favoritos`} onClick={() => onFavorite(ticker)}>★</button>
+          <button type="button" className="icon-btn" aria-label={`Remover ${ticker} dos favoritos`} onClick={() => onFavorite(ticker)}><Icon name="star" filled /></button>
         </li>;
       })}</ul>
     </>}
@@ -335,7 +336,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     <span className="sector-row-bar" aria-hidden="true"><span style={{ width: `${Math.max(4, item.share * 100)}%` }} /></span>
     {item.topTickers.length > 0 && <span className="sector-row-tickers">{item.topTickers.join(" · ")}</span>}
   </>;
-  return <Pane title="Mapa de calor" area="sec" className="pane-sectors" narrowCollapsed
+  return <Pane icon="heatmap" title="Mapa de calor" area="sec" className="pane-sectors" narrowCollapsed
     meta={<>{b3Stocks.length} ações B3 · {sectors.size} setores{changes.kind === "ready" && changes.pending ? <> <Revalidating /></> : changes.kind === "ready" && changes.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</>}
     actions={<button type="button" disabled={busy} onClick={onRefresh} title="Limpa o cache compartilhado da Fundamentus e busca novos dados">Atualizar Fundamentus</button>}>
     <div className="hm-controls">
@@ -432,7 +433,7 @@ export function Macro() {
   const { strip, failed } = useMarket();
   const rows = strip ? [...strip.items.filter(item => item.group === "macro"), ...strip.items.filter(item => item.group === "market")] : [];
   const updatedText = strip?.updated_at ? `atualizado ${formatBrasilia(strip.updated_at, false).replace(" (horário de Brasília)", "")}` : "sem horário de coleta";
-  return <Pane title="Macro e índices" area="mac" className="pane-macro" meta={strip ? <>{strip.stale ? <><span className="stale-chip">! Desatualizado</span> · </> : null}{updatedText}</> : undefined} flush>
+  return <Pane icon="bank" title="Macro e índices" area="mac" className="pane-macro" meta={strip ? <>{strip.stale ? <><span className="stale-chip">! Desatualizado</span> · </> : null}{updatedText}</> : undefined} flush>
     {!strip ? failed ? <Notice tone="warning">Indicadores indisponíveis no momento.</Notice> : <Loading>Carregando indicadores…</Loading> : <ScrollX label="Macro e índices"><table className="grid macro">
       <thead><tr><th scope="col">Série</th><th scope="col" className="num">Valor</th><th scope="col" className="num">Var.</th><th scope="col" className="num">Ref.</th></tr></thead>
       <tbody>{rows.map(item => <tr key={item.key} title={`${item.source}${item.note ? ` · ${item.note}` : ""}${item.change_note ? ` · variação ${item.change_note}` : ""}`}>
@@ -506,8 +507,8 @@ export function Headlines() {
     return () => { request.current++; };
   }, []);
   const stale = feed.kind === "ready" && feed.pending;
-  return <Pane title="Manchetes do mercado" className="pane-news" meta={feed.kind === "ready" ? <>{feed.data.window_hours} h · relevância{stale ? <> <Revalidating /></> : feed.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</> : undefined}
-    actions={<button type="button" disabled={feed.kind === "loading"} onClick={() => void load()}>Atualizar</button>} flush>
+  return <Pane icon="headlines" title="Manchetes do mercado" className="pane-news" meta={feed.kind === "ready" ? <>{feed.data.window_hours} h · relevância{stale ? <> <Revalidating /></> : feed.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</> : undefined}
+    actions={<button type="button" disabled={feed.kind === "loading"} onClick={() => void load()}><Icon name="refresh" size={14} />Atualizar</button>} flush>
     {feed.kind === "loading" && <Loading>Buscando manchetes…</Loading>}
     {feed.kind === "error" && <Notice tone="negative">{feed.message}</Notice>}
     {feed.kind === "ready" && <MarketSections data={feed.data} />}

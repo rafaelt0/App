@@ -260,7 +260,7 @@ export default function SimulationPage() {
   const folded = foldParams && (!!visible || running);
   const recap = `${yearsLabel(inputs.years)} · ${number.format(inputs.simulations)} trajetórias · ${formatValue(inputs.initial_capital, "money", 2)}`;
   return <div className="desk desk-split">
-    <Pane title="Cenário da simulação" className="pane-params" meta={folded && narrow ? recap : portfolio?.mode ?? undefined} narrowCollapsed={folded}>
+    <Pane icon="settings" title="Cenário da simulação" className="pane-params" meta={folded && narrow ? recap : portfolio?.mode ?? undefined} narrowCollapsed={folded}>
       {restoredNotice && <Notice>Carteira salva restaurada. Confira ativos e pesos antes de rodar.</Notice>}
       <form className="param-group param-fields" onSubmit={submit} aria-busy={running} noValidate>
         <h3 className="pane-sub">Escolha um cenário</h3>
@@ -296,7 +296,7 @@ export default function SimulationPage() {
         {running && visible && !stale && <ElapsedLoading>Calculando o novo cenário. Os dados abaixo são da simulação anterior.</ElapsedLoading>}
         {visible?.warnings.map(warning => <Notice key={warning} tone="warning"><strong>Atenção: </strong>{warning}</Notice>)}
       </div>}
-      {!visible && <Pane title="Resultado da simulação" className="span-12">
+      {!visible && <Pane icon="results" title="Resultado da simulação" className="span-12">
         {running ? <ElapsedLoading>Calculando os cenários da carteira…</ElapsedLoading> : <>
           <Idle>Veja aqui os possíveis valores futuros e a probabilidade de ganho depois de simular.</Idle>
           {preview}
@@ -305,7 +305,7 @@ export default function SimulationPage() {
       {visible && <div className="span-12">
         {stale && <StaleBar busy={running} message="Parâmetros alterados · resultado anterior abaixo." actionLabel="Recalcular" onAction={() => { void runSimulation(); }} />}
         <div className={`board${stale ? " is-stale" : ""}`}>
-          <Pane id="sim-stats" title="Estatísticas da simulação" className="span-12" meta={`${yearsLabel(visible.inputs.years)} · ${number.format(visible.inputs.simulations)} trajetórias · capital ${formatValue(visible.inputs.initial_capital, "money")} · calibração ${visible.inputs.calibration === "portfolio" ? "histórico do portfólio" : `${visible.inputs.calibration} anos`}`}>
+          <Pane id="sim-stats" icon="results" title="Estatísticas da simulação" className="span-12" meta={`${yearsLabel(visible.inputs.years)} · ${number.format(visible.inputs.simulations)} trajetórias · capital ${formatValue(visible.inputs.initial_capital, "money")} · calibração ${visible.inputs.calibration === "portfolio" ? "histórico do portfólio" : `${visible.inputs.calibration} anos`}`}>
             <Metrics size="lg" items={[
               { label: "Valor esperado final", value: visible.stats.mean_terminal, unit: "money" },
               { label: "CAGR do valor final médio (a.a.)", value: visible.stats.mean_implied_cagr, unit: "fraction", digits: 1, signed: true, help: "Crescimento anual implícito no valor final médio; não é a média dos CAGRs das trajetórias." },

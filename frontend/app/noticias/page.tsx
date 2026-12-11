@@ -1,5 +1,6 @@
 "use client";
 
+import { Icon } from "../../components/Icon";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Chart, { type PlotFigure } from "../../components/Chart";
@@ -199,8 +200,8 @@ export default function NewsPage() {
     </PortfolioRequired>
   </>;
   return <div className="desk desk-split">
-    <Pane title="Carteira acompanhada" className="pane-params" meta={snapshot ? `${snapshot.tickers.length} ativos` : undefined}>
-      <div className="param-run"><button className="primary" onClick={() => void execute(true)} disabled={busy}>{busy ? "Atualizando…" : "Atualizar notícias"}</button></div>
+    <Pane icon="settings" title="Carteira acompanhada" className="pane-params" meta={snapshot ? `${snapshot.tickers.length} ativos` : undefined}>
+      <div className="param-run"><button className="primary" onClick={() => void execute(true)} disabled={busy}><Icon name="refresh" />{busy ? "Atualizando…" : "Atualizar notícias"}</button></div>
       {snapshot && <>
         <div className="news-context-links">
           <a href="#feed-noticias">Ler notícias ↓</a>
@@ -225,9 +226,9 @@ export default function NewsPage() {
         {stale && <Notice tone="warning">Amostra com mais de 15 minutos. Use “Atualizar notícias” para buscar os feeds de novo.</Notice>}
         {failed.length > 0 && <Notice tone="warning">Alguns feeds falharam. <button onClick={() => void execute(true)} disabled={busy}>Tentar feeds novamente</button></Notice>}
       </div>}
-      {busy && <Pane title="Notícias da carteira" className="span-12"><ElapsedLoading>Buscando as notícias dos seus ativos e avaliando o tom de cada uma. Pode levar até um minuto.</ElapsedLoading></Pane>}
+      {busy && <Pane icon="headlines" title="Notícias da carteira" className="span-12"><ElapsedLoading>Buscando as notícias dos seus ativos e avaliando o tom de cada uma. Pode levar até um minuto.</ElapsedLoading></Pane>}
       {snapshot && <>
-        <Pane title="Tom da carteira" className="span-8" meta={snapshot.summary.label}>
+        <Pane icon="results" title="Tom da carteira" className="span-8" meta={snapshot.summary.label}>
           <Metrics size="lg" items={[
             {label: "Nota do tom (/100)", value: snapshot.summary.score100, status: snapshot.summary.status, unit: "integer", classification: snapshot.summary.label},
             {label: "Cobertura do peso", value: snapshot.summary.coverage, unit: "fraction", digits: 1},
@@ -245,7 +246,7 @@ export default function NewsPage() {
             <Table caption="Observações artigo-ativo por ativo" columns={[{key: "ticker", label: "Ativo"}, {key: "positive", label: "Otim.", unit: "integer"}, {key: "neutral", label: "Neutr.", unit: "integer"}, {key: "negative", label: "Pessim.", unit: "integer"}]} rows={snapshot.summary.distribution} />
           </details>
         </Pane>
-        <Pane id="feed-noticias" title="Feed de notícias" className="span-12" meta={<span role="status" aria-live="polite">{visible.length} de {articles.length} após filtros · {positive} {positive === 1 ? "otimista" : "otimistas"} · {articles.length - positive - negative} {articles.length - positive - negative === 1 ? "neutra" : "neutras"} · {negative} {negative === 1 ? "pessimista" : "pessimistas"}</span>} flush>
+        <Pane id="feed-noticias" icon="headlines" title="Feed de notícias" className="span-12" meta={<span role="status" aria-live="polite">{visible.length} de {articles.length} após filtros · {positive} {positive === 1 ? "otimista" : "otimistas"} · {articles.length - positive - negative} {articles.length - positive - negative === 1 ? "neutra" : "neutras"} · {negative} {negative === 1 ? "pessimista" : "pessimistas"}</span>} flush>
           <div className="news-filters">
             <h3>Filtrar notícias</h3>
             <div className="news-filter-fields">
@@ -255,7 +256,7 @@ export default function NewsPage() {
               <label>Intensidade<select value={filters.intensity} onChange={event => changeFilter("intensity", event.target.value)}><option>Todos</option>{intensityLevels.filter(level => level !== "Evidência limitada" || filters.intensity === level || snapshot.articles.some(article => !article.is_jev)).map(level => <option key={level}>{level}</option>)}</select></label>
             </div>
             {activeFilters.length > 0 && <div className="filter-chips" aria-label="Filtros ativos">
-              {activeFilters.map(key => <button type="button" className="chip" key={key} aria-label={`Remover filtro ${filterNames[key]}: ${filters[key]}`} onClick={() => changeFilter(key, initialFilters[key])}>{filterNames[key]}: {filters[key]} <span aria-hidden="true">×</span></button>)}
+              {activeFilters.map(key => <button type="button" className="chip" key={key} aria-label={`Remover filtro ${filterNames[key]}: ${filters[key]}`} onClick={() => changeFilter(key, initialFilters[key])}>{filterNames[key]}: {filters[key]} <Icon name="close" size={14} /></button>)}
               <button type="button" onClick={clearFilters}>Limpar filtros</button>
             </div>}
             <p className="param-hint">A nota e os gráficos usam a amostra completa. Os filtros se aplicam à lista de notícias.</p>

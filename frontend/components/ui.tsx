@@ -1,5 +1,6 @@
 "use client";
 
+import { Icon, type IconName } from "./Icon";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { download } from "../lib/api";
 import { formatCompactValue, formatPercent, formatValue, missingValue } from "../lib/formatting";
@@ -87,14 +88,15 @@ export function useMedia(query: string): boolean {
 }
 
 /** A titled tile of the desk grid. On narrow screens the title bar collapses and expands the body. The collapsed state is driven in CSS through `data-narrow-collapsed` / `data-open`, so the first mobile paint is already collapsed, and the body stays mounted so observers inside it still attach. */
-export function Pane({ title, meta, actions, children, className, area, id, flush = false, narrowCollapsed = false }: { title: ReactNode; meta?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; area?: string; id?: string; flush?: boolean; narrowCollapsed?: boolean }) {
+export function Pane({ title, icon, meta, actions, children, className, area, id, flush = false, narrowCollapsed = false }: { title: ReactNode; icon?: IconName; meta?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; area?: string; id?: string; flush?: boolean; narrowCollapsed?: boolean }) {
   const titleId = useId();
+  const heading = <>{icon && <Icon name={icon} />}{title}</>;
   const narrow = useMedia("(max-width: 900px)");
   const [open, setOpen] = useState(!narrowCollapsed);
   useEffect(() => setOpen(!narrowCollapsed), [narrowCollapsed]);
   return <section id={id} className={`pane${className ? ` ${className}` : ""}`} style={area ? { gridArea: area } : undefined} aria-labelledby={titleId} data-narrow-collapsed={narrowCollapsed ? "true" : undefined} data-open={open ? "true" : "false"}>
     <header className="pane-bar">
-      <h2 id={titleId}>{narrow ? <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}><span aria-hidden="true" className="pane-caret">{open ? "▾" : "▸"}</span>{title}</button> : title}</h2>
+      <h2 id={titleId} className={icon ? "has-icon" : undefined}>{narrow ? <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}><span className="pane-caret"><Icon name="chevron" size={13} /></span>{heading}</button> : heading}</h2>
       {meta && <span className="pane-meta">{meta}</span>}
       {actions && <div className="pane-actions">{actions}</div>}
     </header>
@@ -242,9 +244,9 @@ export function Table<T extends object>({ columns, rows, rowKey = "ticker", capt
     })}</tr>;
   })}</tbody></table></ScrollX></>;
 }
-const noticeGlyphs: Record<Signal, string> = { positive: "✓", negative: "✕", warning: "!", neutral: "•", info: "i" };
+const noticeGlyphs: Record<Signal, IconName> = { positive: "check", negative: "error", warning: "warning", neutral: "info", info: "info" };
 export function Notice({ children, tone = "info" }: { children: ReactNode; tone?: Signal }) {
-  return <div className={`note is-${tone}`} role={tone === "negative" ? "alert" : undefined}><b className="note-glyph" aria-hidden="true">{noticeGlyphs[tone]}</b><div className="note-body">{children}</div></div>;
+  return <div className={`note is-${tone}`} role={tone === "negative" ? "alert" : undefined}><b className="note-glyph" aria-hidden="true"><Icon name={noticeGlyphs[tone]} size={15} /></b><div className="note-body">{children}</div></div>;
 }
 export function Loading({ children }: { children?: ReactNode }) {
   return <div className="load" role="status" aria-live="polite"><span className="loading-ring" aria-hidden="true" /><p>{children ?? "Carregando dados para a análise."}</p></div>;
@@ -252,7 +254,7 @@ export function Loading({ children }: { children?: ReactNode }) {
 /** A previous result kept on screen while the next analysis runs: the bar names the stale reason and offers the one action that refreshes it. */
 export function StaleBar({ message, actionLabel, onAction, busy }: { message: string; actionLabel?: string; onAction?: () => void; busy?: boolean }) {
   return <div className="stale-bar">
-    {busy ? <span className="loading-ring" aria-hidden="true" /> : <span className="stale-bar-glyph" aria-hidden="true">↻</span>}
+    {busy ? <span className="loading-ring" aria-hidden="true" /> : <span className="stale-bar-glyph" aria-hidden="true"><Icon name="refresh" /></span>}
     <p role="status" aria-live="polite">{message}</p>
     {actionLabel && onAction && <button type="button" className="stale-action" onClick={onAction} disabled={busy}>{actionLabel}</button>}
   </div>;
@@ -269,5 +271,5 @@ export function ExportButton({ path, children }: { path: string; children: React
     try { await download(path); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }
   }
-  return <><button type="button" disabled={busy} onClick={exportFile}>{children}</button>{error && <Notice tone="negative">{error}</Notice>}</>;
+  return <><button type="button" disabled={busy} onClick={exportFile}><Icon name="download" size={14} />{children}</button>{error && <Notice tone="negative">{error}</Notice>}</>;
 }
