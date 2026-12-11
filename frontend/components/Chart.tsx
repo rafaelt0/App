@@ -192,6 +192,26 @@ export default function Chart({ figure, title, height: fixedHeight }: { figure: 
       const family = getComputedStyle(element).fontFamily;
       const plotConfig: Partial<Plotly.Config> = {
         responsive: false, displaylogo: false, scrollZoom: false,
+        locale: "pt-BR",
+        locales: {
+          "pt-BR": {
+            dictionary: {
+              "Download plot as a PNG": "Baixar gráfico em PNG",
+              Pan: "Mover",
+              "Zoom in": "Ampliar",
+              "Zoom out": "Reduzir",
+              Autoscale: "Ajustar escala",
+              "Reset axes": "Restaurar eixos",
+            },
+            format: {
+              months: ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"],
+              shortMonths: ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"],
+              days: ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"],
+              shortDays: ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"],
+              date: "%d/%m/%Y",
+            },
+          },
+        },
         modeBarButtons: [
           ["toImage"],
           ["zoom2d", "pan2d"],

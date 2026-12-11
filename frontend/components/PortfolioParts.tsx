@@ -123,7 +123,8 @@ export function WeightList({ weights, selection }: { weights: PortfolioResult["w
 
 /** Strategy, allocation and sample of the run, as short facts for a pane title bar. */
 export function runFacts(result: PortfolioResult): string[] {
-  return [result.mode, result.allocation_label, `${result.sample.selected_count} ativos`, `${result.sample.count.toLocaleString("pt-BR")} retornos diários (${period(result.sample)})`];
+  const strategy = result.strategy === "markowitz" ? [result.mode, result.allocation_label] : [result.mode];
+  return [...strategy, `${result.sample.selected_count} ativos`, `${result.sample.count.toLocaleString("pt-BR")} retornos diários (${period(result.sample)})`];
 }
 
 export function MonthlyReturns({ rows }: { rows: PortfolioResult["monthly_returns"] }) {
