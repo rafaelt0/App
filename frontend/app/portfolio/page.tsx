@@ -1,5 +1,6 @@
 "use client";
 
+import { Icon } from "../../components/Icon";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp, type SelectionUpdate } from "../../components/AppProvider";
@@ -320,7 +321,7 @@ export default function PortfolioPage() {
   const recap = [windowLabels[windowChoice] ?? `${inputs.lookback_days} dias`, strategyShort[inputs.strategy], formatValue(inputs.capital, "money", 2)].join(" · ");
 
   return <div className="desk desk-split">
-    <Pane title="Montar carteira" className="pane-params" meta={folded && narrow ? recap : `${count}/${MAX_SELECTION} ativos`} narrowCollapsed={folded}>
+    <Pane icon="settings" title="Montar carteira" className="pane-params" meta={folded && narrow ? recap : `${count}/${MAX_SELECTION} ativos`} narrowCollapsed={folded}>
       <div className="param-group">
         <StockPicker
           selection={session.selection}
@@ -342,7 +343,7 @@ export default function PortfolioPage() {
         />
         {count ? <ol className="asset-list">{session.selection.map((ticker, index) => <li key={ticker} data-market={shareStep(ticker) < 1 ? "TD" : undefined}>
           <i className="swatch" style={{ background: tickerColor(index) }} aria-hidden="true" /><b>{ticker}</b><span>{companies.get(ticker) ?? "Nome indisponível"}</span>
-          <button type="button" className="icon-btn" disabled={selectionBusy || busy} aria-label={`Remover ${ticker}`} onClick={() => void changeSelection(current => current.filter(item => item !== ticker))}>×</button>
+          <button type="button" className="icon-btn" disabled={selectionBusy || busy} aria-label={`Remover ${ticker}`} onClick={() => void changeSelection(current => current.filter(item => item !== ticker))}><Icon name="close" size={14} /></button>
         </li>)}</ol> : null}
         {count < 2 && <p className="pane-lead">{count ? "Adicione mais um ativo para calcular a carteira." : "Adicione pelo menos dois ativos para calcular a carteira."}</p>}
         {count >= MAX_SELECTION && <p className="param-hint">Remova um ativo para adicionar outro.</p>}
@@ -408,7 +409,7 @@ export default function PortfolioPage() {
         }}>{busy || selectionBusy || stressBusy ? "Tentando…" : "Tentar novamente"}</button>}</Notice>}
         {invalidResult && <Notice tone="warning">Parâmetros fora dos limites. O resultado anterior fica oculto até que sejam corrigidos.</Notice>}
       </div>}
-      {!activeResult && <Pane title="Resultado da carteira" className="span-12">
+      {!activeResult && <Pane icon="results" title="Resultado da carteira" className="span-12">
         {busy ? <ElapsedLoading>Baixando cotações e calculando alocação, risco e retorno…</ElapsedLoading> : <>
           <Idle>Veja aqui a composição, o retorno e o risco depois de calcular a carteira.</Idle>
           <details className="disclosure" open><summary>Prévia dos resultados</summary><div className="board is-preview"><PortfolioPreview /></div></details>
@@ -423,7 +424,7 @@ export default function PortfolioPage() {
           </div>}
           {narrow && <nav className="span-12" aria-label="Seções do resultado"><ul className="jump-strip">{sections.map(([id, label]) => <li key={id}><a href={`#${id}`}>{label}</a></li>)}</ul></nav>}
           {activeResult.warnings.length > 0 && <div className="span-12 board-notes">{activeResult.warnings.map((warning, index) => <Notice tone="warning" key={index}>{warning}</Notice>)}</div>}
-          <Pane id="pf-resumo" title="Resumo de desempenho" className="span-12" meta={runFacts(activeResult).join(" · ")}>
+          <Pane id="pf-resumo" icon="results" title="Resumo de desempenho" className="span-12" meta={runFacts(activeResult).join(" · ")}>
             <Metrics size="lg" items={core.map(([key, label, unit]) => ({ label, value: activeResult.metrics[key], unit, signed: key === "total_return", ...(key === "total_return" ? {} : { status: activeResult.metric_signal[key], classification: activeResult.metric_status[key] }), help: activeResult.metric_help[key], trend: key === "total_return" ? valueTrend(activeResult) : undefined }))} />
             {activeResult.benchmark_available ? <Metrics items={extra.map(([key, label, unit]) => ({ label, value: activeResult.metrics[key], unit, signed: key === "annual_return" || key === "annual_alpha", help: activeResult.metric_help[key] }))} />
               : <Notice>Comparação com o Ibovespa indisponível. Use “Buscar preços novamente” para tentar carregar o índice.</Notice>}

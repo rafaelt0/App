@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import Link from "next/link";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp, type SelectionUpdate } from "./AppProvider";
@@ -75,7 +76,7 @@ function PortfolioSetup() {
           <i className="swatch" style={{ background: tickerColor(index) }} aria-hidden="true" />
           <b>{ticker}</b><span>{stock?.company ?? "Nome indisponível"}</span>
           <button type="button" className="icon-btn" disabled={!!pending} aria-label={`Remover ${ticker}`}
-            onClick={() => changeSelection(current => current.filter(item => item !== ticker))}>×</button>
+            onClick={() => changeSelection(current => current.filter(item => item !== ticker))}><Icon name="close" size={14} /></button>
         </li>;
       })}
     </ul>}

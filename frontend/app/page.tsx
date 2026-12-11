@@ -301,7 +301,7 @@ export default function HomePage() {
           busy={busy}
         />
         <div className="is-stale" aria-busy={busy || undefined}><HomeResults ready={{ ...previous, enrichment: undefined }} selection={previous.requested_tickers} /></div>
-      </> : <Pane title="Resultado da análise" className="pane-idle">
+      </> : <Pane icon="results" title="Resultado da análise" className="pane-idle">
         {busy ? <Loading>Buscando indicadores, comparação setorial e preços-alvo para {selection.join(", ")}…</Loading>
           : !analysisError && <Idle>Consulte os indicadores e os preços-alvo da seleção acima.</Idle>}
       </Pane>}
