@@ -2,27 +2,12 @@
 
 ## Atmosphere and identity
 
-B3Lab is a dark-first research terminal for Brazilian equities. It borrows its
-structure from professional terminals (Koyfin, TradingView, Bloomberg) and its
-finish from crafted product UIs (Linear, Vercel, Raycast): layered cool-neutral
-surfaces, hairline borders, one vivid indigo accent, IBM Plex Sans with precise
-tabular numerals, and IBM Plex Mono for tickers. The result should read as a
-serious analysis tool with a recognizable identity, not a marketing page.
-
-The app shell is a top command bar over a full-bleed desk. A 40px command
-bar (44px at 900px and below) carries the brand, the global search, the five
-views, the current selection, and the clock; a 24px market strip follows it;
-a compact 44px page header (40px at 900px and below) holds the page title
-inline with a rule-separated subtitle and its one action. Chrome above the
-first pane is therefore 108px on every route, and the desk below it fills the
-rest of the viewport edge to edge. Panes are square tiles that abut on a 1px
-`--line` gap, so the desk reads as one terminal frame rather than a set of
-cards. Headline numbers, ticker cards, criteria, and article cards sit on tile
-surfaces; prose, tables, and the primary task form stay on the canvas. The
-brand color marks primary actions, active state, focus, selection, the first
-chart series, and the activity line. Financial semantics use their own
-colors: green for gains, coral red for losses, and amber for warnings, always
-paired with a sign, glyph, or label.
+B3Lab is a dark research terminal for Brazilian equities. Graphite panes meet
+at one-pixel rules. IBM Plex Sans carries labels and prose. IBM Plex Mono
+aligns figures and identifies market symbols, function keys and timestamps.
+Indigo marks active controls, selections and the focal chart series. Amber
+identifies instruments and warnings. Signed price changes use green and coral
+with a direction glyph. Heatmap fills use darker shades for readable white text.
 
 Keep the B3Lab name, flask-and-candlestick mark, Brazilian Portuguese copy, and
 current financial behavior. Bundle fonts locally. Do not add gradients, glow,
@@ -47,38 +32,34 @@ surface.
 
 | Role | Token | Value | Use |
 |---|---|---|---|
-| App background | `--surface-app` | `#0A0B0F` | Command bar and page behind the desk mosaic |
-| Canvas | `--surface-canvas` | `#0F1116` | Panes, tables, charts |
-| Input well | `--surface-input` | `#0B0C10` | Text inputs and selects |
-| Mobile navigation | `--sidebar-bg` | `#0A0B0F` | Mobile menu drawer and command header |
-| Tile | `--surface-panel` | `#15171D` | Metric tiles, ticker cards, criteria, table headers |
-| Grouped surface | `--surface-muted` | `#1B1E25` | Buttons, chips, badges |
-| Raised surface | `--surface-raised` | `#23262F` | Menus, palette, tooltips, button hover, meter tracks |
-| Primary text | `--text-primary` | `#F3F5F9` | Headings, body copy, and values |
-| Supporting text | `--text-secondary` | `#C5CAD6` | Labels and supporting copy |
-| Muted text | `--text-muted` | `#9AA2B4` | Captions, metadata, tile labels |
-| Subtle rule | `--border-subtle` | `rgb(255 255 255 / .055)` | Table rows and in-tile dividers |
-| Default border | `--border-default` | `rgb(255 255 255 / .085)` | Tile, table, and frame borders |
-| Hover border | `--border-hover` | `rgb(255 255 255 / .14)` | Hovered tiles, secondary buttons |
-| Strong border | `--border-strong` | `#5E687E` | Input and control outlines (3:1) |
-| Hairline highlight | `--highlight` | `inset 0 1px 0 rgb(255 255 255 / .04)` | Top edge of tiles; `--highlight-strong` for overlays |
-| Brand | `--brand-primary` | `#8B93FF` | Primary actions, active state, focus, first series |
-| Brand tint | `--brand-tint` | `rgb(139 147 255 / .13)` | Selected rows, active criteria, chips |
-| Supporting data | `--brand-secondary` | `#4CC9F0` | Benchmarks, info alerts, neutral sentiment |
-| Warning / return | `--brand-accent` | `#F5B544` | Caution and return semantics, favorite star |
-| Negative / risk | `--brand-danger` | `#F2757A` | Loss, risk, and errors |
+| App background | `--surface-app` | `#060709` | Command bar and page behind the desk mosaic |
+| Canvas | `--surface-canvas` | `#0C0E12` | Panes, tables, charts |
+| Input well | `--surface-input` | `#07090C` | Text inputs and selects |
+| Mobile navigation | `--sidebar-bg` | `#060709` | Mobile menu drawer and command header |
+| Tile | `--surface-panel` | `#16191F` | Metric tiles, ticker cards, criteria, table headers |
+| Grouped surface | `--surface-muted` | `#1D2129` | Buttons, chips, badges |
+| Raised surface | `--surface-raised` | `#272C36` | Menus, palette, tooltips, button hover, meter tracks |
+| Primary text | `--text-primary` | `#F3F5FA` | Headings, body copy, and values |
+| Supporting text | `--text-secondary` | `#C8CED9` | Labels and supporting copy |
+| Muted text | `--text-muted` | `#9BA6B8` | Captions, metadata, tile labels |
+| Subtle rule | `--border-subtle` | `rgb(210 220 240 / .07)` | Table rows and in-tile dividers |
+| Default border | `--border-default` | `rgb(210 220 240 / .11)` | Tile, table, and frame borders |
+| Hover border | `--border-hover` | `rgb(210 220 240 / .18)` | Hovered tiles, secondary buttons |
+| Strong border | `--border-strong` | `#626D80` | Input and control outlines (3:1) |
+| Hairline highlight | `--highlight` | `none` | Flat surfaces, including overlays |
+| Brand | `--brand-primary` | `#949BFF` | Primary actions, active state, focus, first series |
+| Brand tint | `--brand-tint` | `rgb(148 155 255 / .15)` | Selected rows, active criteria, chips |
+| Supporting data | `--brand-secondary` | `#62CAFF` | Benchmarks, info alerts, neutral sentiment |
+| Warning / return | `--brand-accent` | `#FFBB57` | Market symbols, warnings, returns and favorites |
+| Negative / risk | `--brand-danger` | `#FF747F` | Loss, risk, and errors |
 | Guidance | `--brand-info` | `#E879C6` | Categorical and exploratory emphasis |
-| Positive | `--brand-positive` | `#3ECF8E` | Gains, favorable and healthy states |
+| Positive | `--brand-positive` | `#35DBA0` | Gains, favorable and healthy states |
 | Semantic tints | `--positive-tint`, `--danger-tint`, `--accent-tint`, `--secondary-tint` | hue at 12% | Status pills and delta chips |
-| Text on primary | `--text-on-primary` | `#0E1015` | Text on indigo-filled actions |
+| Text on primary | `--text-on-primary` | `#060709` | Text on indigo-filled actions |
 
-Separators are translucent white so they read the same on every surface; any
-outline that identifies a control keeps the opaque `--border-strong`. Muted
-text stays at least 5.9:1 on the raised surface and every accent is at least
-5.1:1 on it. Status colors are always paired with a sign, glyph, or label.
-Never use `--brand-primary` to mean "positive"; use `--brand-positive` /
-`CHART_POSITIVE`. Green and coral are hard to separate under deuteranopia, so
-gains and losses always print their sign and an arrow or check.
+Separators are translucent on individual surfaces. The desk uses opaque rules
+between panes. Keep control outlines distinct and pair status colors with text
+or a glyph.
 
 ### Indigo ramp
 
@@ -88,45 +69,38 @@ components so primary states and selected surfaces share the same shades.
 
 | Token | Value | Current role |
 |---|---|---|
-| `--indigo-50` | `#F1F2FF` | Lightest shade |
-| `--indigo-100` | `#E1E3FF` | Light shade |
-| `--indigo-200` | `#BEC3FF` | Light shade |
-| `--indigo-300` | `#A8AFFF` | `--brand-primary-hover` |
-| `--indigo-400` | `#8B93FF` | `--brand-primary` |
-| `--indigo-500` | `#7078E8` | `--brand-primary-active`, pressed primary actions |
-| `--indigo-600` | `#565FC8` | Dark shade |
-| `--indigo-700` | `#444CA3` | `--brand-primary-border`, decorative icon borders |
-| `--indigo-800` | `#343B78` | Dark shade |
-| `--indigo-900` | `#282E57` | Dark shade |
-| `--indigo-950` | `#252A41` | `--brand-primary-surface`, selected control backgrounds |
+| `--indigo-50` | `#F2F1FF` | Lightest shade |
+| `--indigo-100` | `#E2E0FF` | Light shade |
+| `--indigo-200` | `#C2BEFF` | Light shade |
+| `--indigo-300` | `#B6BBFF` | `--brand-primary-hover` |
+| `--indigo-400` | `#949BFF` | `--brand-primary` |
+| `--indigo-500` | `#777FF3` | `--brand-primary-active`, pressed primary actions |
+| `--indigo-600` | `#554ED6` | Dark shade |
+| `--indigo-700` | `#4954B5` | `--brand-primary-border`, decorative icon borders |
+| `--indigo-800` | `#36328A` | Dark shade |
+| `--indigo-900` | `#272561` | Dark shade |
+| `--indigo-950` | `#222849` | `--brand-primary-surface`, selected control backgrounds |
 
-Primary buttons and links use `--text-on-primary` in their default, hover,
-and pressed states. Their text contrast is 6.99:1, 9.28:1, and 5.02:1,
-respectively. Indigo icons on the selected surface have 5.19:1 contrast.
-Keep input outlines and focus rings on `--brand-primary`. The darker ramp
-shades are fills and decorative borders; check contrast before using them
-for text or control outlines. Keep selection labels, borders, and
-`aria-current` or `aria-pressed` alongside the selected background.
+Primary actions use `--text-on-primary`. Pair active states with a visible
+edge, label or glyph and the appropriate ARIA attribute.
 
 ## Typography
 
 | Role | Font | Size | Weight | Line height |
 |---|---|---|---:|---:|
 | Page title | IBM Plex Sans | `clamp(26px–32px)`, −0.024em | 600 | 1.15 |
-| Page title (compact header) | IBM Plex Sans | 20px desktop / 17px mobile, −0.012em | 600 | 1.2 |
+| Page title (compact header) | IBM Plex Sans | 18px desktop / 17px mobile, −0.012em | 600 | 1.2 |
 | Section heading | IBM Plex Sans | 17–19px, −0.012em | 550 | 1.3 |
 | Body | IBM Plex Sans | 14–16px | 400 | 1.5 |
 | Labels | IBM Plex Sans | 12.5–13px | 500 | 1.4 |
-| Headline values | IBM Plex Sans, `--numeric` | 26–36px, −0.022em | 500 | 1.1 |
-| Table values | IBM Plex Sans, `--numeric` | 13.5px | 400 | 1.4 |
+| Headline values | IBM Plex Mono, `--numeric` | 24px, −0.022em | 500 | 1.1 |
+| Table values | IBM Plex Mono, `--numeric` | 11–12px | 400 | 1.4 |
 | Tickers, kbd, formulas | IBM Plex Mono | 11–13px, +0.02em | 500–600 | 1 |
 
 IBM Plex Sans (variable, 400–700) and IBM Plex Mono (400, 500, 600) live in
-`frontend/app/fonts/` and load through `next/font/local`. Numbers use
-`--numeric` (`tabular-nums lining-nums slashed-zero`), never monospace, so
-tables stay dense. Mono is reserved for tickers, keyboard hints, formulas, and
-chart value tags. Units are demoted: `ValueText` sets `R$`, `%`, and `×` at
-0.62em in muted text so the figure reads first while the unit stays explicit.
+`frontend/app/fonts/` and load through `next/font/local`. Financial values use tabular figures. Tables, the tape and large metrics use
+Plex Mono. Supporting copy and smaller metrics use Plex Sans.
+
 Preserve existing Portuguese strings. New labels use sentence case; no
 all-caps eyebrows.
 
@@ -181,33 +155,16 @@ grows to `minmax(340px, 440px)`, the split parameter pane to
 rhythm while explicit `.span-3`, `.span-4`, `.span-8`, `.span-9`, and
 `.span-12` keep their weight.
 
-The shell is a sticky top command bar, not a sidebar. The 40px bar (44px at
-900px and below) holds the brand, the global search, the five views, the
-current ticker selection, and an `HH:MM` clock; the selection collapses into a
-Menu drawer sheet on narrow screens. A 24px market strip sticks directly
-under it, and a 2px indigo activity line runs along the command bar's bottom
-edge while any API request is in flight. A compact 44px page header (40px at
-900px and below) follows in the document flow — it never sticks — with the
-20px title, a rule-separated subtitle (hidden below 900px), and the page
-action. Together they take 108px above the first pane on every route. At
-1200px and below all board spans become `span 12` so no pane is crushed.
-Each page uses the same shell:
+The command bar is 48px tall on desktop and 44px on mobile. The tape uses
+30px and the page heading uses 42px on desktop or 40px on mobile.
 
-- Fundamentos opens on a landing state while the selection is empty: a compact
-  hero (page icon, a 32–52px headline, one subtitle line) keeps the search above
-  the fold at 375×667 and 1280×720. Quick selections are logo tiles. On wide
-  workspaces the search sits beside a sector map, which is a 100% strip of the
-  largest sectors in the local B3 list with a counted legend whose rows select
-  that sector's most liquid stocks. Tiles for the other four pages follow. Once
-  anything is selected the standard page header returns and the search stays
-  mounted in place.
-- Fundamentos puts search and quick selections before source metadata. The task
-  uses the available width. Loaded results lead with ticker summary cards:
-  sector and subsector, quote, P/L, ROE, Dividend Yield, the sector synthesis,
-  and a star favorite toggle. One tab set follows with Visão geral (market data
-  and indicators), Saúde financeira, Comparação when more than one ticker is
-  analyzed, Preço-alvo, and Síntese. Results appear before the collapsed Setores
-  e favoritos and Como funciona disclosures.
+- Home shows the instrument monitor and heatmap side by side above 900px.
+  Above 1200px the macro and news rail sits to their right. Between 901px and
+  1200px it moves below the pair. On phones the map becomes a sector list.
+  A selection gives the analysis the full main column, with the map below.
+- Before a portfolio is calculated, Simulação shows labeled illustrations and
+  Notícias shows market headlines beside the portfolio setup.
+
 - Portfólio puts asset selection beside parameters on wide screens, then groups
   headline metrics with the allocation before the historical evidence.
 - Simulação puts parameters before the allocation in reading order and beside
@@ -221,10 +178,10 @@ Each page uses the same shell:
 
 | Token | Value | Use |
 |---|---:|---|
-| `--radius-sm` | 6px | Chips, badges, status pills, code |
-| `--radius-md` | 8px | Buttons, inputs, nav items, notices |
-| `--radius-lg` | 10px | Tiles, tables, chart panels, criteria |
-| `--radius-xl` | 12px | Ticker cards, palette, next step, free-standing containers |
+| `--radius-sm` | 2px | Chips, badges, status pills, code |
+| `--radius-md` | 3px | Buttons, inputs, nav items, notices |
+| `--radius-lg` | 4px | Tiles, tables, chart panels, criteria |
+| `--radius-xl` | 4px | Ticker cards, palette, next step, free-standing containers |
 | `--radius-pill` | 999px | Meters, removable filter chips, selection pill |
 
 Mosaic panes stay square. The desk draws its hairlines with a 1px `--line` gap
@@ -236,16 +193,9 @@ free-standing containers inside a pane.
 
 ### Page header
 
-One inline row, 44px tall (40px at 900px and below): the page title in 20px/600
-Sans (17px mobile), a 13px muted subtitle separated by a vertical rule and
-hidden below 900px, and the page action aligned to the right. The row ends in
-a subtle bottom rule and does not stick; only the command bar and the market
-strip do (on phones, only the 44px command bar sticks). Home keeps its larger
-landing headline while the selection is empty
-and returns to the compact header once anything is selected. The active
-navigation item uses a raised tint, primary text, an indigo icon, a 3px indigo
-edge marker, and `aria-current`. Decorative SVGs remain hidden from assistive
-technology.
+The page title and description share one row. Hide the description on mobile.
+Desktop navigation displays F1–F5 at 1280px and above and marks the active
+page with an indigo bottom edge and `aria-current`.
 
 ### Command search and shortcuts
 
@@ -264,8 +214,8 @@ underline or uppercase.
 
 ### Metrics and cards
 
-`Metrics` renders tiles: panel surface, 1px default border, 10px radius,
-hairline highlight, 14–16px padding, 12px grid gap. The label row is 12.5px
+`Metrics` renders tiles: panel surface, 1px default border, 4px radius and
+12px padding. The label row is 12.5px
 muted text; when an assessment is short (24 characters or fewer, no period) it
 becomes a status pill with a glyph (✓, ✕, !, i, •) on the semantic tint;
 longer help stays as a caption below. Values use `ValueText`. Optional
@@ -290,10 +240,10 @@ strip is never the only encoding.
 
 ### Controls
 
-Buttons: 44px minimum height, 8px radius, grouped surface with a hover-alpha
-border and the hairline highlight; hover raises the surface and strengthens
+Buttons: 44px minimum height, 3px radius, grouped surface with a fine
+border; hover raises the surface and strengthens
 the border. Primary buttons are indigo-filled with `--text-on-primary`, weight
-600, and an inset top highlight. Inputs use the darker input well with a
+600. Inputs use the darker input well with a
 strong border; hover lightens the border and focus turns it indigo. Tabs use an indigo 2px highlight. Keep
 visible labels, keyboard operation, and clear default, hover, focus, disabled,
 and error states.
@@ -366,8 +316,8 @@ indigo for the focal series, cyan for IBOVESPA, indigo bands for Monte Carlo
 percentiles (10% and 22% alpha), monochrome indigo trajectories, and the
 indigo sequential scale (`CHART_SEQUENTIAL`) instead of Viridis.
 
-Tables live in a bordered 10px-radius container that owns horizontal
-scrolling, with panel-colored headers in 12.5px muted text, 13.5px tabular
+Tables live in a scroll container that owns horizontal
+scrolling, with panel-colored headers in 12.5px muted text, monospaced
 values, subtle row rules, a white-tint hover, and selected rows in the brand
 tint with a 2px indigo edge. The Portfólio monthly returns table is a heatmap:
 cell tint scales with the move (green or coral, up to 38%) while the text
@@ -392,14 +342,9 @@ state and disable transitions, animations, and smooth scrolling.
 
 ## Surface treatment
 
-Elevation comes from lightness steps and hairlines, never from shadows: tiles
-use `--surface-panel`, a translucent border, and the 1px top highlight;
-overlays use `--surface-raised` and `--highlight-strong`. Primary buttons add
-a subtle inner bevel (inset highlights only). Mosaic panes are separated by a
-1px `--line` gap that exposes the desk background, so the terminal grid is
-drawn by the gap and no pane carries a `box-shadow`. Do not use drop shadows,
-gradients, glow, blur, or texture. Prose, tables, charts, and task forms stay
-on the canvas.
+Use differences in surface lightness and thin rules for separation. Pane
+headers use a graphite strip and a short indigo marker. Keep controls flat
+and panes square. Avoid gradients, glow, blur, shadows and texture.
 
 ## Accessibility and responsive checks
 

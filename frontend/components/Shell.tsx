@@ -30,10 +30,10 @@ export const tickerColor = (index: number) => comparisonColors[index % compariso
 
 type View = { key: string; href: string; label: string; title?: string; description: string; ready?: (session: Session) => boolean; requirement?: string };
 export const views: View[] = [
-  { key: "F1", href: "/", label: "Início", title: "Análise de ativos", description: "Fundamentos, múltiplos e cotações de ações B3, EUA, FIIs, REITs, títulos e ETFs." },
+  { key: "F1", href: "/", label: "Início", title: "Análise de ativos", description: "Cotações, fundamentos e comparação setorial" },
   { key: "F2", href: "/portfolio", label: "Carteira", description: "Otimização, alocação em cotas e desempenho histórico em reais.", ready: session => session.portfolio_ready, requirement: "Aguardando cálculo" },
   { key: "F3", href: "/simulacao", label: "Simulação", description: "Trajetórias de Monte Carlo e reamostragem histórica da carteira atual.", ready: session => session.simulation_ready, requirement: "Requer histórico da carteira" },
-  { key: "F4", href: "/noticias", label: "Notícias", description: "Feeds dos últimos 7 dias e leitura de tom textual dos ativos da carteira.", ready: session => session.portfolio_ready, requirement: "Requer carteira calculada" },
+  { key: "F4", href: "/noticias", label: "Notícias", description: "Mercado e cobertura da carteira nos últimos 7 dias.", ready: session => session.portfolio_ready, requirement: "Requer carteira calculada" },
   { key: "F5", href: "/screener", label: "Screener", title: "Screener de ativos", description: "Filtre ações B3, EUA, FIIs, REITs, títulos e ETFs por critérios objetivos." },
 ];
 
@@ -503,7 +503,6 @@ function SelectionChips({ onFlash }: { onFlash: (flash: Flash) => void }) {
         <i style={{ background: tickerColor(index) }} aria-hidden="true" />{ticker}
         <button type="button" aria-label={`Remover ${ticker}`} onClick={() => remove(ticker)}>×</button>
       </li>)}
-      {!selection.length && <li className="cmd-chips-empty">vazia · use a busca</li>}
     </ul>
     {hidden > 0 && <button type="button" className="cmd-more" aria-expanded={open} onClick={() => setOpen(value => !value)} aria-label={`Mais ${hidden} ${hidden === 1 ? "ativo" : "ativos"} na seleção`}>+{hidden}</button>}
     {open && <div className="tray" role="group" aria-label="Editar seleção">

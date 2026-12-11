@@ -1143,7 +1143,7 @@ export function PortfolioScene({
               <line x1="0" x2="300" y1="104" y2="104" stroke="#1d2229" />
               <path d={fan.outer} fill="rgb(139 147 255 / .1)" />
               <path d={fan.inner} fill="rgb(139 147 255 / .22)" />
-              <path d={fan.median} stroke="#8b93ff" strokeWidth="1.75" fill="none" />
+              <path d={fan.median} stroke="var(--brand-primary)" strokeWidth="1.75" fill="none" />
             </svg>
             <p className="tut-mini-note">Faixa clara P5–P95 · escura P25–P75 · linha em índigo mediana · tracejado capital inicial.</p>
           </div>

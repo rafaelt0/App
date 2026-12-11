@@ -115,7 +115,7 @@ export default function StockPicker({ selection, action, disabled, onChoose, onR
           aria-controls={expanded ? `${id}-matches` : undefined}
           aria-activedescendant={expanded && active >= 0 ? `${id}-option-${active}` : undefined}
           aria-keyshortcuts="/"
-          placeholder="Código, empresa ou lista, ex. PETR4, VALE3, AAPL, HGLG11, CDI"
+          placeholder="Código, empresa ou lista"
           value={picker.query}
           onFocus={openPicker}
           onClick={openPicker}

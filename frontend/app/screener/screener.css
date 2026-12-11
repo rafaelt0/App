@@ -37,7 +37,9 @@
 .scr-analyze:hover:not(:disabled) { background: var(--brand-tint); border-color: transparent; color: var(--brand-primary-hover); }
 @media (max-width: 900px), (pointer: coarse) { .scr-analyze { opacity: 1; } }
 .scr-mark { display: inline-block; width: 10px; color: var(--brand-primary); }
-.scr-ticker { font-family: var(--mono); font-weight: 600; letter-spacing: .02em; }
+.scr-grid th[aria-sort]:not([aria-sort="none"]), .scr-grid td[data-sorted] { color: var(--brand-primary-hover); background-color: var(--accent-dim); }
+.scr-grid tr.selected-row td[data-sorted] { background-color: var(--brand-primary-surface); }
+.scr-ticker { color: var(--brand-accent); font-family: var(--mono); font-weight: 600; letter-spacing: .02em; }
 @media (max-width: 900px) {
   .scr-scroll { height: auto; max-height: 70vh; }
   .scr-analyze { height: 44px; min-height: 44px; }

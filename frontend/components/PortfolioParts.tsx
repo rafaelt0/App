@@ -104,7 +104,7 @@ export function PortfolioRequired({ count, feature, title = "Calcule uma carteir
       </div>
       {allowSetup ? <PortfolioSetup /> : <Link className="button-link primary" href="/portfolio">{count >= 2 ? "Configurar carteira" : "Escolher ativos da carteira"} <span aria-hidden="true">→</span></Link>}
     </div>
-    {children}
+    <div className="workspace-evidence">{children}</div>
   </section>;
 }
 

@@ -21,29 +21,29 @@ and responsive behavior; this guide preserves the B3Lab identity and assets.
 
 The dark-first interface uses cool neutral dark surfaces and light text. A
 single indigo accent marks brand, primary actions, and active state; green,
-coral, and amber are reserved for financial semantics.
+coral and amber distinguish signed changes, market symbols and warnings.
 
 | Token | Hex | Use |
 |-------|-----|-----|
-| `--brand-primary` | `#8b93ff` | Primary action, active state, focus, first series |
-| `--brand-positive` | `#3ecf8e` | Gains, favorable and healthy states |
-| `--brand-secondary` | `#4cc9f0` | Supporting data, benchmarks, info |
-| `--brand-accent` | `#f5b544` | Warnings, yield, return metrics |
-| `--brand-danger` | `#f2757a` | Negative signal, errors, risk |
-| `--brand-info` | `#e879c6` | Categorical and exploratory emphasis |
-| `--surface-app` | `#0a0b0f` | Shell behind the inset frame |
-| `--surface-canvas` | `#0f1116` | Inset content frame |
-| `--sidebar-bg` | `#0a0b0f` | Sidebar, mobile header and menu |
-| `--surface-panel` | `#15171d` | Tiles, ticker cards, table headers |
-| `--surface-muted` | `#1b1e25` | Buttons, chips, badges |
-| `--surface-raised` | `#23262f` | Menus, palette, tooltips, hover |
-| `--border-default` | `rgb(255 255 255 / .085)` | Borders and dividers |
-| `--border-strong` | `#5e687e` | Input and control outlines |
-| `--text-primary` | `#f3f5f9` | Primary text |
-| `--text-secondary` | `#c5cad6` | Supporting copy and labels |
-| `--text-muted` | `#9aa2b4` | Captions and metadata |
+| `--brand-primary` | `#949BFF` | Primary action, active state, focus, first series |
+| `--brand-positive` | `#35DBA0` | Gains, favorable and healthy states |
+| `--brand-secondary` | `#62CAFF` | Supporting data, benchmarks, info |
+| `--brand-accent` | `#FFBB57` | Market symbols, warnings and returns |
+| `--brand-danger` | `#FF747F` | Negative signal, errors, risk |
+| `--brand-info` | `#E879C6` | Categorical and exploratory emphasis |
+| `--surface-app` | `#060709` | Shell behind the inset frame |
+| `--surface-canvas` | `#0C0E12` | Inset content frame |
+| `--sidebar-bg` | `#060709` | Sidebar, mobile header and menu |
+| `--surface-panel` | `#16191F` | Tiles, ticker cards, table headers |
+| `--surface-muted` | `#1D2129` | Buttons, chips, badges |
+| `--surface-raised` | `#272C36` | Menus, palette, tooltips, hover |
+| `--border-default` | `rgb(210 220 240 / .11)` | Borders and dividers |
+| `--border-strong` | `#626D80` | Input and control outlines |
+| `--text-primary` | `#F3F5FA` | Primary text |
+| `--text-secondary` | `#C8CED9` | Supporting copy and labels |
+| `--text-muted` | `#9BA6B8` | Captions and metadata |
 | `--chart-grid` | `#646e88` | Visible chart grid and axes |
-| `--text-on-primary` | `#0e1015` | Text on indigo-filled actions |
+| `--text-on-primary` | `#060709` | Text on indigo-filled actions |
 
 Color communicates hierarchy and state, never decoration alone. The shell is an
 inset frame on the darkest surface; headline tiles and ticker cards sit on
@@ -53,8 +53,7 @@ indicators. `DESIGN.md` lists the full surface ladder.
 
 All pages share the indigo accent; wayfinding comes from icon, title, and the active navigation link.
 
-The indigo ramp uses `--indigo-50` through `--indigo-950`, with the original
-`#8b93ff` at `--indigo-400`. Primary actions use `--brand-primary`,
+The indigo ramp uses `--indigo-50` through `--indigo-950`, with `#949BFF` at `--indigo-400`. Primary actions use `--brand-primary`,
 `--brand-primary-hover`, and `--brand-primary-active`. Selected backgrounds
 use `--brand-primary-surface`; decorative icon borders use
 `--brand-primary-border`. The [indigo ramp reference](../DESIGN.md#indigo-ramp)
@@ -67,14 +66,13 @@ lists every shade and its contrast constraints.
 | Page headings | IBM Plex Sans | 500 | clamp(26–32px) |
 | Section headings | IBM Plex Sans | 500 | 18–20px |
 | Body | IBM Plex Sans | 400 | 14–16px |
-| Financial values | IBM Plex Sans with tabular numerals | 500–650 | 14–30px |
+| Financial values | IBM Plex Mono and tabular Sans | 400–600 | 11–24px |
 | Tickers / kbd / code | IBM Plex Mono | 400–600 | 11–13px |
 | Labels | IBM Plex Sans | 500–600 | 13px, sentence case |
 
 IBM Plex Sans and IBM Plex Mono are bundled in `frontend/app/fonts/` and served
-locally through `next/font/local`. Charts inherit the interface font. Numbers
-stay in Plex Sans with tabular numerals; Plex Mono sets tickers, keyboard
-hints, formulas, and chart value tags.
+locally through `next/font/local`. Charts inherit the interface font. Plex Mono sets
+market symbols, table figures, headline metrics and keyboard hints.
 
 ## Icons (page set)
 

@@ -66,7 +66,7 @@ export default function ScreenerTable({ columns, rows, visibleCount, sort, onSor
         const isCompactMoney = column.unit === "money" && compactMoneyColumns.has(column.key);
         const fullValue = formatValue(row[column.key], column.unit, isCompactMoney ? 2 : column.digits, currency);
         const shown = isCompactMoney ? formatCompactValue(row[column.key], column.unit, 1, currency) : fullValue;
-        return <td key={column.key} data-label={column.label} className={column.key === "setor" ? "ell" : "num"} title={shown !== fullValue ? fullValue : undefined} aria-label={shown !== fullValue ? `${column.label}: ${fullValue}` : undefined}>{shown}</td>;
+        return <td key={column.key} data-sorted={sort.field === column.key || undefined} data-label={column.label} className={column.key === "setor" ? "ell" : "num"} title={shown !== fullValue ? fullValue : undefined} aria-label={shown !== fullValue ? `${column.label}: ${fullValue}` : undefined}>{shown}</td>;
       })}
     </tr>;
   })}</tbody></table>;

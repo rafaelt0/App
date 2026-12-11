@@ -7,6 +7,8 @@ import { useApp } from "../../components/AppProvider";
 import { formatBrasilia, formatPercent, formatValue, Loading, Metrics, Notice, Pane, relativeAge, Table } from "../../components/ui";
 import { tickerColor } from "../../components/Shell";
 import { ElapsedLoading, PortfolioRequired } from "../../components/PortfolioParts";
+import { Headlines } from "../HomeBoard";
+import "../home.css";
 import "./news.css";
 import { api } from "../../lib/api";
 import { getRevisionCache, setRevisionCache } from "../../lib/clientCache";
@@ -189,6 +191,7 @@ export default function NewsPage() {
     {error && <Notice tone="negative">{error}</Notice>}
     <PortfolioRequired count={session?.selection.length ?? 0} feature="acompanhar as notícias dos ativos" allowSetup={!!session && !session.restored}>
       {error && session?.restored && <button type="button" onClick={() => setRestoreKey(key => key + 1)}>Tentar carregar novamente</button>}
+      <Headlines />
       <details className="disclosure"><summary>Ver exemplo de lista de notícias</summary>
         <div className="example">{examples.map(([time, title, tone]) => <div className="feed-row is-example" key={time}><time>{time}</time><span className="feed-tickers">ABCD3</span><span className={`feed-tone is-${tone}`}>{tone === "positive" ? "Otimista" : tone === "negative" ? "Pessimista" : "Neutro"}</span><span className="feed-score">—</span><div className="feed-body"><h3>{title}</h3></div></div>)}
           <p>Cada notícia traz horário, ativos citados, avaliação do tom e link para a fonte.</p></div>

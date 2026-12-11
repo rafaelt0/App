@@ -24,7 +24,7 @@
 }
 
 .monitor th:first-child, .monitor td:first-child { padding-left: 10px; }
-.monitor .tk { font-weight: 600; }
+.monitor .tk { font-weight: 600; color: var(--brand-accent); }
 .monitor th, .monitor td { padding: 0 6px; }
 .monitor .ell { max-width: 116px; }
 .monitor tbody .ell { max-width: 260px; }
@@ -74,20 +74,20 @@
 .hm-head { position: absolute; inset: 0 0 auto; display: block; height: 16px; padding: 0 4px; overflow: hidden; border: 0; border-radius: 0; background: transparent; color: var(--text-2); font: 500 10.5px/16px var(--sans); letter-spacing: 0; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 button.hm-head:hover:not(:disabled) { color: var(--brand-primary); border: 0; }
 button.hm-head:disabled { border: 0; color: var(--text-3); opacity: 1; }
-.pane-sectors { --hm-neg: var(--brand-danger); --hm-pos: var(--brand-positive); --hm-flat: #222D40; }
+.pane-sectors { --hm-neg: #BA3048; --hm-pos: #087957; --hm-flat: #292F3A; }
 .pane-sectors .pane-body > .pane-foot { padding: 0 10px 6px; }
-.hm-block { position: absolute; display: grid; place-items: center; height: auto; padding: 0; overflow: hidden; border: 1.5px solid var(--bg); border-radius: 4px; background: var(--surface-panel); box-shadow: none; color: var(--text-primary); font: 600 10.5px/1.15 var(--sans); font-variant-numeric: var(--numeric); letter-spacing: 0; }
-.pane-sectors .hm-block[data-tone="0"] { background: var(--hm-flat); }
-.pane-sectors .hm-block[data-tone="-1"] { background: color-mix(in oklab, var(--hm-neg) 40%, var(--hm-flat)); }
-.pane-sectors .hm-block[data-tone="-2"] { background: color-mix(in oklab, var(--hm-neg) 60%, var(--hm-flat)); }
-.pane-sectors .hm-block[data-tone="-3"] { background: color-mix(in oklab, var(--hm-neg) 80%, var(--hm-flat)); }
-.pane-sectors .hm-block[data-tone="-4"] { background: var(--hm-neg); }
-.pane-sectors .hm-block[data-tone="1"] { background: color-mix(in oklab, var(--hm-pos) 40%, var(--hm-flat)); }
-.pane-sectors .hm-block[data-tone="2"] { background: color-mix(in oklab, var(--hm-pos) 60%, var(--hm-flat)); }
-.pane-sectors .hm-block[data-tone="3"] { background: color-mix(in oklab, var(--hm-pos) 80%, var(--hm-flat)); }
-.pane-sectors .hm-block[data-tone="4"] { background: var(--hm-pos); }
+.hm-block { position: absolute; display: grid; place-items: center; height: auto; padding: 0; overflow: hidden; border: 1px solid var(--bg); border-radius: 0; background: var(--surface-panel); box-shadow: none; color: var(--text-primary); font: 600 10.5px/1.15 var(--sans); font-variant-numeric: var(--numeric); letter-spacing: 0; }
+.pane-sectors [data-tone="0"] { background: var(--hm-flat); }
+.pane-sectors [data-tone="-1"] { background: color-mix(in oklab, var(--hm-neg) 40%, var(--hm-flat)); }
+.pane-sectors [data-tone="-2"] { background: color-mix(in oklab, var(--hm-neg) 60%, var(--hm-flat)); }
+.pane-sectors [data-tone="-3"] { background: color-mix(in oklab, var(--hm-neg) 80%, var(--hm-flat)); }
+.pane-sectors [data-tone="-4"] { background: var(--hm-neg); }
+.pane-sectors [data-tone="1"] { background: color-mix(in oklab, var(--hm-pos) 40%, var(--hm-flat)); }
+.pane-sectors [data-tone="2"] { background: color-mix(in oklab, var(--hm-pos) 60%, var(--hm-flat)); }
+.pane-sectors [data-tone="3"] { background: color-mix(in oklab, var(--hm-pos) 80%, var(--hm-flat)); }
+.pane-sectors [data-tone="4"] { background: var(--hm-pos); }
 /* No data: flat raised tile with a dashed hairline, never a hatched texture. */
-.pane-sectors .hm-block[data-tone="none"] { background: var(--surface-raised); border: 1px dashed var(--border-hover); color: var(--text-2); }
+.pane-sectors [data-tone="none"] { background: var(--surface-raised); border: 1px dashed var(--border-hover); color: var(--text-2); }
 .hm-block:hover:not(:disabled), .hm-block:focus-visible { z-index: 2; border-color: var(--brand-primary); color: var(--text-primary); outline: 0; }
 .hm-block:disabled { border-style: solid; color: var(--text-primary); cursor: default; opacity: 1; }
 .hm-block.is-selected { z-index: 1; outline: 2px solid var(--brand-primary); outline-offset: -2px; }
@@ -150,13 +150,18 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 .macro th:last-child, .macro td:last-child { padding-right: 12px; }
 
 .pane-news .pane-body { position: relative; min-height: 220px; }
-.heads-scroll { position: absolute; inset: 0 0 30px; overflow-y: auto; }
+.heads-scroll { position: absolute; inset: 0; overflow-y: auto; }
 .heads-section + .heads-section { border-top: 1px solid var(--border-default); }
 .heads-head { margin: 0; padding: 6px 10px 4px; color: var(--text-2); font: 600 12.5px/1.3 var(--sans); letter-spacing: 0; text-transform: none; }
 .heads { margin: 0; padding: 0; list-style: none; }
 .heads-empty { margin: 0; padding: 4px 10px 10px; color: var(--text-3); font: 12.5px/1.4 var(--sans); }
 .pane-news .load, .pane-news > .pane-body > .note { position: absolute; top: 0; left: 0; right: 0; }
-.pane-news .pane-foot { position: absolute; left: 0; right: 0; bottom: 0; border-top: 1px solid var(--border-subtle); background: var(--pane); }
+.pane-news .pane-foot { border-top: 1px solid var(--border-subtle); background: var(--pane); }
+@media (min-width: 901px) {
+  .pane-news .pane-body { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+  .pane-news .heads-scroll { position: relative; height: 0; min-height: 100%; }
+  .pane-news .pane-foot { grid-row: 2; }
+}
 .heads li { display: grid; grid-template-columns: 38px 36px minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 8px 14px; border-bottom: 1px solid var(--border-subtle); content-visibility: auto; contain-intrinsic-size: auto 40px; transition: background-color 150ms; }
 .heads li:hover { background: rgb(255 255 255 / .025); }
 .heads time { color: var(--text-3); font: 11px var(--mono); }
@@ -257,3 +262,48 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 @media (min-width: 1800px) {
   .desk-home { grid-template-columns: minmax(0, 1fr) minmax(340px, 440px); }
 }
+
+/* The monitor and map share the first screen until an analysis needs the full table. */
+@media (min-width: 1201px) {
+  .desk-home { grid-template-columns: minmax(0, 1fr) clamp(348px, 26vw, 440px); }
+}
+@media (min-width: 901px) and (max-width: 1200px) {
+  .desk-home:has(.home-main[data-overview="true"]) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
+  .home-main[data-overview="true"] + .home-rail { display: grid; grid-template-areas: "mac news"; grid-template-columns: 40% minmax(0, 1fr); }
+}
+@media (min-width: 901px) {
+  .home-main[data-overview="true"] {
+    display: grid;
+    grid-template-areas: "mon sec";
+    grid-template-columns: clamp(320px, 25vw, 425px) minmax(0, 1fr);
+  }
+  .home-main[data-overview="true"] .monitor-start-hints,
+  .monitor.is-quick .quick-detail, .monitor.is-quick .quick-action, .quick-identity > span { display: none; }
+  .monitor.is-quick { table-layout: fixed; }
+  .monitor.is-quick th:first-child { width: 39%; }
+  .monitor.is-quick th:last-child { width: 27%; }
+  .monitor.is-quick .row-btn { min-height: 22px; width: 100%; justify-content: flex-start; }
+  .monitor.is-quick .tk { overflow-wrap: anywhere; white-space: normal; }
+  .monitor.is-quick td.num { white-space: normal; overflow-wrap: anywhere; }
+  .quick-identity { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font: 11px/1.2 var(--sans); padding-bottom: 3px; }
+  .home-main[data-overview="true"] .monitor-start { padding: 10px; }
+  .quick-bar { padding: 0 8px 7px; }
+  .quick-cats { border: 0; background: transparent; padding: 0; }
+  .quick-cats button { padding: 0 8px; }
+  .pane-monitor .pane-body.is-flush > .pane-foot { margin-top: auto; border-top: 1px solid var(--line); }
+}
+.hm-controls label { min-width: 0; flex: 1 1 138px; }
+.hm-controls select { width: 100%; min-width: 0; padding-inline: 6px; }
+@media (max-width: 900px) { .hm-controls select { height: 44px; } }
+.hm-controls label:last-child { flex-grow: 1.4; }
+
+.pane-sectors .hm-head { background: var(--surface-muted); }
+.hm-body b { font-family: var(--mono); letter-spacing: -.035em; }
+.grid.macro th, .grid.macro td { padding: 3px 6px; }
+.grid.macro th:first-child { padding-left: 10px; }
+.grid.macro .num, .grid.macro .chg { font-size: 11px; }
+.grid.macro th { font-size: 12px; }
+.pane-macro .pane-body.is-flush > .pane-foot { padding: 7px 10px; border-top: 1px solid var(--line); }
+.heads time { color: var(--brand-accent); }
+.workspace-evidence .heads-title { font-size: 14px; }
+.workspace-evidence .heads li { padding-block: 12px; }
