@@ -253,3 +253,12 @@ describe("activity tracking", () => {
     }
   });
 });
+
+it("explains a plain-text rate limit and carries the retry delay through to the screener", async () => {
+  globalThis.fetch = async () => new Response("Too Many Requests", {
+    status: 429, headers: { "Retry-After": "30" },
+  });
+  await assert.rejects(api("/api/screener/query", {}), {
+    status: 429, message: "Muitas solicitações. Tente novamente em 30 s.",
+  });
+});

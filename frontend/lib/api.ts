@@ -84,6 +84,12 @@ async function request<T>(path: string, body?: unknown, method?: string): Promis
     let message = [502, 503, 504].includes(response.status)
       ? "O serviço está temporariamente indisponível. Tente novamente em instantes."
       : `Não foi possível concluir a solicitação (${response.status}).`;
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get("Retry-After"));
+      message = Number.isSafeInteger(seconds) && seconds > 0
+        ? `Muitas solicitações. Tente novamente em ${seconds} s.`
+        : "Muitas solicitações. Aguarde um momento e tente novamente.";
+    }
     try {
       const problem: { detail?: string | { msg: string }[]; message?: string } = await response.json();
       if (typeof problem.detail === "string") message = problem.detail;

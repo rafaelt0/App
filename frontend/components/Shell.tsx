@@ -6,7 +6,6 @@ import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { subscribeActivity } from "../lib/api";
 import { comparisonColors } from "../lib/home";
-import { screenerConfig } from "../lib/screener";
 import { ASSET_CLASS_FILTERS, assetBadge, clampActiveIndex, type PickerFilter } from "../lib/tickerSearch";
 import { useAssetPicker } from "../lib/useAssetPicker";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp, type Session, type Stock } from "./AppProvider";
@@ -549,7 +548,6 @@ export default function Shell({ children }: { children: ReactNode }) {
   /** Hover/focus intent: fetch the route chunk and warm read-only data, never server state. */
   const warmIntent = useCallback((href: string) => {
     router.prefetch(href);
-    if (href === "/screener") void screenerConfig().catch(() => {});
     if (href === "/portfolio" || href === "/simulacao") preloadPlotly();
   }, [router]);
   useEffect(() => { if (!isNavigating) setPendingHref(null); }, [isNavigating, pathname]);
