@@ -11,7 +11,8 @@ from pydantic import Field
 
 from backend.hot_cache import HotJsonCache
 from backend.serialization import StrictModel, clean_json
-from utils import l2_cache, market_strip as strip_module
+from backend.state import session
+from utils import db, l2_cache, market_strip as strip_module, market_tape
 from utils.assets import (
     TREASURY_TITLES,
     is_synthetic_fixed_income,
@@ -61,6 +62,44 @@ async def read_market_strip(request: Request):
         build=lambda: clean_json(market_strip()),
         extra_key=datetime.date.today().isoformat(),
     )
+
+
+class TapeConfigRequest(StrictModel):
+    items: list[str] = Field(max_length=market_tape.MAX_ITEMS)
+
+
+def _tape_items(uid: str) -> tuple[list[str], bool]:
+    saved = db.strip_get(uid)
+    return (list(market_tape.DEFAULT_ITEMS), True) if saved is None else (saved, saved == market_tape.DEFAULT_ITEMS)
+
+
+def _tape_config(uid: str) -> dict:
+    items, is_default = _tape_items(uid)
+    return {**market_tape.config_payload(items), "is_default": is_default}
+
+
+@router.get("/tape/config")
+def read_tape_config(request: Request):
+    return _tape_config(session(request).uid)
+
+
+@router.put("/tape/config")
+def save_tape_config(body: TapeConfigRequest, request: Request):
+    try:
+        items = market_tape.normalize_items(body.items)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    ctx = session(request)
+    if not db.strip_set(ctx.uid, items):
+        raise HTTPException(503, "Não foi possível salvar a faixa de cotações.")
+    return _tape_config(ctx.uid)
+
+
+@router.get("/tape")
+def read_tape(request: Request):
+    """The owner's ordered tape with live quotes shared per symbol across owners."""
+    items, _ = _tape_items(session(request).uid)
+    return clean_json(market_tape.build_tape(items))
 
 
 @router.get("/quotes")
