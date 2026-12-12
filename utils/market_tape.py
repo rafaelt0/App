@@ -39,9 +39,10 @@ CATALOG = tuple(_CURATED.values())
 DEFAULT_ITEMS = ["ibov", "SMAL11", "XFIX11", "usd", "spx", "brent", *STOCKS]
 _TICKER_NOTES = {entry[0]: entry[6] for entry in INDICES if entry[6] and entry[0] not in _CURATED}
 
-# A short lock guards the cache dict; the fetch lock serializes Yahoo I/O so fresh hits never wait on it.
+# A short lock guards the cache dict; symbols being fetched are tracked in _inflight so unrelated misses never queue behind one another.
 _lock = threading.Lock()
-_fetch_lock = threading.Lock()
+_inflight: dict[str, threading.Event] = {}
+FETCH_WAIT_SECONDS = 10
 _cache: dict[str, dict] = {}
 MAX_CACHED_SYMBOLS = 3000
 # Yahoo spells the dollar both ways; the catalog key wins.
@@ -67,7 +68,7 @@ def _canonical_symbol(symbol):
     return _SYMBOL_ALIASES.get(symbol, symbol)
 
 
-def _universe():
+def listed_universe():
     return set(get_listed_stocks()["Ticker"])
 
 
@@ -83,7 +84,7 @@ def resolve_item(item_id, universe=None):
                 "digits": digits, "note": note, "kind": "catalog"}
     ticker = normalize_ticker(item_id)
     if universe is None:
-        universe = _universe()
+        universe = listed_universe()
     if not ticker or ticker != str(item_id) or not is_valid_asset_ticker(ticker, universe):
         return None
     entry = EXTRA_ASSETS_BY_TICKER.get(ticker)
@@ -94,7 +95,7 @@ def resolve_item(item_id, universe=None):
             "currency": None, "digits": None, "note": _TICKER_NOTES.get(ticker), "kind": "ticker"}
 
 
-def normalize_items(raw_items):
+def normalize_items(raw_items, universe=None):
     """Canonical ids for a submitted list; ValueError carries a pt-BR message.
 
     A raw ticker that is a catalog symbol (USDBRL=X, ^BVSP, BTC-USD) becomes the
@@ -103,7 +104,8 @@ def normalize_items(raw_items):
     if len(raw_items) > MAX_ITEMS:
         raise ValueError(f"A faixa aceita no máximo {MAX_ITEMS} itens.")
     items, symbols = [], set()
-    universe = _universe() if raw_items else None
+    if universe is None and raw_items:
+        universe = listed_universe()
     for raw in raw_items:
         text = str(raw or "").strip()
         item_id = text if text in _CURATED else normalize_ticker(text)
@@ -121,8 +123,9 @@ def normalize_items(raw_items):
     return items
 
 
-def config_payload(items):
-    universe = _universe() if items else None
+def config_payload(items, universe=None):
+    if universe is None and items:
+        universe = listed_universe()
     resolved = [(item_id, resolve_item(item_id, universe) or {}) for item_id in items]
     return {
         "items": [{"id": item_id, "label": info.get("label", item_id), "kind": info.get("kind", "ticker")}
@@ -152,29 +155,42 @@ def _expired(symbols, now_epoch):
 
 
 def _refresh(symbols, now):
-    """Fetch the expired symbols in one batch; concurrent callers share that single flight."""
+    """Fetch the expired symbols nobody else is fetching in one batch, and wait for the rest."""
+    stamp_now = lambda: _epoch(_now() if now is None else now)  # noqa: E731
     with _lock:
-        if not _expired(symbols, _epoch(_now() if now is None else now)):
-            return
-    with _fetch_lock:
-        with _lock:
-            expired = _expired(symbols, _epoch(_now() if now is None else now))
-        if not expired:
-            return
+        expired = _expired(symbols, stamp_now())
+        mine = [symbol for symbol in expired if symbol not in _inflight]
+        waiting = [_inflight[symbol] for symbol in expired if symbol in _inflight]
+        flight = threading.Event()
+        for symbol in mine:
+            _inflight[symbol] = flight
+    if mine:
         try:
-            fetched = market_data.get_yahoo_spark_entries(tuple(expired))
-        except Exception:  # a provider fault must not break the poll; stale values are served instead
-            fetched = {}
-        stamp = _epoch(_now() if now is None else now)  # stamped after the provider returned
-        with _lock:
-            for symbol in expired:
-                entry = _cache.setdefault(symbol, {"entry": None, "fetched_at": None})
-                entry["attempted_at"] = stamp
-                if symbol in fetched:
-                    entry.update(entry=fetched[symbol], fetched_at=stamp, ok=True)
-                else:
-                    entry["ok"] = False
-            _prune(stamp)
+            try:
+                fetched = market_data.get_yahoo_spark_entries(tuple(mine))
+            except Exception:  # a provider fault must not break the poll; stale values are served instead
+                fetched = {}
+            stamp = stamp_now()  # stamped after the provider returned
+            with _lock:
+                for symbol in mine:
+                    entry = _cache.setdefault(symbol, {"entry": None, "fetched_at": None})
+                    entry["attempted_at"] = stamp
+                    if symbol in fetched:
+                        entry.update(entry=fetched[symbol], fetched_at=stamp, ok=True)
+                    else:
+                        entry["ok"] = False
+                _prune(stamp)
+        finally:
+            with _lock:
+                for symbol in mine:
+                    _inflight.pop(symbol, None)
+            flight.set()
+    for other in dict.fromkeys(waiting):
+        other.wait(FETCH_WAIT_SECONDS)
+
+
+# Pence, cents and agorot quotes: Yahoo's minor-unit code -> (major currency, divisor).
+_MINOR_UNITS = {"GBp": ("GBP", 100), "GBX": ("GBP", 100), "ZAc": ("ZAR", 100), "ILA": ("ILS", 100)}
 
 
 def _item(info, cached, now):
@@ -184,11 +200,15 @@ def _item(info, cached, now):
         entry = None
     move = entry["move"] if entry else None
     meta = entry["meta"] if entry else None
+    price, currency = (move["price"], move["currency"]) if move else (None, None)
+    if currency in _MINOR_UNITS:
+        currency, divisor = _MINOR_UNITS[currency]
+        price = price / divisor
     digits = info["digits"] if info["digits"] is not None else (move["digits"] if move else 2)
     return {
         "key": info["key"], "label": info["label"], "symbol": info["symbol"],
-        "value": move["price"] if move else None, "available": move is not None,
-        "unit": info["unit"], "currency": info["currency"] or (move["currency"] if move else None),
+        "value": price, "available": move is not None,
+        "unit": info["unit"], "currency": info["currency"] or currency,
         "digits": digits, "change": move["change"] if move else None,
         "change_unit": "fraction", "change_note": "dia", "note": info["note"],
         "as_of": move["as_of"] if move else None, "source": "Yahoo Finance",
@@ -203,7 +223,7 @@ def build_tape(item_ids, now=None):
     """The ordered tape payload for an owner's ids, refreshing only expired symbols."""
     given = now
     now = now or _now()
-    universe = _universe() if item_ids else None
+    universe = listed_universe() if item_ids else None
     infos = [info for info in (resolve_item(item_id, universe) for item_id in item_ids) if info is not None]
     _refresh([info["symbol"] for info in infos], given)
     with _lock:

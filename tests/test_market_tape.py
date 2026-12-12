@@ -240,3 +240,47 @@ def test_config_and_tape_read_the_listed_universe_once_per_request(monkeypatch):
     calls.clear()
     market_tape.normalize_items(list(market_tape.DEFAULT_ITEMS))
     assert len(calls) == 1
+
+
+def test_london_pence_become_pounds(monkeypatch):
+    FakeSpark(monkeypatch, prices={"VOD.L": 75.0})
+    market_tape_currencies = market_tape  # noqa: F841
+    CURRENCIES["VOD.L"] = "GBp"
+    try:
+        item = market_tape.build_tape(["VOD.L"], now=OPEN_NOW)["items"][0]
+    finally:
+        del CURRENCIES["VOD.L"]
+    assert item["currency"] == "GBP" and item["value"] == pytest.approx(0.75)
+    assert item["change"] == pytest.approx(75.0 / (75.0 * 0.99) - 1)
+
+
+def test_unrelated_cache_misses_do_not_wait_for_a_blocked_fetch(monkeypatch):
+    import threading
+
+    release, started = threading.Event(), threading.Event()
+    inner = FakeSpark(monkeypatch)
+
+    def provider(symbols, label):
+        if "AAPL" in symbols:
+            started.set()
+            release.wait(5)
+        yield from inner(symbols, label)
+
+    monkeypatch.setattr(market_data, "_spark_batches", provider)
+    first = threading.Thread(target=lambda: market_tape.build_tape(["AAPL"], now=OPEN_NOW))
+    first.start()
+    assert started.wait(5)
+    other = {}
+    second = threading.Thread(target=lambda: other.update(market_tape.build_tape(["PETR4"], now=OPEN_NOW)))
+    second.start()
+    second.join(2)
+    assert not second.is_alive() and other["items"][0]["value"] == 40.0
+    # A third request for the in-flight symbol waits for that fetch instead of duplicating it.
+    third_result = {}
+    third = threading.Thread(target=lambda: third_result.update(market_tape.build_tape(["AAPL"], now=OPEN_NOW)))
+    third.start()
+    release.set()
+    first.join(5)
+    third.join(5)
+    assert third_result["items"][0]["value"] == 200.0
+    assert sum("AAPL" in call for call in inner.calls) == 1

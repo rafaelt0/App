@@ -115,3 +115,13 @@ def test_default_tape_for_new_visitor_uses_the_default_symbols(api):
         body = client.get("/api/market/tape").json()
     assert [item["key"] for item in body["items"]] == market_tape.DEFAULT_ITEMS
     assert len(api.calls) >= 1
+
+
+def test_read_failure_is_a_503_and_never_shows_defaults_as_saved(api, monkeypatch):
+    def broken(uid):
+        raise RuntimeError("disk I/O error")
+
+    monkeypatch.setattr(db, "strip_get", broken)
+    with TestClient(api) as client:
+        assert client.get("/api/market/tape/config").status_code == 503
+        assert client.get("/api/market/tape").status_code == 503

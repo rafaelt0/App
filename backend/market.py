@@ -69,13 +69,19 @@ class TapeConfigRequest(StrictModel):
 
 
 def _tape_items(uid: str) -> tuple[list[str], bool]:
-    saved = db.strip_get(uid)
+    try:
+        saved = db.strip_get(uid)
+    except Exception as exc:
+        logger.warning("strip_get failed for uid=%s", uid, exc_info=True)
+        raise HTTPException(503, "Não foi possível ler a faixa de cotações salva.") from exc
     return (list(market_tape.DEFAULT_ITEMS), True) if saved is None else (saved, saved == market_tape.DEFAULT_ITEMS)
 
 
-def _tape_config(uid: str) -> dict:
-    items, is_default = _tape_items(uid)
-    return {**market_tape.config_payload(items), "is_default": is_default}
+def _tape_config(uid: str, items: list[str] | None = None, universe=None) -> dict:
+    is_default = items is not None and items == market_tape.DEFAULT_ITEMS
+    if items is None:
+        items, is_default = _tape_items(uid)
+    return {**market_tape.config_payload(items, universe), "is_default": is_default}
 
 
 @router.get("/tape/config")
@@ -85,14 +91,15 @@ def read_tape_config(request: Request):
 
 @router.put("/tape/config")
 def save_tape_config(body: TapeConfigRequest, request: Request):
+    universe = market_tape.listed_universe() if body.items else None
     try:
-        items = market_tape.normalize_items(body.items)
+        items = market_tape.normalize_items(body.items, universe)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     ctx = session(request)
     if not db.strip_set(ctx.uid, items):
         raise HTTPException(503, "Não foi possível salvar a faixa de cotações.")
-    return _tape_config(ctx.uid)
+    return _tape_config(ctx.uid, items, universe)
 
 
 @router.get("/tape")

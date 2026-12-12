@@ -261,17 +261,17 @@ def wl_has(uid: str, ticker: str) -> bool:
 # ── Market strip configuration ─────────────────────────────────────────────────
 
 def strip_get(uid: str) -> list[str] | None:
-    """The owner's saved strip ids in order, or None when never saved (default applies)."""
-    try:
-        with _conn() as c:
-            row = c.execute("SELECT items FROM strip_config WHERE uid = ?", (uid,)).fetchone()
-        if row is None:
-            return None
-        items = json.loads(row[0])
-        return [str(item) for item in items] if isinstance(items, list) else None
-    except Exception:
-        logger.warning("strip_get failed for uid=%s", uid, exc_info=True)
+    """The owner's saved strip ids in order, or None when never saved (default applies).
+
+    A database failure raises: callers must not mistake it for "never saved",
+    or a later save would overwrite the real configuration with the default.
+    """
+    with _conn() as c:
+        row = c.execute("SELECT items FROM strip_config WHERE uid = ?", (uid,)).fetchone()
+    if row is None:
         return None
+    items = json.loads(row[0])
+    return [str(item) for item in items] if isinstance(items, list) else None
 
 
 def strip_set(uid: str, items: list[str]) -> bool:

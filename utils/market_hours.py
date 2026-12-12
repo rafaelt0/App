@@ -21,7 +21,8 @@ _EXCHANGES = {
     ".T": ("Asia/Tokyo", _T(9), _T(15)),
     ".HK": ("Asia/Hong_Kong", _T(9, 30), _T(16)),
 }
-_US_INDICES = {"^GSPC", "^IXIC", "^DJI"}
+# Known non-US indices follow their own exchange; any other ^ index (^RUT, ^VIX, ^NDX, ^SOX) is US.
+_INDEX_EXCHANGES = {"^FTSE": ".L", "^GDAXI": ".DE", "^FCHI": ".PA", "^N225": ".T", "^HSI": ".HK", "^GSPTSE": ".TO"}
 # Crypto pairs trade around the clock; other hyphenated symbols (BRK-B) are US share classes.
 _CRYPTO_SUFFIXES = ("-USD", "-USDT", "-BRL", "-EUR", "-GBP", "-BTC", "-ETH")
 
@@ -40,7 +41,7 @@ def _regular_period(meta):
         return None
     try:
         return float(regular["start"]), float(regular["end"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
 
 
@@ -87,7 +88,9 @@ def _futures_open(now):
 
 
 def _is_us_symbol(symbol):
-    return symbol in _US_INDICES or ("." not in symbol and "=" not in symbol and not symbol.startswith("^"))
+    if symbol.startswith("^"):
+        return symbol != "^BVSP" and symbol not in _INDEX_EXCHANGES
+    return "." not in symbol and "=" not in symbol
 
 
 def is_open(symbol, meta, now_utc):
@@ -107,7 +110,8 @@ def is_open(symbol, meta, now_utc):
         return _weekday_session("America/Sao_Paulo", _T(10), _T(17), now_utc)
     if _is_us_symbol(symbol):
         return _weekday_session("America/New_York", _T(9, 30), _T(16), now_utc)
+    exchange = _INDEX_EXCHANGES.get(symbol)
     for suffix, (zone, opens, closes) in _EXCHANGES.items():
-        if symbol.endswith(suffix):
+        if symbol.endswith(suffix) if exchange is None else suffix == exchange:
             return _weekday_session(zone, opens, closes, now_utc)
     return False

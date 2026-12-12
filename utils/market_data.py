@@ -170,17 +170,16 @@ def _delayed_price(value):
     return number if math.isfinite(number) and number >= 0 else None
 
 
-# Yahoo rounds a still-forming daily bar (^BVSP 165174.0 vs a 165174.38 price), so a price this
-# close to the last bar is that bar and the move is measured against the prior close.
-_BAR_PRICE_TOLERANCE = 1e-5
-
-
-def session_change(closes, price):
+def session_change(closes, price, bar_is_current=False, rounded_bar=False):
     """One-session fractional move, or None when no adjacent prior close exists.
 
     A hole between the last two valid closes is a longer span, not a daily
     change, so it stays None. A delayed price that has moved past the last bar
     is measured against that bar only when the bar is the series' final session.
+    ``bar_is_current`` says the last bar is the session ``price`` belongs to
+    (its exchange-local date equals the quote's), so the move is measured
+    against the prior bar. ``rounded_bar`` allows Yahoo's index rounding (a
+    ^BVSP bar of 165174.0 against a price of 165174.38) to count as the same bar.
     """
     if not isinstance(closes, list):
         return None
@@ -196,7 +195,9 @@ def session_change(closes, price):
     if not valid:
         return None
     last_index, last_close = valid[-1]
-    if price is not None and abs(price - last_close) / last_close > _BAR_PRICE_TOLERANCE:
+    tolerance = 1e-5 if rounded_bar else 1e-8
+    same_bar = price is not None and (bar_is_current or abs(price - last_close) / last_close <= tolerance)
+    if price is not None and not same_bar:
         if last_index != len(closes) - 1:
             return None
         return price / last_close - 1
@@ -377,7 +378,22 @@ def get_yahoo_quotes(symbols: tuple[str, ...]) -> dict[str, dict]:
     return quotes
 
 
-def _spark_move(symbol, meta, closes):
+def _has_timestamps(closes, timestamps):
+    return isinstance(closes, list) and isinstance(timestamps, list) and len(timestamps) == len(closes)
+
+
+def _last_bar_is_current(closes, timestamps, meta, quote_date):
+    """Whether the last valid bar is dated on the quote's own exchange-local day."""
+    if not _has_timestamps(closes, timestamps):
+        return False
+    for index in range(len(closes) - 1, -1, -1):
+        if _positive_number(closes[index]) is not None:
+            stamp = _positive_number(timestamps[index])
+            return stamp is not None and _quote_date(stamp, meta.get("exchangeTimezoneName")) == quote_date
+    return False
+
+
+def _spark_move(symbol, meta, closes, timestamps=None):
     """Delayed last price and session change from one spark meta block, or None."""
     if not isinstance(meta, dict):
         return None
@@ -397,7 +413,8 @@ def _spark_move(symbol, meta, closes):
         digits = 2
     return {
         "price": price,
-        "change": session_change(closes, price),
+        "change": session_change(closes, price, _last_bar_is_current(closes, timestamps, meta, quote_date),
+                                 symbol.startswith("^") and not _has_timestamps(closes, timestamps)),
         "currency": currency,
         "digits": min(6, max(0, digits)),
         "as_of": quote_date,
@@ -417,7 +434,7 @@ def get_yahoo_moves(symbols: tuple[str, ...]) -> dict[str, dict]:
         indicators = item.get("indicators") if isinstance(item, dict) else None
         blocks = indicators.get("quote") if isinstance(indicators, dict) else None
         closes = blocks[0].get("close") if isinstance(blocks, list) and blocks and isinstance(blocks[0], dict) else None
-        move = _spark_move(symbol, item.get("meta") if isinstance(item, dict) else None, closes)
+        move = _spark_move(symbol, item.get("meta") if isinstance(item, dict) else None, closes, item.get("timestamp") if isinstance(item, dict) else None)
         if move is not None:
             moves[symbol] = move
     return moves
@@ -435,7 +452,7 @@ def get_yahoo_spark_entries(symbols) -> dict[str, dict]:
         blocks = indicators.get("quote") if isinstance(indicators, dict) else None
         closes = blocks[0].get("close") if isinstance(blocks, list) and blocks and isinstance(blocks[0], dict) else None
         meta = item.get("meta") if isinstance(item, dict) else None
-        move = _spark_move(symbol, meta, closes)
+        move = _spark_move(symbol, meta, closes, item.get("timestamp"))
         if move is None:
             continue
         period = meta.get("currentTradingPeriod")

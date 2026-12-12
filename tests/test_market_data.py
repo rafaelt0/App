@@ -475,7 +475,33 @@ def test_monitor_quotes_leave_a_failed_provider_blank(monkeypatch):
     assert {15850, 2515, 780, 100, 13.75}.isdisjoint(quote["price"] for quote in result["quotes"].values())
 
 
-def test_session_change_treats_a_rounded_daily_bar_as_the_current_price():
-    # Yahoo rounds today's ^BVSP bar (165174.0) while the live price keeps decimals.
-    closes = [165570.0, 165174.0]
-    assert market_data.session_change(closes, 165174.38) == pytest.approx(165174.0 / 165570.0 - 1)
+def spark_item(symbol, closes, price, stamps=None, quote_time=1772640000, zone="America/Sao_Paulo"):
+    item = {"meta": {"symbol": symbol, "regularMarketPrice": price, "currency": "USD", "regularMarketTime": quote_time,
+                     "exchangeTimezoneName": zone},
+            "indicators": {"quote": [{"close": closes}]}}
+    if stamps is not None:
+        item["timestamp"] = stamps
+    return item
+
+
+def test_a_price_just_under_a_real_prior_bar_is_not_mistaken_for_that_bar():
+    # COST: 1100 close, price 1099.99 is a new session, not the same bar (no 1e-5 blanket tolerance).
+    move = market_data._spark_move("COST", spark_item("COST", [1050.0, 1100.0], 1099.99)["meta"], [1050.0, 1100.0])
+    assert move["change"] == pytest.approx(1099.99 / 1100.0 - 1)
+
+
+def test_rounded_index_bar_without_timestamps_uses_the_prior_close():
+    meta = spark_item("^BVSP", [], 165174.38)["meta"]
+    move = market_data._spark_move("^BVSP", meta, [165570.0, 165174.0])
+    assert move["change"] == pytest.approx(165174.0 / 165570.0 - 1)
+
+
+def test_last_bar_dated_on_the_quote_day_is_the_current_session():
+    # 1772640000 is 2026-03-04 in Sao Paulo; the last bar is stamped the same day.
+    stamps = [1772553600, 1772640000]
+    item = spark_item("PETR4.SA", [10.0, 11.0], 11.004, stamps)
+    move = market_data._spark_move("PETR4.SA", item["meta"], [10.0, 11.0], stamps)
+    assert move["change"] == pytest.approx(11.0 / 10.0 - 1)
+    older = [1772467200, 1772553600]  # last bar is the previous day: price is measured against it
+    move = market_data._spark_move("PETR4.SA", item["meta"], [10.0, 11.0], older)
+    assert move["change"] == pytest.approx(11.004 / 11.0 - 1)

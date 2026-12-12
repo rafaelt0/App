@@ -97,3 +97,17 @@ def test_strip_config_is_isolated_per_owner(tmp_path, monkeypatch):
     db.strip_set("owner-b", ["PETR4"])
     assert db.strip_get("owner-a") == ["AAPL"]
     assert db.strip_get("owner-b") == ["PETR4"]
+
+
+def test_strip_get_raises_on_a_database_failure_instead_of_looking_unsaved(tmp_path, monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(db, "_DB", str(tmp_path / "strip.sqlite"))
+    db.strip_set("owner-a", ["AAPL"])
+
+    def broken():
+        raise RuntimeError("disk I/O error")
+
+    monkeypatch.setattr(db, "_conn", broken)
+    with pytest.raises(RuntimeError):
+        db.strip_get("owner-a")

@@ -108,3 +108,19 @@ def test_malformed_trading_period_epochs_fall_back_to_the_schedule():
             "currentTradingPeriod": {"regular": {"start": 1e20, "end": 2e20}}}
     assert is_open("PETR4.SA", meta, WED_BRT_11)
     assert not is_open("PETR4.SA", meta, SATURDAY)
+
+
+def test_huge_integer_epochs_fall_back_to_the_schedule():
+    meta = {"exchangeTimezoneName": "America/Sao_Paulo",
+            "currentTradingPeriod": {"regular": {"start": 10**400, "end": 10**401}}}
+    assert is_open("PETR4.SA", meta, WED_BRT_11)
+
+
+def test_other_us_indices_follow_us_hours_and_foreign_indices_their_own():
+    for symbol in ("^RUT", "^VIX", "^NDX", "^SOX", "^GSPC"):
+        assert is_open(symbol, None, at(2026, 3, 4, 15)), symbol
+        assert not is_open(symbol, None, SATURDAY), symbol
+    assert not is_open("^RUT", None, at(2026, 3, 4, 22))
+    assert is_open("^FTSE", None, at(2026, 3, 4, 12))
+    assert not is_open("^FTSE", None, at(2026, 3, 4, 20))
+    assert is_open("^N225", None, at(2026, 3, 4, 3))
