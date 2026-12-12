@@ -58,6 +58,13 @@ def test_universe_includes_all_required_asset_classes(client):
     assert by_ticker["TLT"]["asset_class"] == "titulo" and by_ticker["TLT"]["currency"] == "USD"
 
 
+def test_universe_identifies_heatmap_members_before_quotes_arrive(client):
+    stocks = client.get("/api/universe").json()["stocks"]
+    eligible = {row["ticker"] for row in stocks if row.get("heatmap_eligible")}
+    assert {"PETR4", "HGLG11", "AAPL", "O", "IMAB11", "BOVA11", "GC=F"} <= eligible
+    assert eligible.isdisjoint({"CDI", "TESOURO-IPCA-2035"})
+
+
 def test_universe_search_resolves_catalog_custom_fixed_income_and_custom_tickers(client, monkeypatch):
     monkeypatch.setattr(home, "search_yahoo_assets", lambda q: [
         {"ticker": "CROX", "company": "Crocs, Inc.", "legal_name": "Crocs, Inc.",

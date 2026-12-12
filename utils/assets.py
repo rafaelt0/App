@@ -752,6 +752,7 @@ def get_full_universe(b3_frame: pd.DataFrame | None = None) -> list[dict[str, An
             "sector": row.get("Setor", ""),
             "asset_class": "acao_br",
             "currency": "BRL",
+            "heatmap_eligible": True,
             "supports_shares": True,
         })
     for ticker, item in EXTRA_ASSETS_BY_TICKER.items():
@@ -765,6 +766,7 @@ def get_full_universe(b3_frame: pd.DataFrame | None = None) -> list[dict[str, An
             "sector": item["sector"],
             "asset_class": item["asset_class"],
             "currency": item["currency"],
+            "heatmap_eligible": bool(item.get("yahoo_symbol")),
             "supports_shares": supports_share_allocation(ticker),
             **({"share_step": item["share_step"]} if "share_step" in item else {}),
         })
