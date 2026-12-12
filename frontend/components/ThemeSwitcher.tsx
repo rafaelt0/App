@@ -12,6 +12,12 @@ export default function ThemeSwitcher() {
   const id = useId();
   const active = THEMES.find(item => item.id === theme) ?? THEMES[0];
 
+  // The tab icon follows the palette; layout metadata serves the Clássico file by default.
+  useEffect(() => {
+    const href = theme === "classico" ? "/favicon.svg" : `/favicon-${theme}.svg`;
+    document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]').forEach(link => { link.href = href; });
+  }, [theme]);
+
   useEffect(() => {
     if (!open) return;
     const onPointer = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };

@@ -20,7 +20,7 @@ function Step({ label, status, done }: { label: string; status: BootStatus; done
   </li>;
 }
 
-/** First paint of every visit: the mark draws itself while the session and the asset list load, each with its own status. */
+/** First paint of every visit: the mark's blocks fill in by weight while the session and the asset list load, each with its own status. */
 export default function Boot({ progress, error, onRetry }: { progress: BootProgress; error: string | null; onRetry: () => void }) {
   const selection = progress.selection
     ? <><span className="num">{count(progress.selection)}</span> {progress.selection === 1 ? "ativo" : "ativos"} na seleção</>

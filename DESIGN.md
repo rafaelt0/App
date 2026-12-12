@@ -9,8 +9,8 @@ Blue marks active controls, selections and the focal chart series. Amber
 identifies instruments and warnings. Signed price changes use green and red
 with a direction glyph. Heatmap fills use darker shades for readable white text.
 
-Keep the B3Lab name, flask-and-candlestick mark, Brazilian Portuguese copy, and
-current financial behavior. Bundle fonts locally. Do not add gradients, glow,
+Keep the B3Lab name, the Bloco mark (three weight blocks that spell "B"; see
+`brand/B3Lab-brand.md`), Brazilian Portuguese copy, and current financial behavior. Bundle fonts locally. Do not add gradients, glow,
 blur, drop shadows, decorative texture, remote font services, fake live data
 (invented quotes), or color-only status.
 
@@ -34,7 +34,7 @@ the chart theme in `frontend/components/Chart.tsx`, and the `CHART_*` constants
 in `utils/charts.py` use the same palette. Verify rendered colors on the live
 surface.
 
-## Color tokens
+## Colors
 
 | Role | Token | Value | Use |
 |---|---|---|---|
@@ -96,9 +96,9 @@ surfaces share the same shades. `CHART_PRIMARY_LIGHT` and `CHART_SEQUENTIAL` in
 ### Themes
 
 Clássico, the palette above, is the default. Visitors can switch palettes from
-"Tema" in the status bar (`components/ThemeSwitcher.tsx`). The choice is saved
+"Tema" in the status bar (`frontend/components/ThemeSwitcher.tsx`). The choice is saved
 in this browser's `localStorage` and applied before first paint by a script in
-`app/layout.tsx`. Every theme stays dark and keeps green for gains and red for
+`frontend/app/layout.tsx`. Every theme stays dark and keeps green for gains and red for
 losses, always with ▲ or ▼.
 
 | Theme | `data-theme` | Ground | Brand | Accent | Command bar |
@@ -115,7 +115,7 @@ same contrast floors: text and status hues at least 4.5:1 on canvas and panel,
 `--border-strong` at least 3:1, and white heatmap text at least 4.5:1.
 
 Plotly cannot read CSS variables. Server figures carry the Clássico hex values
-from `utils/charts.py`; `themeColors()` in `lib/theme.ts` maps each one to the
+from `utils/charts.py`; `themeColors()` in `frontend/lib/theme.ts` maps each one to the
 token it copies and redraws charts when the theme changes. React code that
 hands colors to Plotly can pass `var(--token)` strings, which the same helper
 resolves. The root error page renders outside the layout and stays Clássico.
@@ -344,7 +344,8 @@ with an actual operation label and an accessible status region.
 
 React consumes calculated financial states from the Python API. Keep fixed
 colors in stylesheet tokens. Page icons reuse the SVG assets in
-`frontend/public/icons`; the flask-and-candlestick mark keeps its geometry.
+`frontend/public/icons`; the Bloco mark keeps its 24-unit geometry, shared by
+`BrandMark` in `frontend/components/Shell.tsx`, `frontend/public/logo.svg` and the favicons.
 
 ### Charts and tables
 
@@ -378,7 +379,8 @@ flight, appears after 180ms (staying at least 320ms once shown) so fast requests
 do not flash, and renders as a static full-width bar under reduced motion. Keep
 financial values at their actual values throughout; never count them up or
 animate chart series. Keep card hover stationary and animate only its border or
-surface tint. Controls use 150ms color feedback. Do not animate layout or add
+surface tint. Controls use 150ms color feedback. The boot screen's mark fills in once, by
+weight: the stem rises, then each bowl grows out of the stem. Do not animate layout or add
 blinking decorative movement; outside in-flight progress indicators, the market
 strip's slow linear scroll is the only ambient loop. Focus shows a 2px brand
 outline. Under `prefers-reduced-motion: reduce`, show everything in its final

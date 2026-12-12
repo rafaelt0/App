@@ -179,19 +179,16 @@ function useShortcutHint() {
   return hint;
 }
 
-/** The flask-and-candlestick mark; the wordmark beside it carries the name in Sans. The boot screen animates its parts by class. */
+/**
+ * The Bloco mark: three portfolio weights laid out as a treemap that spells "B". Shades follow
+ * the active theme's brand ramp by block size; the wordmark beside it carries the name.
+ * The boot screen animates the blocks by class. Keep in step with public/logo.svg and the favicons.
+ */
 export function BrandMark({ className = "cmd-mark" }: { className?: string }) {
-  return <svg className={className} viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false">
-    <path className="mark-flask" pathLength={1} d="M8 2.7v4.1L3.5 15a1.1 1.1 0 0 0 1 1.6h11a1.1 1.1 0 0 0 1-1.6L12 6.8V2.7" fill="none" stroke="var(--brand-primary)" strokeWidth="1.5" strokeLinejoin="round" />
-    <path className="mark-rim" d="M7 1.3h6" stroke="var(--brand-primary)" strokeWidth="1.8" strokeLinecap="round" />
-    <g className="mark-candle mark-up">
-      <path d="M7.6 11v5" stroke="var(--brand-positive)" strokeWidth="1" />
-      <rect x="6.6" y="12.4" width="2" height="2.6" rx=".4" fill="var(--brand-positive)" />
-    </g>
-    <g className="mark-candle mark-down">
-      <path d="M12.2 10v5.6" stroke="var(--brand-danger)" strokeWidth="1" />
-      <rect x="11.2" y="11.2" width="2" height="3.4" rx=".4" fill="var(--brand-danger)" />
-    </g>
+  return <svg className={className} viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false">
+    <rect className="mark-block mark-stem" x="3" y="2" width="7" height="20" rx="1.2" fill="var(--brand-400)" />
+    <path className="mark-block mark-low" d="M13.2 13H16.5A4.5 4.5 0 0 1 16.5 22H13.2A1.2 1.2 0 0 1 12 20.8V14.2A1.2 1.2 0 0 1 13.2 13Z" fill="var(--brand-600)" />
+    <path className="mark-block mark-high" d="M13.2 2H14.5A4.5 4.5 0 0 1 14.5 11H13.2A1.2 1.2 0 0 1 12 9.8V3.2A1.2 1.2 0 0 1 13.2 2Z" fill="var(--brand-700)" />
   </svg>;
 }
 

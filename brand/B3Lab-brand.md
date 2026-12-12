@@ -2,20 +2,54 @@
 
 ## Identity
 
-**Name:** B3Lab  
-**Tagline:** Análise quantitativa · B3  
-**Concept:** A research laboratory for the Brazilian equity market (B3). The flask icon with candlestick bars captures "scientific analysis of financial data."
+**Name:** B3Lab
+**Mark:** Bloco. Three portfolio weights laid out as a treemap and cut so the
+blocks spell a "B": one tall stem and two bowls rounded only on the outside. It
+ties the name to what the product does, which is allocating weights. It replaces
+the flask-and-candlestick mark (retired 2026-12-12).
+**Lockup:** the mark plus the wordmark "B3Lab", with "B3" in the brand color.
+There is no tagline.
 
 `../DESIGN.md` defines the application’s surface tokens, typography, components,
 and responsive behavior; this guide preserves the B3Lab identity and assets.
+
+## Mark construction
+
+The mark is drawn on a 24-unit grid with 2-unit gutters between blocks:
+
+| Block | Geometry (24 grid) | Fill |
+|---|---|---|
+| Stem | `x 3–10, y 2–22`, corner radius 1.2 | `--brand-400` |
+| Lower bowl | `x 12–21, y 13–22`, outer radius 4.5 | `--brand-600` |
+| Upper bowl | `x 12–19, y 2–11`, outer radius 4.5 | `--brand-700` |
+
+- Shades follow block size: the largest weight is the brightest. Each theme's
+  brand ramp supplies them, so the mark is blue in Clássico, ipê-pink in Ipê
+  and R$ 20 orange in Cédulas.
+- The mark never uses market green or red, outlines, gradients, or effects.
+- Clear space: at least one gutter (2 units) on every side. In the lockup,
+  the gap to the wordmark is about 0.4 em of the wordmark size.
+- Sizes: 24px in the command bar at every width, 72px on the boot screen.
+  Multiples of 24 keep its edges on whole pixels. The favicons redraw the same
+  proportions with every edge on a multiple of 4 inside a 64 box (stem
+  `x 12–28, y 8–52`; upper bowl `x 32–48, y 8–28`; lower bowl `x 32–52,
+  y 32–52`; gutters 4), so both gutters are whole pixels at 16, 32 and 64px.
+- On the boot screen the blocks fill in once, by weight: the stem rises from
+  the baseline, then each bowl grows out of the stem. Under reduced motion it
+  appears complete.
 
 ## Logo Files
 
 | File | Use |
 |------|-----|
-| `frontend/public/logo.svg` | Sidebar header; blue flask, green/red candles, light wordmark |
-| `frontend/public/favicon.svg` | Browser tab and Home identity mark |
+| `frontend/components/Shell.tsx` (`BrandMark`) | Command bar and boot screen; follows the active theme |
+| `frontend/public/logo.svg` | Horizontal lockup in Clássico colors, wordmark outlined from IBM Plex Sans 600 (no font needed) |
+| `frontend/public/favicon.svg` | Browser tab, Clássico: the mark on a `#09090B` tile |
+| `frontend/public/favicon-ipe.svg`, `favicon-cedulas.svg` | Tab icon for the Ipê and Cédulas palettes; `ThemeSwitcher` swaps it |
 | `frontend/public/icons/*.svg` | Page icons, 24px, currentColor |
+
+When the geometry changes, update `BrandMark`, `logo.svg` and all three
+favicons together.
 
 ## Color System
 
@@ -80,11 +114,13 @@ market symbols, table figures, headline metrics and keyboard hints.
 
 | Page | File | Icon concept |
 |------|------|-------------|
-| Portfólio | `frontend/public/icons/portfolio.svg` | Briefcase and bar chart |
-| Simulação | `frontend/public/icons/simulation.svg` | Normal distribution bell curve |
+| Início | `frontend/public/icons/home.svg` | House |
+| Carteira | `frontend/public/icons/portfolio.svg` | Pie chart with a pulled-out slice |
+| Simulação | `frontend/public/icons/simulation.svg` | Line on axes with a dashed projection |
 | Notícias | `frontend/public/icons/news.svg` | Newspaper |
-| Valuation | `frontend/public/icons/valuation.svg` | Price tag and dollar |
-| Screener | `frontend/public/icons/screener.svg` | Funnel and search circle |
+| Screener | `frontend/public/icons/screener.svg` | Funnel |
+
+`valuation.svg` is not used by any page.
 
 Icons are decorative unless they carry meaning not already present in adjacent
 text. Decorative inline SVGs use `aria-hidden="true"` and
@@ -105,7 +141,7 @@ text. Decorative inline SVGs use `aria-hidden="true"` and
 
 `frontend/app/layout.tsx` owns metadata, language, and the shared application
 shell. `frontend/components/ui.tsx` owns the presentation components.
-Page icons retain their existing SVG geometry and inherit the brand color.
+Page icons keep their SVG geometry and inherit the brand color when active.
 Financial classifications come from the Python API.
 
 ```tsx
