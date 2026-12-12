@@ -418,6 +418,33 @@ def get_yahoo_moves(symbols: tuple[str, ...]) -> dict[str, dict]:
     return moves
 
 
+def get_yahoo_spark_entries(symbols) -> dict[str, dict]:
+    """Uncached delayed move plus the spark meta fields market-hours policy needs.
+
+    Callers own caching: the live tape keeps its own short per-symbol TTL.
+    Symbols Yahoo omits or fails to answer are absent from the result.
+    """
+    entries = {}
+    for symbol, item in _spark_batches(tuple(symbols), "tape"):
+        indicators = item.get("indicators") if isinstance(item, dict) else None
+        blocks = indicators.get("quote") if isinstance(indicators, dict) else None
+        closes = blocks[0].get("close") if isinstance(blocks, list) and blocks and isinstance(blocks[0], dict) else None
+        meta = item.get("meta") if isinstance(item, dict) else None
+        move = _spark_move(symbol, meta, closes)
+        if move is None:
+            continue
+        period = meta.get("currentTradingPeriod")
+        entries[symbol] = {
+            "move": move,
+            "meta": {
+                "exchangeTimezoneName": meta.get("exchangeTimezoneName"),
+                "instrumentType": meta.get("instrumentType"),
+                "currentTradingPeriod": {"regular": (period or {}).get("regular")} if isinstance(period, dict) else None,
+            },
+        }
+    return entries
+
+
 def _rate_token(rate: float) -> str:
     return str(int(rate)) if float(rate).is_integer() else f"{rate:g}"
 
