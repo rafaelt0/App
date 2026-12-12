@@ -37,11 +37,14 @@ export default function TapeEditor({ config, unavailable, onClose, onSaved }: {
   const [saving, setSaving] = useState(false);
   const full = draft.length >= config.max;
 
+  // No onClose handler: the effect cleanup's close() (run on React's dev double-invoke too)
+  // would fire it and unmount the editor right after opening. Every exit goes through dismiss().
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
     return () => { if (element.open) element.close(); };
   }, []);
+  const dismiss = () => { dialog.current?.close(); onClose(); };
 
   const labels = useMemo(() => new Map([...config.catalog.map(entry => [entry.id, entry.label] as const), ...config.items.map(item => [item.id, item.label] as const)]), [config]);
   const canonicalId = (id: string) => config.catalog.find(entry => entry.symbol === (SYMBOL_ALIASES[id] ?? id))?.id ?? id;
@@ -91,17 +94,17 @@ export default function TapeEditor({ config, unavailable, onClose, onSaved }: {
     try {
       await api("/api/market/tape/config", { items: draft.map(item => item.id) }, "PUT");
       onSaved();
-      dialog.current?.close();
+      dismiss();
     } catch (reason) {
       setMessage({ text: reason instanceof Error ? reason.message : "Não foi possível salvar a faixa.", tone: "error" });
       setSaving(false);
     }
   }
 
-  return <dialog ref={dialog} className="tape-editor" aria-labelledby={titleId} onClose={onClose} onCancel={event => { if (saving) event.preventDefault(); }}>
+  return <dialog ref={dialog} className="tape-editor" aria-labelledby={titleId} onCancel={event => { event.preventDefault(); if (!saving) dismiss(); }}>
     <header className="tape-editor-head">
       <h2 id={titleId}>Personalizar faixa de cotações</h2>
-      <button type="button" className="icon-btn" aria-label="Fechar sem salvar" disabled={saving} onClick={() => dialog.current?.close()}><Icon name="close" size={16} /></button>
+      <button type="button" className="icon-btn" aria-label="Fechar sem salvar" disabled={saving} onClick={dismiss}><Icon name="close" size={16} /></button>
     </header>
     <div className="tape-editor-body">
       <div className="tape-editor-search">
@@ -132,7 +135,7 @@ export default function TapeEditor({ config, unavailable, onClose, onSaved }: {
     <footer className="tape-editor-foot">
       <button type="button" onClick={restore} disabled={saving}>Restaurar padrão</button>
       <span className="tape-editor-spacer" />
-      <button type="button" onClick={() => dialog.current?.close()} disabled={saving}>Cancelar</button>
+      <button type="button" onClick={dismiss} disabled={saving}>Cancelar</button>
       <button type="button" className="primary" onClick={() => void save()} disabled={saving}>{saving ? "Salvando…" : "Salvar"}</button>
     </footer>
   </dialog>;

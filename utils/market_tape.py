@@ -67,15 +67,23 @@ def _canonical_symbol(symbol):
     return _SYMBOL_ALIASES.get(symbol, symbol)
 
 
-def resolve_item(item_id):
-    """Static description of a tape item, or None when it is not a Yahoo-quoted asset."""
+def _universe():
+    return set(get_listed_stocks()["Ticker"])
+
+
+def resolve_item(item_id, universe=None):
+    """Static description of a tape item, or None when it is not a Yahoo-quoted asset.
+
+    Pass ``universe`` when resolving many items so the listed set is built once.
+    """
     curated = _CURATED.get(item_id)
     if curated is not None:
         key, label, symbol, unit, currency, digits, note = curated
         return {"key": key, "label": label, "symbol": symbol, "unit": unit, "currency": currency,
                 "digits": digits, "note": note, "kind": "catalog"}
     ticker = normalize_ticker(item_id)
-    universe = set(get_listed_stocks()["Ticker"])
+    if universe is None:
+        universe = _universe()
     if not ticker or ticker != str(item_id) or not is_valid_asset_ticker(ticker, universe):
         return None
     entry = EXTRA_ASSETS_BY_TICKER.get(ticker)
@@ -95,15 +103,16 @@ def normalize_items(raw_items):
     if len(raw_items) > MAX_ITEMS:
         raise ValueError(f"A faixa aceita no máximo {MAX_ITEMS} itens.")
     items, symbols = [], set()
+    universe = _universe() if raw_items else None
     for raw in raw_items:
         text = str(raw or "").strip()
         item_id = text if text in _CURATED else normalize_ticker(text)
-        info = resolve_item(item_id)
+        info = resolve_item(item_id, universe)
         if info is None:
             raise ValueError(f"Ativo indisponível ou código inválido: {text or 'vazio'}.")
         catalog_key = _CATALOG_BY_SYMBOL.get(_canonical_symbol(info["symbol"]))
         if catalog_key is not None:
-            item_id, info = catalog_key, resolve_item(catalog_key)
+            item_id, info = catalog_key, resolve_item(catalog_key, universe)
         symbol = _canonical_symbol(info["symbol"])
         if symbol in symbols:
             raise ValueError(f"Item repetido na faixa: {info['label']}.")
@@ -113,9 +122,11 @@ def normalize_items(raw_items):
 
 
 def config_payload(items):
+    universe = _universe() if items else None
+    resolved = [(item_id, resolve_item(item_id, universe) or {}) for item_id in items]
     return {
-        "items": [{"id": item_id, "label": (resolve_item(item_id) or {}).get("label", item_id),
-                   "kind": (resolve_item(item_id) or {}).get("kind", "ticker")} for item_id in items],
+        "items": [{"id": item_id, "label": info.get("label", item_id), "kind": info.get("kind", "ticker")}
+                  for item_id, info in resolved],
         "default": list(DEFAULT_ITEMS),
         "max": MAX_ITEMS,
         "catalog": [{"id": key, "label": label, "symbol": symbol, "note": note}
@@ -192,7 +203,8 @@ def build_tape(item_ids, now=None):
     """The ordered tape payload for an owner's ids, refreshing only expired symbols."""
     given = now
     now = now or _now()
-    infos = [info for info in (resolve_item(item_id) for item_id in item_ids) if info is not None]
+    universe = _universe() if item_ids else None
+    infos = [info for info in (resolve_item(item_id, universe) for item_id in item_ids) if info is not None]
     _refresh([info["symbol"] for info in infos], given)
     with _lock:
         items = [_item(info, dict(_cache.get(info["symbol"], {})) or None, now) for info in infos]

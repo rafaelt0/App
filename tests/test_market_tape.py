@@ -223,3 +223,20 @@ def test_cache_is_bounded_and_drops_entries_beyond_the_stale_window(monkeypatch)
     for start in range(0, 10, 2):
         market_tape.build_tape([f"T{n}" for n in range(start, start + 2)], now=later)
     assert market_tape.cache_size() <= 4
+
+
+def test_config_and_tape_read_the_listed_universe_once_per_request(monkeypatch):
+    """A 20-item config cost ~40 listed-stock lookups and made the editor take seconds to open."""
+    real = market_tape.get_listed_stocks
+    calls = []
+
+    def counted():
+        calls.append(1)
+        return real()
+
+    monkeypatch.setattr(market_tape, "get_listed_stocks", counted)
+    market_tape.config_payload(list(market_tape.DEFAULT_ITEMS))
+    assert len(calls) == 1
+    calls.clear()
+    market_tape.normalize_items(list(market_tape.DEFAULT_ITEMS))
+    assert len(calls) == 1
