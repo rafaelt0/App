@@ -119,7 +119,6 @@ export default function TapeEditor({ config, unavailable, onClose, onSaved }: {
           </li>) : <li className="tape-editor-none">Nenhum ativo encontrado para essa busca.</li>}
         </ul>}
       </div>
-      <p className="tape-editor-count" aria-live="polite">{draft.length} de {config.max} itens{full ? " · faixa cheia" : ""}</p>
       {draft.length ? <ol className="tape-editor-list" aria-label="Itens da faixa, em ordem">
         {draft.map((item, index) => <li key={item.id}>
           <span className="tape-editor-name"><b>{item.label}</b>{unavailable.has(item.id) && <small> · indisponível no Yahoo</small>}</span>
@@ -130,6 +129,9 @@ export default function TapeEditor({ config, unavailable, onClose, onSaved }: {
           </span>
         </li>)}
       </ol> : <p className="tape-editor-empty">A faixa está vazia. Busque um ativo acima ou restaure o padrão.</p>}
+    </div>
+    <div className="tape-editor-status">
+      <p className="tape-editor-count" aria-live="polite">{draft.length} de {config.max} itens{full ? " · faixa cheia: remova um item para adicionar outro" : ""}</p>
       {message && <p className={`tape-editor-message is-${message.tone}`} role={message.tone === "error" ? "alert" : "status"}>{message.tone === "error" ? "! " : ""}{message.text}</p>}
     </div>
     <footer className="tape-editor-foot">
