@@ -10,13 +10,13 @@ from typing import Literal
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import Field, StrictInt
+from pydantic import Field, StrictInt, field_validator
 
 from backend.hot_cache import HotJsonCache
 from backend.serialization import StrictModel, clean_json, csv_response
 from backend.state import artifact, begin, publish, session
 from utils.assets import (
-    ASSET_CLASSES, ASSET_INDICATORS, EQUITY_CLASSES, asset_metadata, get_extra_asset_fundamentals, get_full_universe,
+    ASSET_CLASSES, ASSET_CLASS_LABELS, ASSET_INDICATORS, EQUITY_CLASSES, EXTRA_ASSETS_BY_TICKER, asset_metadata, get_extra_asset_fundamentals, get_full_universe,
     get_nasdaq_target_data, is_valid_asset_ticker, load_fii_market_data, market_asset_detail, normalize_reit_sector, normalize_ticker,
     normalize_us_sector, parse_fixed_income_asset, provider_symbol,
     search_yahoo_assets, supports_share_allocation, uses_market_quote,
@@ -26,7 +26,7 @@ from utils.home_data import (EMPTY_SECTOR_CONTEXT, LOW_CONFIDENCE_MIN_PEERS, bui
                              compute_sector_ranking, get_fii_sector_peers, get_fundamentus_data, get_fundamentus_detail,
                              get_reit_sector_peers, get_sector_peers, get_us_sector_peers, inject_ticker_row, sector_context)
 from utils.market_data import (clean_numeric_column, compute_target_upside, get_fii_market_data, get_liquidity_by_ticker,
-                               get_listed_stocks, get_reit_market_data, get_universe_changes, get_market_target_data,
+                               get_class_changes, get_listed_stocks, get_reit_market_data, get_universe_changes, get_market_target_data,
                                get_sorted_tickers_by_liquidity, get_us_market_data, get_yahoo_info, get_yahoo_quotes)
 from utils.treasury_data import TREASURY_TITLES
 from utils.equity_history import get_equity_history
@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/home", tags=["home"])
 catalog_router = APIRouter(prefix="/api", tags=["catalog"])
 _UNIVERSE_CHANGES_HOT_CACHE = HotJsonCache(max_age=60.0)
+# One body per cache, so every non-B3 class keeps its own pre-serialized response.
+_CLASS_CHANGES_HOT_CACHES = {item["key"]: HotJsonCache(max_age=60.0) for item in ASSET_CLASSES if item["key"] != "acao_br"}
+CLASS_CHANGES_SOURCE = "Yahoo Finance · fechamento ajustado, com atraso"
+CLASS_LIQUIDITY_SOURCE = "Yahoo Finance · valor médio negociado em ~2 meses"
 EXPORT_FIELDS = ["Empresa", "Setor", "Subsetor", "Classe", "Moeda", "Fonte",
                  "Cotacao", "Data_ult_cot", "Min_52_sem", "Max_52_sem", "Vol_med_2m", "Valor_de_mercado",
                  "Marg_Liquida", "Marg_EBIT", "ROE", "ROIC", "Div_Yield", "Cres_Rec_5a",
@@ -108,6 +112,14 @@ class EnrichRequest(StrictModel):
 
 class SuggestionsRequest(StrictModel):
     sectors: list[str] = Field(default_factory=list)
+    asset_class: str = "acao_br"
+
+    @field_validator("asset_class")
+    @classmethod
+    def known_class(cls, value: str) -> str:
+        if value not in ASSET_CLASS_LABELS:
+            raise ValueError("Classe de ativo desconhecida.")
+        return value
 
 
 def positive(value):
@@ -1293,7 +1305,12 @@ def universe_liquidity():
 
 
 @catalog_router.get("/universe/changes")
-async def universe_changes(request: Request):
+async def universe_changes(request: Request, asset_class: str = "acao_br"):
+    if asset_class not in ASSET_CLASS_LABELS:
+        raise HTTPException(422, "Classe de ativo desconhecida.")
+    if asset_class != "acao_br":
+        return await _class_changes_response(request, asset_class)
+
     def _build():
         tickers = tuple(get_listed_stocks()["Ticker"])
         try:
@@ -1310,8 +1327,37 @@ async def universe_changes(request: Request):
     )
 
 
+async def _class_changes_response(request: Request, asset_class: str):
+    def _build():
+        try:
+            result = get_class_changes(asset_class)
+        except Exception as exc:
+            raise HTTPException(503, f"Não foi possível carregar as variações do Yahoo Finance: {exc}") from exc
+        return clean_json({"source": CLASS_CHANGES_SOURCE, "liquidity_source": CLASS_LIQUIDITY_SOURCE,
+                           "unit": "fraction", **result})
+
+    return await _CLASS_CHANGES_HOT_CACHES[asset_class].respond_async(
+        request, providers=(get_class_changes,), build=_build, extra_key=(asset_class, id(get_class_changes)))
+
+
+def _class_suggestions(body: SuggestionsRequest):
+    all_sectors = not body.sectors or "Todos" in body.sectors
+    members = [item["ticker"] for item in EXTRA_ASSETS_BY_TICKER.values()
+               if item["asset_class"] == body.asset_class and item.get("yahoo_symbol")
+               and (all_sectors or item["sector"] in body.sectors)]
+    try:
+        liquidity = get_class_changes(body.asset_class).get("liquidity") or {}
+    except Exception as exc:
+        raise HTTPException(503, f"Não foi possível carregar o valor negociado do Yahoo Finance: {exc}") from exc
+    ranked = sorted(members, key=lambda ticker: (liquidity.get(ticker) is None, -(liquidity.get(ticker) or 0), ticker))
+    autopick = [ticker for ticker in ranked if liquidity.get(ticker) is not None][:8]
+    return {"tickers": ranked, "count": len(ranked), "autopick": autopick, "source": CLASS_LIQUIDITY_SOURCE}
+
+
 @catalog_router.post("/universe/suggestions")
 def suggestions(body: SuggestionsRequest):
+    if body.asset_class != "acao_br":
+        return _class_suggestions(body)
     frame = get_listed_stocks()
     matching = frame if not body.sectors or "Todos" in body.sectors else frame[frame["Setor"].isin(body.sectors)]
     tickers = list(dict.fromkeys(get_sorted_tickers_by_liquidity(matching["Ticker"].tolist())))

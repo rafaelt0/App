@@ -57,6 +57,39 @@ async function checkInspector(page) {
   await sheet.waitFor({ state: "hidden" });
   assert.equal(await filter.inputValue(), sector);
   await page.setViewportSize({ width: 1440, height: 940 });
+  await page.getByRole("button", { name: "Desafixar PETR4" }).waitFor();
+}
+
+async function checkClassSwitch(page, design) {
+  const map = page.locator(".pane-sectors");
+  const assetClass = map.getByRole("combobox", { name: "Classe", exact: true });
+  await page.route("**/api/universe/changes?asset_class=fii", route =>
+    route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await assetClass.selectOption("fii");
+  await map.getByText(/FIIs indisponíveis no momento/).waitFor();
+  assert.equal(await map.locator(".hm-block").count(), 0);
+  assert.equal(await map.getByRole("combobox", { name: "Setor", exact: true }).inputValue(), "");
+
+  // Exercise quote currency and an absent weekly return even if the live feed is rate-limited.
+  await page.route("**/api/universe/changes?asset_class=acao_us", route => route.fulfill({
+    json: {
+      source: "Teste", unit: "fraction", asset_class: "acao_us", session: null,
+      fetched_at: new Date().toISOString(), changes: { AAPL: { day: 0.01, week: null } },
+      liquidity: { AAPL: 2500000 }, currency: { AAPL: "USD" },
+    },
+  }), { times: 1 });
+  await assetClass.selectOption("acao_us");
+  const block = map.locator('.hm-block[data-ticker="AAPL"]');
+  assert.match(await block.getAttribute("aria-label"), /Valor negociado 2m US\$/);
+  if (design === "atlas") {
+    await block.press("Enter");
+    const figures = await map.locator(".atlas-figures").innerText();
+    assert.match(figures, /US\$/);
+    assert.match(figures, /sem dado/);
+  }
+  await assetClass.selectOption("acao_br");
+  await map.locator('.hm-block[data-ticker="PETR4"]').waitFor();
+  assert.equal(await map.getByRole("button", { name: /^Desafixar / }).count(), 0);
 }
 
 async function checkAnalysis(page, design) {
@@ -110,6 +143,7 @@ async function main() {
         trial.on("pageerror", error => errors.push(error.message));
         await trial.goto(`/?preview=${design}`);
         if (design === "atlas") await checkInspector(trial);
+        await checkClassSwitch(trial, design);
         await checkAnalysis(trial, design);
         for (const next of designs) {
           await trial.locator(`.preview-switch a[href="/?preview=${next}"]`).click();

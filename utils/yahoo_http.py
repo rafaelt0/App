@@ -96,6 +96,7 @@ class ChartSeries:
     close: pd.Series
     adj_close: pd.Series
     event_dates: list[datetime.date]
+    volume: pd.Series | None = None
 
 
 def _normalize_symbols(symbols: str | Iterable[str]) -> tuple[list[str], bool]:
@@ -325,11 +326,28 @@ def _parse_chart_payload(payload: object, symbol: str, interval: str) -> ChartSe
             if adj_close.isna().all():
                 raise YahooChartError(f"Yahoo chart returned no usable adjusted close prices for {symbol}")
 
+    # Volume is optional (it only sizes heatmap blocks): a malformed block yields None
+    # instead of failing the price history every other caller depends on.
+    volume: pd.Series | None = None
+    raw_volume = quote_blocks[0].get("volume")
+    try:
+        vol_arr = _to_float_array(raw_volume, length) if isinstance(raw_volume, list) and raw_volume else None
+    except YahooChartError:
+        vol_arr = None
+    if vol_arr is not None:
+        if not keep.all():
+            vol_arr = vol_arr[keep]
+        volume = pd.Series(vol_arr, index=index, name="Volume", dtype="float64")
+        if not strictly_increasing:
+            volume = volume.sort_index(kind="mergesort")
+            volume = volume[~volume.index.duplicated(keep="last")].reindex(close.index)
+
     return ChartSeries(
         symbol=symbol,
         close=close,
         adj_close=adj_close,
         event_dates=_event_dates(result, zone),
+        volume=volume,
     )
 
 
@@ -972,6 +990,39 @@ def download_close_batch(
 
     frame = _build_frame(series_map, symbols)
     return _orient(frame, symbols, single)
+
+
+def download_daily_bars(
+    symbols: str | Iterable[str],
+    *,
+    period: str,
+    max_workers: int = DEFAULT_WORKERS,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Download adjusted close, raw close and volume frames in one chart pass.
+
+    There is no yfinance fallback: a symbol that fails (or has no volume) is a
+    NaN column, so callers report an honest null instead of a made-up value.
+    """
+    symbols, _ = _normalize_symbols(symbols)
+    if not symbols:
+        empty = _build_frame({}, symbols)
+        return empty, empty.copy(), empty.copy()
+    fetched, failed = _fetch_many(
+        symbols,
+        start_date=None,
+        end_date=None,
+        period=period,
+        interval="1d",
+        max_workers=max_workers,
+        timeout=timeout,
+    )
+    for symbol, exc in failed.items():
+        logger.debug("Direct Yahoo chart fetch failed for %s: %s", symbol, exc)
+    adj = _build_frame({k: c.adj_close for k, c in fetched.items()}, symbols)
+    close = _build_frame({k: c.close for k, c in fetched.items()}, symbols)
+    volume = _build_frame({k: c.volume for k, c in fetched.items() if c.volume is not None}, symbols)
+    return adj, close, volume.reindex(close.index)
 
 
 def download_ohlcv_with_events(

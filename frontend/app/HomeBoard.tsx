@@ -10,6 +10,7 @@ import { loadMarketNews, type MarketHeadline, type MarketNews, type MarketScope 
 import { assetBadge } from "../lib/tickerSearch";
 import { nestedSquarify, squarify } from "../lib/treemap";
 import { rankSectors, UNKNOWN_SECTOR, type RankedSector } from "../lib/sectorRanking";
+import { logoLayout } from "../lib/heatmapLayout";
 import { getTtlCache, setTtlCache } from "../lib/clientCache";
 
 /** Public market data stays valid for a short window, so coming back to Home repaints instantly. */
@@ -246,6 +247,25 @@ type SizeBy = "liquidity" | "equal";
 type ColorBy = "day" | "week";
 type Block = Stock & { value: number; change: number | null };
 type Changes = { kind: "loading" } | { kind: "ready"; data: UniverseChanges; pending: boolean; staleError?: string | null } | { kind: "error"; message: string };
+const HEAT_CLASS_STORAGE_KEY = "b3lab.heatmap.class";
+/** Heatmap classes in selector order; the noun words keep the copy honest for funds and mixed classes. */
+const heatClasses: { key: AssetClass; label: string; many: string; one: string; art: "uma" | "um"; pron: "la" | "lo" }[] = [
+  { key: "acao_br", label: "Ações B3", many: "ações B3", one: "ação", art: "uma", pron: "la" },
+  { key: "fii", label: "FIIs", many: "fundos", one: "fundo", art: "um", pron: "lo" },
+  { key: "acao_us", label: "Ações EUA", many: "ações", one: "ação", art: "uma", pron: "la" },
+  { key: "reit", label: "REITs", many: "fundos", one: "fundo", art: "um", pron: "lo" },
+  { key: "etf", label: "ETFs, BDRs e Fundos", many: "ativos", one: "ativo", art: "um", pron: "lo" },
+  { key: "titulo", label: "Títulos e Renda Fixa", many: "ativos", one: "ativo", art: "um", pron: "lo" },
+  { key: "outros", label: "Cripto, Commodities e Global", many: "ativos", one: "ativo", art: "um", pron: "lo" },
+];
+const LOADING_CHANGES: Changes = { kind: "loading" };
+const changesCacheKey = (assetClass: AssetClass) => assetClass === "acao_br" ? CHANGES_CACHE_KEY : `${CHANGES_CACHE_KEY}:${assetClass}`;
+function storedHeatClass(): AssetClass {
+  try {
+    const value = window.localStorage.getItem(HEAT_CLASS_STORAGE_KEY);
+    return heatClasses.find(item => item.key === value)?.key ?? "acao_br";
+  } catch { return "acao_br"; }
+}
 const sizeOptions: Record<SizeBy, string> = { liquidity: "Liquidez 2m", equal: "Igual" };
 const colorOptions: Record<ColorBy, { label: string; short: string; step: number }> = {
   day: { label: "Variação do dia", short: "Var. dia", step: 0.01 },
@@ -260,11 +280,11 @@ function tone(change: number | null, step: number): number | null {
   return Math.sign(change) * Math.min(4, Math.floor(Math.abs(change) / step) + 1);
 }
 
-/** Stock heatmap of the local B3 list, nested by sector: area is the size metric, colour the sign and size of the change. */
-export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh, note, atlas = false }: { stocks: Stock[]; selection: string[]; busy: boolean; onSector: (sector: string) => void; onAdd: (ticker: string) => void; onRefresh: () => void; note: ReactNode; atlas?: boolean }) {
+/** Heatmap of the selected asset class, nested by sector: area is the size metric, colour the sign and size of the change. */
+export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh, note, atlas = false }: { stocks: Stock[]; selection: string[]; busy: boolean; onSector: (sector: string, assetClass: AssetClass) => void; onAdd: (ticker: string) => void; onRefresh: () => void; note: ReactNode; atlas?: boolean }) {
   const [map, setMap] = useState<HTMLDivElement | null>(null);
   // Atlas preview only: a block is inspected before it is analyzed. `peek` follows hover and focus,
-  // `pinned` holds the clicked block; on phones the pinned block opens the detail sheet.
+  // A desktop pin survives a resize. Only an explicit phone tap opens the detail sheet.
   const [pinned, setPinned] = useState<string | null>(null);
   const [peek, setPeek] = useState<string | null>(null);
   const sheet = useRef<HTMLDialogElement>(null);
@@ -291,26 +311,45 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
   const [focus, setFocus] = useState<string | null>(null);
   const [activeCell, setActiveCell] = useState<string | null>(null);
   const heatRestore = useRef<{ ticker: string; element: HTMLElement } | null>(null);
-  const [changes, setChanges] = useState<Changes>(() => {
+  const [assetClass, setAssetClass] = useState<AssetClass>("acao_br");
+  const [store, setStore] = useState<{ cls: AssetClass; value: Changes }>(() => {
     const hit = getTtlCache<UniverseChanges>(CHANGES_CACHE_KEY, CHANGES_TTL_MS);
-    return hit ? { kind: "ready", data: hit.value, pending: !hit.fresh } : { kind: "loading" };
+    return { cls: "acao_br", value: hit ? { kind: "ready", data: hit.value, pending: !hit.fresh } : LOADING_CHANGES };
   });
+  // Changes of another class are never painted on this class's blocks while its own request runs.
+  const changes = store.cls === assetClass ? store.value : LOADING_CHANGES;
+  useEffect(() => { setAssetClass(storedHeatClass()); }, []);
   useEffect(() => {
-    const hit = getTtlCache<UniverseChanges>(CHANGES_CACHE_KEY, CHANGES_TTL_MS);
-    if (hit?.fresh) { setChanges({ kind: "ready", data: hit.value, pending: false }); return; }
+    const cls = assetClass, key = changesCacheKey(cls);
+    const hit = getTtlCache<UniverseChanges>(key, CHANGES_TTL_MS);
+    if (hit?.fresh) { setStore({ cls, value: { kind: "ready", data: hit.value, pending: false } }); return; }
     let live = true;
-    setChanges(current => current.kind === "ready" ? { ...current, pending: true } : current);
-    universeChanges().then(
-      data => { if (!live) return; setTtlCache(CHANGES_CACHE_KEY, data); setChanges({ kind: "ready", data, pending: false, staleError: null }); },
+    setStore(current => current.cls === cls && current.value.kind === "ready" ? { cls, value: { ...current.value, pending: true } }
+      : { cls, value: hit ? { kind: "ready", data: hit.value, pending: true } : LOADING_CHANGES });
+    universeChanges(cls).then(
+      data => { if (!live) return; setTtlCache(key, data); setStore({ cls, value: { kind: "ready", data, pending: false, staleError: null } }); },
       error => {
         if (!live) return;
         const message = error instanceof Error ? error.message : "Variações indisponíveis.";
         // A failed refresh keeps the last honest snapshot on screen and labels it as stale.
-        setChanges(current => current.kind === "ready" ? { ...current, pending: false, staleError: message } : { kind: "error", message });
+        setStore(current => current.cls === cls && current.value.kind === "ready" ? { cls, value: { ...current.value, pending: false, staleError: message } } : { cls, value: { kind: "error", message } });
       },
     );
     return () => { live = false; };
-  }, []);
+  }, [assetClass]);
+  const classInfo = heatClasses.find(item => item.key === assetClass) ?? heatClasses[0];
+  const isB3 = assetClass === "acao_br";
+  const topWord = classInfo.art === "uma" ? `as ${classInfo.many} mais negociadas` : `os ${classInfo.many} mais negociados`;
+  const changeClass = (next: AssetClass) => {
+    setAssetClass(next);
+    setPinned(null);
+    setPeek(null);
+    setDetail(null);
+    setOnly("");
+    setActiveCell(null);
+    setFocus(null);
+    try { window.localStorage.setItem(HEAT_CLASS_STORAGE_KEY, next); } catch { /* storage unavailable: the choice lasts for this visit only */ }
+  };
   // The treemap needs the pane's real box. A collapsed mobile pane removes the box entirely, so the
   // observer alone stays quiet at the 200×100 default; measuring on toggle keeps it exact.
   const measure = useCallback(() => {
@@ -330,13 +369,19 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     if (pane && mutations) mutations.observe(pane, { attributes: true, attributeFilter: ["data-open"] });
     return () => { observer.disconnect(); mutations?.disconnect(); };
   }, [map, measure]);
-  const b3Stocks = stocks.filter(stock => !stock.asset_class || stock.asset_class === "acao_br");
+  // Other classes draw only the tickers Python quoted: until the response arrives there is no map,
+  // because the client cannot tell quoted assets from synthetic títulos on its own.
+  const classStocks = isB3 ? stocks.filter(stock => !stock.asset_class || stock.asset_class === "acao_br")
+    : changes.kind !== "ready" ? []
+    : stocks.filter(stock => stock.asset_class === assetClass && stock.ticker in changes.data.changes)
+      .map(stock => ({ ...stock, liquidity: changes.data.liquidity?.[stock.ticker] ?? null, currency: changes.data.currency?.[stock.ticker] ?? stock.currency }));
+  const equalArea = sizeBy === "equal";
   const color = colorOptions[colorBy];
   const changeOf = (ticker: string) => changes.kind === "ready" ? changes.data.changes[ticker]?.[colorBy] ?? null : null;
   const sectors = new Map<string, Block[]>();
   let unsized = 0;
-  for (const stock of b3Stocks) {
-    const value = sizeBy === "equal" ? 1 : stock.liquidity ?? 0;
+  for (const stock of classStocks) {
+    const value = equalArea ? 1 : stock.liquidity ?? 0;
     if (!(value > 0)) { unsized++; continue; }
     const key = stock.sector || "Setor não informado";
     sectors.set(key, [...sectors.get(key) ?? [], { ...stock, value, change: changeOf(stock.ticker) }]);
@@ -346,10 +391,10 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
   const ranking = rankSectors(sectors);
   const onlyItems = only && sectors.has(only) ? [...sectors.get(only)!].sort((a, b) => b.value - a.value || a.ticker.localeCompare(b.ticker, "pt-BR")) : null;
   const laid = nestedSquarify(shown.map(([key, items]) => ({ key, items })), { x: 0, y: 0, w: box.w, h: box.h }, headerHeight);
-  const missing = changes.kind === "ready" ? b3Stocks.filter(stock => changeOf(stock.ticker) === null).length : 0;
+  const missing = changes.kind === "ready" ? classStocks.filter(stock => changeOf(stock.ticker) === null).length : 0;
   const pct = (x: number) => `${x / box.w * 100}%`, pctY = (y: number) => `${y / box.h * 100}%`;
   const describe = (block: Block, sector: string) => [`${block.ticker} · ${block.company || "empresa não informada"}`, sector,
-    `Liquidez 2m ${block.liquidity === null ? "indisponível" : formatCompactValue(block.liquidity, "money", 1)}`,
+    `${isB3 ? "Liquidez 2m" : "Valor negociado 2m"} ${block.liquidity === null ? "indisponível" : formatCompactValue(block.liquidity, "money", 1, block.currency ?? "BRL")}`,
     `${color.short} ${changes.kind === "loading" ? "carregando" : block.change === null ? "sem dado" : formatValue(block.change, "fraction", 2, "BRL", true)}`].join(" · ");
   const full = selection.length >= MAX_SELECTION;
   // Roving tabindex: the treemap is one Tab stop. Sector headers and stock blocks are real
@@ -445,13 +490,13 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
   const changeGlyph = (value: number | null) => value === null || value === 0 ? "" : value > 0 ? "▲" : "▼";
   const changeText = (value: number | null) => value === null ? (changes.kind === "loading" ? "…" : "s/d") : formatValue(value, "fraction", 2, "BRL", true);
   const sectorRowBody = (item: RankedSector) => <>
-    <span className="sector-row-head"><span className="sector-row-name">{item.sector}</span><span className="sector-row-count">{item.count} {item.count === 1 ? "ação" : "ações"}</span></span>
+    <span className="sector-row-head"><span className="sector-row-name">{item.sector}</span><span className="sector-row-count">{item.count} {item.count === 1 ? classInfo.one : classInfo.many.replace(" B3", "")}</span></span>
     <span className={`sector-row-chg chg ${changeTone(item.weightedChange)}`}>{changeGlyph(item.weightedChange)}{changeGlyph(item.weightedChange) ? " " : ""}{changeText(item.weightedChange)}</span>
     <span className="sector-row-bar" aria-hidden="true"><span style={{ width: `${Math.max(4, item.share * 100)}%` }} /></span>
     {item.topTickers.length > 0 && <span className="sector-row-tickers">{item.topTickers.join(" · ")}</span>}
   </>;
   const heatmap = !phone && <>
-    <div className="hmap" ref={setMap} role="group" onKeyDown={onHeatKeyDown} aria-label={`Mapa de calor: área por ${sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}, cor por ${color.label.toLocaleLowerCase("pt-BR")}. Use as setas do teclado para navegar entre ações e Enter para ${atlas ? "fixar no inspetor" : "analisar"}.`}>
+    <div className="hmap" ref={setMap} role="group" onKeyDown={onHeatKeyDown} aria-label={`Mapa de calor: área por ${sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}, cor por ${color.label.toLocaleLowerCase("pt-BR")}. Use as setas do teclado para navegar entre ${classInfo.many.replace(" B3", "")} e Enter para ${atlas ? "fixar no inspetor" : "analisar"}.`}>
       {laid.map(sector => {
         const known = sector.key !== "Setor não informado";
         return <div key={sector.key} className="hm-sector" style={{ left: pct(sector.x), top: pctY(sector.y), width: pct(sector.w), height: pctY(sector.h) }}>
@@ -464,7 +509,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
         const level = tone(block.change, color.step);
         const big = block.w >= 64 && block.h >= 52, medium = !big && block.w >= 43 && block.h >= 30;
         const font = big ? Math.round(Math.min(22, Math.max(11, Math.min(block.w / 5.5, block.h / 4.5)))) : 11;
-        const logo = block.w >= 86 && block.h >= 84 ? 22 : 0;
+        const logo = big || medium ? logoLayout(block.w, block.h, block.ticker.length, font) : { size: 0, placement: "none" as const };
         const inside = selection.includes(block.ticker);
         const label = describe(block, sector.key);
         const value = changes.kind === "loading" ? "…" : block.change === null ? "s/d" : formatValue(block.change, "fraction", big ? 2 : 1, "BRL", true);
@@ -476,8 +521,10 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
           onMouseEnter={() => { setFocus(label); if (atlas) setPeek(block.ticker); }} onMouseLeave={() => { setFocus(null); setPeek(null); }}
           onFocus={() => { setFocus(label); setActiveCell(block.ticker); if (atlas) setPeek(block.ticker); }} onBlur={() => { setFocus(null); setPeek(null); }}>
           {(big || medium) && <span className="hm-body" aria-hidden="true">
-            {logo > 0 && <StockLogo ticker={block.ticker} company={block.company} size={logo} />}
-            <b style={{ fontSize: font }}>{block.ticker}</b>
+            {logo.placement === "stack" && <StockLogo ticker={block.ticker} company={block.company} size={logo.size} />}
+            {logo.placement === "inline"
+              ? <span className="hm-row"><StockLogo ticker={block.ticker} company={block.company} size={logo.size} /><b style={{ fontSize: font }}>{block.ticker}</b></span>
+              : <b style={{ fontSize: font }}>{block.ticker}</b>}
             <span style={{ fontSize: big ? Math.max(11, Math.round(font * .72)) : 11 }}>{value}</span>
           </span>}
         </button>;
@@ -493,7 +540,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     </div>
   </>;
   // Atlas preview: inspection never edits the selection; only the inspector's action does.
-  const stockByTicker = atlas ? new Map(b3Stocks.map(stock => [stock.ticker, stock])) : null;
+  const stockByTicker = atlas ? new Map(classStocks.map(stock => [stock.ticker, stock])) : null;
   const sectorName = (stock: Stock) => stock.sector || UNKNOWN_SECTOR;
   const changeAt = (ticker: string, key: ColorBy) => changes.kind === "ready" ? changes.data.changes[ticker]?.[key] ?? null : null;
   const subject = stockByTicker?.get((phone ? detail : peek ?? pinned) ?? "");
@@ -510,10 +557,10 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
   const closeSheet = () => { sheet.current?.close(); setDetail(null); };
   const atlasChange = (value: number | null) => <span className={`chg ${changeTone(value)}`}>{changeGlyph(value) && <span aria-hidden="true">{changeGlyph(value)} </span>}{value === null ? (changes.kind === "loading" ? "carregando" : "sem dado") : formatValue(value, "fraction", 2, "BRL", true)}</span>;
   const pickSector = (name: string) => only === name && name !== UNKNOWN_SECTOR
-    ? <button type="button" disabled={busy} onClick={() => onSector(name)}>{selection.length ? "Trocar seleção pelas mais líquidas" : "Selecionar as mais líquidas"}</button> : null;
+    ? <button type="button" disabled={busy} onClick={() => onSector(name, assetClass)}>{isB3 ? (selection.length ? "Trocar seleção pelas mais líquidas" : "Selecionar as mais líquidas") : selection.length ? `Trocar seleção ${classInfo.art === "uma" ? "pelas" : "pelos"} mais ${classInfo.art === "uma" ? "negociadas" : "negociados"}` : `Selecionar ${topWord}`}</button> : null;
   const stockCard = (stock: Stock, preview: boolean) => {
     const sector = sectorName(stock);
-    const peers = (sectors.get(sector) ?? []).filter(peer => peer.liquidity !== null).sort((a, b) => (b.liquidity ?? 0) - (a.liquidity ?? 0));
+    const peers = (sectors.get(sector) ?? []).filter(peer => peer.liquidity !== null && (peer.currency ?? "BRL") === (stock.currency ?? "BRL")).sort((a, b) => (b.liquidity ?? 0) - (a.liquidity ?? 0));
     const rank = peers.findIndex(peer => peer.ticker === stock.ticker) + 1;
     const inside = selection.includes(stock.ticker);
     return <>
@@ -521,12 +568,12 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
         <StockLogo ticker={stock.ticker} company={stock.company} size={36} />
         <div><h3 className="atlas-name" id={sheetTitle}>{stock.ticker}</h3><p className="atlas-company">{stock.company || "Empresa não informada"}</p></div>
       </div>
-      {(preview || inside || !phone) && <p className="atlas-state">{preview ? "Prévia · clique ou Enter para fixar" : inside ? "Já está na seleção" : "Fixada no inspetor"}</p>}
+      {(preview || inside || !phone) && <p className="atlas-state">{preview ? "Prévia · clique ou Enter para fixar" : inside ? "Já está na seleção" : "Fixado no inspetor"}</p>}
       <dl className="atlas-figures">
         <div><dt>Var. dia</dt><dd>{atlasChange(changeAt(stock.ticker, "day"))}</dd></div>
         <div><dt>Var. 5 pregões</dt><dd>{atlasChange(changeAt(stock.ticker, "week"))}</dd></div>
-        <div><dt>Liquidez 2m</dt><dd>{stock.liquidity === null ? "indisponível" : formatCompactValue(stock.liquidity, "money", 1)}</dd></div>
-        <div><dt>No setor</dt><dd>{rank > 0 ? `${rank}ª de ${peers.length} por liquidez` : "sem liquidez informada"}</dd></div>
+        <div><dt>{isB3 ? "Liquidez 2m" : "Valor negociado 2m"}</dt><dd>{stock.liquidity === null ? "indisponível" : formatCompactValue(stock.liquidity, "money", 1, stock.currency ?? "BRL")}</dd></div>
+        <div><dt>No setor</dt><dd>{rank > 0 ? `${rank}º de ${peers.length} por liquidez${isB3 ? "" : " em " + (stock.currency ?? "BRL")}` : "sem liquidez informada"}</dd></div>
       </dl>
       <p className="atlas-sector-line">Setor <b>{sector}</b></p>
       <div className="atlas-actions" ref={actions}>
@@ -537,6 +584,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     </>;
   };
   const onlyRank = ranking.find(item => item.sector === only);
+  const assetCount = (count: number) => `${count} ${count === 1 ? classInfo.one : classInfo.many.replace(" B3", "")}`;
   const weighting = sizeBy === "liquidity" ? "ponderada por liquidez" : "média simples";
   const sectorCard = (item: RankedSector) => {
     const moving = (onlyItems ?? []).filter(block => block.change !== null);
@@ -546,7 +594,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
       <li key={block.ticker}><button type="button" onClick={() => setPinned(block.ticker)} aria-label={`Inspecionar ${block.ticker}`}><b>{block.ticker}</b>{atlasChange(block.change)}</button></li>)}</ul></div>;
     return <>
       <h3 className="atlas-name">{item.sector}</h3>
-      <p className="atlas-state">{item.count} {item.count === 1 ? "ação" : "ações"} no mapa</p>
+      <p className="atlas-state">{assetCount(item.count)} no mapa</p>
       <dl className="atlas-figures">
         <div><dt>{color.short}</dt><dd>{atlasChange(item.weightedChange)}<small>{weighting}</small></dd></div>
         {sizeBy === "liquidity" && <div><dt>Liquidez do mapa</dt><dd>{formatValue(item.share, "fraction", 1)}</dd></div>}
@@ -560,15 +608,15 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     </>;
   };
   const marketCard = atlas && !phone && !subject && !onlyRank && <>
-    <h3 className="atlas-name">B3 por setor</h3>
-    <p className="atlas-state">{b3Stocks.length} ações em {sectors.size} setores · {color.short.toLocaleLowerCase("pt-BR")} {weighting}</p>
+    <h3 className="atlas-name">{isB3 ? "B3" : classInfo.label} por setor</h3>
+    <p className="atlas-state">{assetCount(classStocks.length)} em {sectors.size} {sectors.size === 1 ? "setor" : "setores"} · {color.short.toLocaleLowerCase("pt-BR")} {weighting}</p>
     <ol className="atlas-index" aria-label="Índice de setores por liquidez">
       {ranking.map(item => {
         const body = <><span className="atlas-index-name">{item.sector}</span>{atlasChange(item.weightedChange)}<span className="atlas-index-bar" aria-hidden="true"><span style={{ width: `${Math.max(2, item.share * 100)}%` }} /></span></>;
-        return <li key={item.sector}>{item.known ? <button type="button" onClick={() => exploreSector(item.sector)} aria-label={`Explorar ${item.sector}: ${item.count} ações, ${color.short} ${changeText(item.weightedChange)}`}>{body}</button> : <div>{body}</div>}</li>;
+        return <li key={item.sector}>{item.known ? <button type="button" onClick={() => exploreSector(item.sector)} aria-label={`Explorar ${item.sector}: ${assetCount(item.count)}, ${color.short} ${changeText(item.weightedChange)}`}>{body}</button> : <div>{body}</div>}</li>;
       })}
     </ol>
-    <p className="atlas-hint">Passe o cursor sobre o mapa ou navegue com as setas. Clique ou Enter fixa a ação aqui.</p>
+    <p className="atlas-hint">Passe o cursor sobre o mapa ou navegue com as setas. Clique ou Enter fixa o ativo aqui.</p>
   </>;
   const inspector = atlas && !phone && <section className="atlas-inspector" id="inspetor-do-mapa" aria-label="Inspetor do mapa" tabIndex={-1}>
     <header className="atlas-inspector-bar">
@@ -576,7 +624,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
       {pinned && <button type="button" className="atlas-unpin" onClick={() => setPinned(null)}><Icon name="close" size={14} />Desafixar {pinned}</button>}
     </header>
     <div className="atlas-inspector-body">{subject ? stockCard(subject, subject.ticker !== pinned) : onlyRank ? sectorCard(onlyRank) : marketCard}</div>
-    <p className="visually-hidden" role="status">{pinned ? `${pinned} fixada no inspetor.` : ""}</p>
+    <p className="visually-hidden" role="status">{pinned ? `${pinned} fixado no inspetor.` : ""}</p>
   </section>;
   const tiles = atlas && phone && !only ? squarify(ranking.map(item => ({ ...item, value: item.totalValue })), { x: 0, y: 0, w: box.w, h: box.h }) : [];
   const atlasPhone = atlas && phone && <>
@@ -591,9 +639,9 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
         <h3 className="pane-sub">{only}</h3>
         {atlasChange(onlyRank.weightedChange)}
       </div>
-      <p className="atlas-state">{onlyRank.count} {onlyRank.count === 1 ? "ação" : "ações"} · {color.short.toLocaleLowerCase("pt-BR")} {weighting}</p>
+      <p className="atlas-state">{assetCount(onlyRank.count)} · {color.short.toLocaleLowerCase("pt-BR")} {weighting}</p>
       {pickSector(only)}
-      <ul className="sector-stocks" aria-label={`Ações do setor ${only}`}>
+      <ul className="sector-stocks" aria-label={`Ativos do setor ${only}`}>
         {onlyItems.map(block => {
           const inside = selection.includes(block.ticker);
           return <li key={block.ticker}>
@@ -625,20 +673,24 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     </dialog>}
   </>;
   return <Pane icon="heatmap" title={atlas ? "Atlas setorial" : "Mapa de calor"} area="sec" className={atlas ? "pane-sectors is-atlas" : "pane-sectors"} narrowCollapsed={!atlas}
-    meta={<>{b3Stocks.length} ações B3 · {sectors.size} setores{changes.kind === "ready" && changes.pending ? <> <Revalidating /></> : changes.kind === "ready" && changes.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</>}
-    actions={<button type="button" disabled={busy} onClick={onRefresh} title="Limpa o cache compartilhado da Fundamentus e busca novos dados">Atualizar Fundamentus</button>}>
+    meta={<>{classStocks.length} {classStocks.length === 1 ? classInfo.one : classInfo.many} · {sectors.size} {sectors.size === 1 ? "setor" : "setores"}{changes.kind === "ready" && changes.pending ? <> <Revalidating /></> : changes.kind === "ready" && changes.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</>}
+    actions={isB3 ? <button type="button" disabled={busy} onClick={onRefresh} title="Limpa o cache compartilhado da Fundamentus e busca novos dados">Atualizar Fundamentus</button> : undefined}>
     <div className="hm-controls">
+      <label>Classe<select aria-label="Classe" value={assetClass} onChange={event => changeClass(event.target.value as AssetClass)}>{heatClasses.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
       <label>Tamanho<select aria-label="Tamanho" value={sizeBy} onChange={event => setSizeBy(event.target.value as SizeBy)}>{Object.entries(sizeOptions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
       {!phone && <label>Cor<select aria-label="Cor" value={colorBy} onChange={event => setColorBy(event.target.value as ColorBy)}>{Object.entries(colorOptions).map(([key, option]) => <option key={key} value={key}>{option.label}</option>)}</select></label>}
       <label>Setor<select aria-label="Setor" value={only} onChange={event => exploreSector(event.target.value)}><option value="">Todos os setores</option>{names.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
     </div>
     <div className="map-help">
-      <span>{atlas ? (phone ? "Escolha um setor e toque em uma ação para ver os detalhes." : "Passe o cursor ou use as setas para inspecionar. Clique para fixar a ação no inspetor.") : phone ? (selection.length ? "Toque em uma ação para adicioná-la à seleção." : "Toque em uma ação para analisar.") : selection.length ? "Escolha uma ação no mapa para adicioná-la à seleção." : "Escolha uma ação no mapa para analisar."}</span>
-      {!atlas && only && only !== "Setor não informado" && <button type="button" disabled={busy} onClick={() => onSector(only)}>{selection.length ? "Trocar seleção pelas mais líquidas" : "Selecionar as mais líquidas"}</button>}
+      <span>{atlas ? (phone ? "Escolha um setor e toque em um ativo para ver os detalhes." : "Passe o cursor ou use as setas para inspecionar. Clique para fixar o ativo no inspetor.") : phone ? (selection.length ? `Toque em ${classInfo.art} ${classInfo.one} para adicioná-${classInfo.pron} à seleção.` : `Toque em ${classInfo.art} ${classInfo.one} para analisar.`) : selection.length ? `Escolha ${classInfo.art} ${classInfo.one} no mapa para adicioná-${classInfo.pron} à seleção.` : `Escolha ${classInfo.art} ${classInfo.one} no mapa para analisar.`}</span>
+      {!atlas && only && pickSector(only)}
       {selection.length > 0 && <a href="#selecao-de-acoes">Ver seleção ↑</a>}
     </div>
     {note}
-    {atlas ? (phone ? atlasPhone : <div className="atlas-stage">
+    {!isB3 && changes.kind === "loading" ? <Loading>Carregando {classInfo.label}…</Loading>
+      : !isB3 && changes.kind === "error" ? <Notice tone="negative">{classInfo.label} indisponíveis no momento. O mapa volta quando o Yahoo Finance responder.</Notice>
+      : changes.kind === "ready" && classStocks.length === 0 ? <Notice tone="info">Nenhum ativo com cotação nesta classe.</Notice>
+      : atlas ? (phone ? atlasPhone : <div className="atlas-stage">
       <div className="atlas-field"><a className="hm-skip-link" href="#inspetor-do-mapa">Pular para o inspetor</a>{heatmap}</div>
       {inspector}
     </div>) : phone ? <>
@@ -647,7 +699,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
           <h3 className="pane-sub">{only}</h3>
           <button type="button" className="sector-clear" onClick={() => setOnly("")} style={{ minHeight: 44 }}>Todos os setores</button>
         </div>
-        <ul className="sector-stocks" aria-label={`Ações do setor ${only}`}>
+        <ul className="sector-stocks" aria-label={`${classInfo.many.replace(" B3", "").replace(/^./, letter => letter.toLocaleUpperCase("pt-BR"))} do setor ${only}`}>
           {onlyItems.map(block => {
             const inside = selection.includes(block.ticker);
             return <li key={block.ticker}>
@@ -662,16 +714,16 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
             </li>;
           })}
         </ul>
-      </div> : <ul className="sector-list" aria-label="Setores da B3 por liquidez e variação">
+      </div> : <ul className="sector-list" aria-label={isB3 ? "Setores da B3 por liquidez e variação" : `Setores de ${classInfo.label} por valor negociado e variação`}>
         {ranking.map(item => <li className="sector-row" key={item.sector}>
           {item.known
             ? <button type="button" className="sector-row-main" aria-pressed={only === item.sector} onClick={() => setOnly(item.sector)} style={{ minHeight: 44 }}>{sectorRowBody(item)}</button>
             : <div className="sector-row-main">{sectorRowBody(item)}</div>}
           {item.known && <div className="sector-row-action">
             <button type="button" disabled={busy}
-              aria-label={selection.length ? `Ver ações do setor ${item.sector}` : `Selecionar as ações mais líquidas de ${item.sector}`}
-              onClick={() => selection.length ? setOnly(item.sector) : onSector(item.sector)}
-              style={{ minHeight: 44 }}>{selection.length ? "Ver ações" : "Selecionar"}</button>
+              aria-label={selection.length ? `Ver ${classInfo.many.replace(" B3", "")} do setor ${item.sector}` : isB3 ? `Selecionar as ações mais líquidas de ${item.sector}` : `Selecionar ${topWord} de ${item.sector}`}
+              onClick={() => selection.length ? setOnly(item.sector) : onSector(item.sector, assetClass)}
+              style={{ minHeight: 44 }}>{selection.length ? `Ver ${classInfo.many.replace(" B3", "")}` : "Selecionar"}</button>
           </div>}
         </li>)}
       </ul>}
@@ -679,8 +731,12 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     <a className="hm-skip-link" href="#mapa-de-calor-depois">Pular mapa de calor</a>
     {heatmap}
     </>}
-    <p className="pane-foot">{changes.kind === "loading" ? "Carregando variações do Yahoo Finance…" : changes.kind === "error" ? `Variações indisponíveis: ${changes.message}` : `${color.label}: ${changes.data.source}, pregão de ${shortDate(changes.data.session)}, atualizado ${brasiliaTime.format(new Date(changes.data.fetched_at))}.`}
-      {" "}Tamanho: Fundamentus, liquidez média diária em 2 meses.{unsized > 0 && sizeBy === "liquidity" ? ` ${unsized} ações sem liquidez ficam fora do mapa.` : ""}</p>
+    <p className="pane-foot">{changes.kind === "loading" ? "Carregando variações do Yahoo Finance…" : changes.kind === "error" ? `Variações indisponíveis: ${changes.message}` : `${color.label}: ${changes.data.source}${changes.data.session ? `, pregão de ${shortDate(changes.data.session)}` : ""}, atualizado ${brasiliaTime.format(new Date(changes.data.fetched_at))}.`}
+      {" "}{isB3 ? "Tamanho: Fundamentus, liquidez média diária em 2 meses." : changes.kind !== "ready" ? "" : `Tamanho: ${changes.kind === "ready" && changes.data.liquidity_source ? changes.data.liquidity_source : "Yahoo Finance · valor médio negociado em ~2 meses"}, na moeda de cotação.`}
+      {unsized > 0 && sizeBy === "liquidity" && (isB3 || changes.kind === "ready") ? ` ${unsized} ${classInfo.many.replace(" B3", "")} sem liquidez ficam fora do mapa.` : ""}
+      {!isB3 && classStocks.some(stock => (stock.currency ?? "BRL") !== "BRL") ? " Variação na moeda de cotação, sem conversão cambial." : ""}
+      {!isB3 && new Set(classStocks.map(stock => stock.currency ?? "BRL")).size > 1 ? " Áreas em reais e em dólares não são convertidas entre si." : ""}
+      {changes.kind === "ready" && (changes.data.excluded_synthetic ?? 0) > 0 ? ` ${changes.data.excluded_synthetic} títulos sem cotação de mercado (Tesouro Direto, CDB, LCI…) ficam fora do mapa.` : ""}</p>
   </Pane>;
 }
 
