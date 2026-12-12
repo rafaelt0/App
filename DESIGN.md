@@ -12,10 +12,16 @@ with a direction glyph. Heatmap fills use darker shades for readable white text.
 Keep the B3Lab name, flask-and-candlestick mark, Brazilian Portuguese copy, and
 current financial behavior. Bundle fonts locally. Do not add gradients, glow,
 blur, drop shadows, decorative texture, remote font services, fake live data
-(invented quotes, flashing prices), or color-only status.
+(invented quotes), or color-only status.
 
-The market strip under the command bar is the one scrolling element. It shows
-only provider values from `/api/market/strip`, focused on B3 and the Brazilian
+The market strip under the command bar is the one scrolling element. Visitors
+choose its items with the "Personalizar" dialog (up to 30 Yahoo-quoted assets,
+saved per anonymous owner, default: the B3-focused set below). It shows only
+provider values from `/api/market/tape`, refreshed about every 30 seconds while
+any market behind an item is open and every 5 minutes otherwise. A changed
+value gets a brief subtle tint beside its existing ▲ or ▼ glyph (none under
+reduced motion), and an item Yahoo cannot quote stays in place as
+"indisponível". The default set is focused on B3 and the Brazilian
 market: delayed Yahoo Finance closes for B3 indices, the dollar, and liquid B3
 stocks with a signed daily change and a ▲ or ▼ glyph, then BCB SGS macro rates
 in percent. Each item's title names its source and reference date. A failed source is listed

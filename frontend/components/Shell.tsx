@@ -4,12 +4,13 @@ import { Icon, PageIcon, type PagePath } from "./Icon";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
-import { subscribeActivity } from "../lib/api";
+import { api, subscribeActivity } from "../lib/api";
 import { comparisonColors } from "../lib/home";
 import { ASSET_CLASS_FILTERS, assetBadge, clampActiveIndex, type PickerFilter } from "../lib/tickerSearch";
 import { useAssetPicker } from "../lib/useAssetPicker";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp, type Session, type Stock } from "./AppProvider";
 import { preloadPlotly } from "./Chart";
+import TapeEditor, { type TapeConfig } from "./TapeEditor";
 import { formatBrasilia, formatCompactValue, formatValue, type Unit } from "./ui";
 
 export type StripItem = { key: string; group: "macro" | "market" | "stock"; label: string; symbol: string | null; value: number; unit: Unit; currency: string | null; digits: number; change: number | null; change_unit: ChangeUnit | null; change_note: string | null; note: string | null; as_of: string; source: string };
@@ -56,20 +57,97 @@ function Change({ value, unit = "fraction", tone: toned = true }: { value: numbe
 }
 export { Change };
 
+export type TapeItem = { key: string; label: string; symbol: string; value: number | null; available: boolean; unit: Unit; currency: string | null; digits: number; change: number | null; change_unit: ChangeUnit | null; change_note: string | null; note: string | null; as_of: string | null; source: string; fetched_at: string | null; stale: boolean; open: boolean };
+export type TapePayload = { items: TapeItem[]; missing: string[]; live: boolean; refresh_seconds: number; updated_at: string | null; stale: boolean };
+const TAPE_RETRY_MS = 60_000;
+const TAPE_FLASH_MS = 1500;
+
 function Tape() {
-  const { strip, failed } = useMarket();
+  const { loading, session } = useApp();
+  // Both must hold: a tape request before the session cookie exists would mint a second owner.
+  const ready = !loading && session !== null;
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [tape, setTape] = useState<TapePayload | null>(null);
+  const [failed, setFailed] = useState(false);
   const [paused, setPaused] = useState(false);
-  if (!strip?.items.length) return <div className="tape is-empty" role="status">{failed || strip ? "Cotações e indicadores indisponíveis no momento." : "Carregando cotações…"}</div>;
-  const items = strip.items.filter(item => item.group !== "macro");
-  const list = (hidden?: boolean) => <ul className="tape-list" aria-hidden={hidden || undefined}>{items.map(item => <li key={item.key} title={`${item.label}: ${item.source}, referência ${item.as_of.split("-").reverse().join("/")}`}>
-    <b>{item.label}</b><span>{formatValue(item.value, item.unit, item.digits, item.currency ?? "BRL")}</span><Change value={item.change} unit={item.change_unit} />
+  const [config, setConfig] = useState<TapeConfig | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [version, setVersion] = useState(0);
+  const [flashes, setFlashes] = useState<Record<string, "up" | "down">>({});
+  const previous = useRef(new Map<string, number>());
+  useEffect(() => {
+    // The first tape request would race session creation and could replace its cookie.
+    if (!ready) return;
+    let active = true;
+    let timer = 0;
+    let running = false;
+    const controller = new AbortController();
+    const load = async () => {
+      window.clearTimeout(timer);
+      // One load at a time, none while hidden (the visibility handler resumes polling).
+      if (!active || running || document.visibilityState === "hidden") return;
+      running = true;
+      let wait = TAPE_RETRY_MS;
+      try {
+        // Plain fetch: background refreshes should not drive the shell's activity indicator.
+        const response = await fetch("/api/market/tape", { credentials: "same-origin", cache: "no-store", signal: controller.signal });
+        if (!response.ok) throw new Error(String(response.status));
+        const next: TapePayload = await response.json();
+        if (!active) return;
+        const changed: Record<string, "up" | "down"> = {};
+        for (const item of next.items) {
+          const before = previous.current.get(item.key);
+          if (item.value !== null && before !== undefined && item.value !== before) changed[item.key] = item.value > before ? "up" : "down";
+          if (item.value !== null) previous.current.set(item.key, item.value);
+        }
+        setTape(next);
+        setFailed(false);
+        // Reduced motion skips the transient flash and its tick; the daily arrow stays as the static cue.
+        if (Object.keys(changed).length && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) setFlashes(changed);
+        wait = Math.max(5, next.refresh_seconds) * 1000;
+      } catch {
+        if (active) setFailed(true);
+      } finally {
+        running = false;
+      }
+      if (active && document.visibilityState === "visible") timer = window.setTimeout(load, wait);
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") void load(); };
+    previous.current.clear();
+    void load();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { active = false; controller.abort(); window.clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, [version, ready]);
+  useEffect(() => {
+    if (!Object.keys(flashes).length) return;
+    const timer = window.setTimeout(() => setFlashes({}), TAPE_FLASH_MS);
+    return () => window.clearTimeout(timer);
+  }, [flashes]);
+  const openEditor = async () => {
+    setConfigError(null);
+    try { setConfig(await api<TapeConfig>("/api/market/tape/config")); setEditing(true); }
+    catch { setConfigError("Não foi possível abrir a personalização. Tente novamente."); }
+  };
+  const editor = editing && config ? <TapeEditor config={config} unavailable={new Set((tape?.items ?? []).filter(item => !item.available).map(item => item.key))}
+    onClose={() => { setEditing(false); }} onSaved={() => setVersion(current => current + 1)} /> : null;
+  const personalize = <>{configError && <span className="tape-error" role="alert" title={configError}>! {configError}</span>}<button type="button" className="tape-edit" disabled={!ready} aria-label="Personalizar faixa de cotações" onClick={() => void openEditor()}><Icon name="settings" size={13} /><span>Personalizar</span></button></>;
+  if (!tape) return <><div className="tape is-empty" role="status"><span className="tape-message">{failed ? "Cotações indisponíveis no momento." : "Carregando cotações…"}</span>{personalize}</div>{editor}</>;
+  if (!tape.items.length) return <><div className="tape is-empty" role="status"><span className="tape-message">Faixa vazia. Escolha os ativos que quer acompanhar.</span>{personalize}</div>{editor}</>;
+  const list = (hidden?: boolean) => <ul className="tape-list" aria-hidden={hidden || undefined}>{tape.items.map(item => <li key={item.key} className={flashes[item.key] ? `is-flash-${flashes[item.key]}` : undefined}
+    title={item.available ? `${item.label}: ${item.source}, referência ${(item.as_of ?? "").split("-").reverse().join("/")}` : `${item.label}: sem cotação no Yahoo Finance`}>
+    <b>{item.label}</b>
+    <span className="tape-tick">{flashes[item.key] && <><span aria-hidden="true">{flashes[item.key] === "up" ? "▲" : "▼"}</span><span className="visually-hidden">{flashes[item.key] === "up" ? "cotação subiu" : "cotação caiu"}</span></>}</span>
+    {item.available && item.value !== null ? <><span>{formatValue(item.value, item.unit, item.digits, item.currency ?? "BRL")}</span><Change value={item.change} unit={item.change_unit} /></> : <span className="tape-na">— indisponível</span>}
   </li>)}</ul>;
-  const updatedLabel = strip.updated_at ? formatBrasilia(strip.updated_at, false).replace(" (horário de Brasília)", "") : "sem horário";
-  return <section className="tape" aria-label="Cotações com atraso" data-paused={paused}>
-    <div className="tape-viewport"><div className="tape-track" style={{ animationDuration: `${items.length * 5}s` }}>{list()}{list(true)}</div></div>
-    <span className={`tape-source${strip.stale ? " is-stale-data" : ""}`}>{strip.stale ? "! Desatualizado · " : ""}Yahoo · atraso · {updatedLabel}</span>
+  const stale = tape.stale || failed;
+  const updatedLabel = tape.updated_at ? formatBrasilia(tape.updated_at, false).replace(" (horário de Brasília)", "") : "sem horário";
+  return <><section className="tape" aria-label="Cotações com atraso" data-paused={paused}>
+    <div className="tape-viewport"><div className="tape-track" style={{ animationDuration: `${tape.items.length * 5}s` }}>{list()}{list(true)}</div></div>
+    {stale && <span className="tape-stale-flag is-stale-data">! Desatualizado</span>}
+    <span className="tape-source">Yahoo · atraso · {updatedLabel}</span>
     <button type="button" className="tape-toggle" aria-pressed={paused} aria-label={paused ? "Retomar rolagem das cotações" : "Pausar rolagem das cotações"} onClick={() => setPaused(!paused)}><Icon name={paused ? "play" : "pause"} size={13} filled /></button>
-  </section>;
+    {personalize}
+  </section>{editor}</>;
 }
 
 function Clock() {
