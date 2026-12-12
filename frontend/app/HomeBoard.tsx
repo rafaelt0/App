@@ -12,6 +12,7 @@ import { nestedSquarify } from "../lib/treemap";
 import { rankSectors, type RankedSector } from "../lib/sectorRanking";
 import { logoLayout } from "../lib/heatmapLayout";
 import { getTtlCache, setTtlCache } from "../lib/clientCache";
+import { browserStorage, HOME_CLASSES, readHomeClass, saveHomeClass } from "../lib/homeAssetClass";
 
 /** Public market data stays valid for a short window, so coming back to Home repaints instantly. */
 const QUOTES_TTL_MS = 60_000;
@@ -41,17 +42,10 @@ function Range52({ low, high, price, currency = "BRL", priceUnit = "money" }: { 
 type MonitorProps = {
   selection: string[]; stocks: Stock[]; watchlist: string[]; ready: HomeResult | null; busy: boolean; picker: ReactNode; notices: ReactNode;
   onQuick: (ticker: string) => void; onFavorite: (ticker: string) => void; onAdd: (ticker: string) => void; onRemove: (ticker: string) => void;
+  assetClass: AssetClass; onAssetClass: (next: AssetClass) => void;
 };
 
-const starterTabs: { key: AssetClass; label: string }[] = [
-  { key: "acao_br", label: "Ações B3" },
-  { key: "fii", label: "FIIs" },
-  { key: "acao_us", label: "Ações EUA" },
-  { key: "reit", label: "REITs" },
-  { key: "titulo", label: "Títulos e RF" },
-  { key: "etf", label: "ETFs e BDRs" },
-  { key: "outros", label: "Outros" },
-];
+const starterTabs: { key: AssetClass; label: string }[] = HOME_CLASSES.map(item => ({ key: item.key, label: item.tab }));
 
 type MonitorQuote = {
   price: number; change: number | null; currency?: string | null; digits?: number; as_of?: string | null;
@@ -108,10 +102,17 @@ function useQuickQuotes(enabled: boolean, tickers: string): QuoteBook {
   return book;
 }
 
+/** Asset class shared by the quick list and the heatmap; remembered in the heatmap's saved preference. */
+export function useHomeAssetClass(): [AssetClass, (next: AssetClass) => void] {
+  const [assetClass, setAssetClass] = useState<AssetClass>("acao_br");
+  useEffect(() => { setAssetClass(readHomeClass(browserStorage())); }, []);
+  const choose = useCallback((next: AssetClass) => { setAssetClass(next); saveHomeClass(browserStorage(), next); }, []);
+  return [assetClass, choose];
+}
+
 /** Selection quote table: delayed Yahoo quote, Fundamentus/Yahoo/BCB indicators once analysed. */
-export function Monitor({ selection, stocks, watchlist, ready, busy, picker, notices, onQuick, onFavorite, onAdd, onRemove }: MonitorProps) {
+export function Monitor({ selection, stocks, watchlist, ready, busy, picker, notices, onQuick, onFavorite, onAdd, onRemove, assetClass, onAssetClass }: MonitorProps) {
   const { strip } = useMarket();
-  const [starterClass, setStarterClass] = useState<AssetClass>("acao_br");
   const byTicker = new Map(stocks.map(stock => [stock.ticker, stock]));
   const companies = new Map(ready?.companies.map(company => [company.ticker, company]) ?? []);
   const units = new Map(ready?.comparison_indicators.map(item => [item.key, item.unit]) ?? []);
@@ -133,9 +134,11 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
   }, [liquidKey]);
   const quotes = useQuickQuotes(selection.length === 0, quoteKey);
   const updatingQuotes = selection.length === 0 && quotes.kind === "ready" && quotes.pending;
-  const classList = quickTickersByClass[starterClass]?.map(ticker => byTicker.get(ticker)).filter((stock): stock is Stock => !!stock) ?? [];
-  const starters = starterClass === "acao_br" && liquid.length ? liquid.slice(0, 14) : classList.length ? classList : quickTickers.map(ticker => byTicker.get(ticker)).filter((stock): stock is Stock => !!stock);
+  const classList = quickTickersByClass[assetClass]?.map(ticker => byTicker.get(ticker)).filter((stock): stock is Stock => !!stock) ?? [];
+  const starters = assetClass === "acao_br" && liquid.length ? liquid.slice(0, 14) : classList.length ? classList : quickTickers.map(ticker => byTicker.get(ticker)).filter((stock): stock is Stock => !!stock);
   const [showAll, setShowAll] = useState(false);
+  const [seenClass, setSeenClass] = useState(assetClass);
+  if (seenClass !== assetClass) { setSeenClass(assetClass); setShowAll(false); }
   const wide = useMedia("(min-width: 901px)");
   const initialRows = wide ? 14 : 6;
   const shownStarters = showAll ? starters : starters.slice(0, initialRows);
@@ -192,11 +195,11 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
       <div className="quick-bar">
         <h3 className="visually-hidden">Ativos para análise rápida</h3>
         <div className="quick-cats" role="group" aria-label="Classes de ativos em destaque">
-          {starterTabs.map(tab => <button type="button" key={tab.key} aria-pressed={starterClass === tab.key} onClick={() => { setStarterClass(tab.key); setShowAll(false); }}>{tab.label}</button>)}
+          {starterTabs.map(tab => <button type="button" key={tab.key} aria-pressed={assetClass === tab.key} onClick={() => onAssetClass(tab.key)}>{tab.label}</button>)}
         </div>
       </div>
       <ScrollX label="Ativos para análise rápida"><table className="grid monitor is-quick"><caption className="visually-hidden">Ativos para análise rápida</caption>
-        <thead><tr><th scope="col">Ativo</th><th scope="col" className="quick-detail">Nome / Setor</th>{["titulo", "etf", "outros"].includes(starterClass) && <th scope="col" className="num quick-detail" title="Classe e moeda do ativo">Classe</th>}<th scope="col" className="num">Últ.</th><th scope="col" className="num">Var.</th></tr></thead>
+        <thead><tr><th scope="col">Ativo</th><th scope="col" className="quick-detail">Nome / Setor</th>{["titulo", "etf", "outros"].includes(assetClass) && <th scope="col" className="num quick-detail" title="Classe e moeda do ativo">Classe</th>}<th scope="col" className="num">Últ.</th><th scope="col" className="num">Var.</th></tr></thead>
         <tbody>{shownStarters.map(stock => {
           const modeled = quotes.unquoted.has(stock.ticker);
           const live = modeled ? undefined : quotes.quotes[stock.ticker];
@@ -213,7 +216,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
             : asOf ? `Yahoo Finance com atraso, ${shortDate(asOf)}` : modeled ? "Sem cotação de mercado" : pending ? "Carregando cotação" : "Cotação indisponível no momento";
           const rate = live?.unit === "percent";
           const identity = [stock.company, stock.sector, assetBadge(stock)].filter(Boolean).join(" · ");
-          const showClassCol = ["titulo", "etf", "outros"].includes(starterClass);
+          const showClassCol = ["titulo", "etf", "outros"].includes(assetClass);
           return <tr key={stock.ticker}>
             <th scope="row" title={identity}><button type="button" className="row-btn" disabled={busy} aria-label={`Analisar ${stock.ticker} agora`} onClick={() => onQuick(stock.ticker)}><span className="tk"><StockLogo ticker={stock.ticker} company={stock.company} size={16} />{stock.ticker}</span><span className="quick-action" aria-hidden="true">Analisar</span></button>
               <span className="quick-identity">{stock.company || stock.ticker}<span>{stock.sector && ` · ${stock.sector}`} · {assetBadge(stock)}</span></span>
@@ -239,7 +242,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
         </li>;
       })}</ul>
     </>}
-    {!selection.length && <p className="pane-foot">{starterClass === "titulo" ? "Tesouro Direto · PU de compra do Tesouro Transparente. CDI · taxa anual do BCB, variação em p.p. CDB e IPCA+ · taxa do contrato, sem cotação de mercado." : "Cotações com atraso · Yahoo Finance"}</p>}
+    {!selection.length && <p className="pane-foot">{assetClass === "titulo" ? "Tesouro Direto · PU de compra do Tesouro Transparente. CDI · taxa anual do BCB, variação em p.p. CDB e IPCA+ · taxa do contrato, sem cotação de mercado." : "Cotações com atraso · Yahoo Finance"}</p>}
   </Pane>;
 }
 
@@ -247,25 +250,9 @@ type SizeBy = "liquidity" | "equal";
 type ColorBy = "day" | "week";
 type Block = Stock & { value: number; change: number | null };
 type Changes = { kind: "loading" } | { kind: "ready"; data: UniverseChanges; pending: boolean; staleError?: string | null } | { kind: "error"; message: string };
-const HEAT_CLASS_STORAGE_KEY = "b3lab.heatmap.class";
-/** Heatmap classes in selector order; the noun words keep the copy honest for funds and mixed classes. */
-const heatClasses: { key: AssetClass; label: string; many: string; one: string; art: "uma" | "um"; pron: "la" | "lo" }[] = [
-  { key: "acao_br", label: "Ações B3", many: "ações B3", one: "ação", art: "uma", pron: "la" },
-  { key: "fii", label: "FIIs", many: "fundos", one: "fundo", art: "um", pron: "lo" },
-  { key: "acao_us", label: "Ações EUA", many: "ações", one: "ação", art: "uma", pron: "la" },
-  { key: "reit", label: "REITs", many: "fundos", one: "fundo", art: "um", pron: "lo" },
-  { key: "etf", label: "ETFs, BDRs e Fundos", many: "ativos", one: "ativo", art: "um", pron: "lo" },
-  { key: "titulo", label: "Títulos e Renda Fixa", many: "ativos", one: "ativo", art: "um", pron: "lo" },
-  { key: "outros", label: "Cripto, Commodities e Global", many: "ativos", one: "ativo", art: "um", pron: "lo" },
-];
+const heatClasses = HOME_CLASSES;
 const LOADING_CHANGES: Changes = { kind: "loading" };
 const changesCacheKey = (assetClass: AssetClass) => assetClass === "acao_br" ? CHANGES_CACHE_KEY : `${CHANGES_CACHE_KEY}:${assetClass}`;
-function storedHeatClass(): AssetClass {
-  try {
-    const value = window.localStorage.getItem(HEAT_CLASS_STORAGE_KEY);
-    return heatClasses.find(item => item.key === value)?.key ?? "acao_br";
-  } catch { return "acao_br"; }
-}
 const sizeOptions: Record<SizeBy, string> = { liquidity: "Liquidez 2m", equal: "Igual" };
 const colorOptions: Record<ColorBy, { label: string; short: string; step: number }> = {
   day: { label: "Variação do dia", short: "Var. dia", step: 0.01 },
@@ -281,7 +268,7 @@ function tone(change: number | null, step: number): number | null {
 }
 
 /** Stock heatmap of the local B3 list, nested by sector: area is the size metric, colour the sign and size of the change. */
-export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh, note }: { stocks: Stock[]; selection: string[]; busy: boolean; onSector: (sector: string, assetClass: AssetClass) => void; onAdd: (ticker: string) => void; onRefresh: () => void; note: ReactNode }) {
+export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, onSector, onAdd, onRefresh, note }: { stocks: Stock[]; assetClass: AssetClass; onAssetClass: (next: AssetClass) => void; selection: string[]; busy: boolean; onSector: (sector: string, assetClass: AssetClass) => void; onAdd: (ticker: string) => void; onRefresh: () => void; note: ReactNode }) {
   const [map, setMap] = useState<HTMLDivElement | null>(null);
   const [box, setBox] = useState({ w: 200, h: 100 });
   const [sizeBy, setSizeBy] = useState<SizeBy>("liquidity");
@@ -291,14 +278,12 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
   const [focus, setFocus] = useState<string | null>(null);
   const [activeCell, setActiveCell] = useState<string | null>(null);
   const heatRestore = useRef<{ ticker: string; element: HTMLElement } | null>(null);
-  const [assetClass, setAssetClass] = useState<AssetClass>("acao_br");
   const [store, setStore] = useState<{ cls: AssetClass; value: Changes }>(() => {
     const hit = getTtlCache<UniverseChanges>(CHANGES_CACHE_KEY, CHANGES_TTL_MS);
     return { cls: "acao_br", value: hit ? { kind: "ready", data: hit.value, pending: !hit.fresh } : LOADING_CHANGES };
   });
   // Changes of another class are never painted on this class's blocks while its own request runs.
   const changes = store.cls === assetClass ? store.value : LOADING_CHANGES;
-  useEffect(() => { setAssetClass(storedHeatClass()); }, []);
   useEffect(() => {
     const cls = assetClass, key = changesCacheKey(cls);
     const hit = getTtlCache<UniverseChanges>(key, CHANGES_TTL_MS);
@@ -320,13 +305,13 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
   const classInfo = heatClasses.find(item => item.key === assetClass) ?? heatClasses[0];
   const isB3 = assetClass === "acao_br";
   const topWord = classInfo.art === "uma" ? `as ${classInfo.many} mais negociadas` : `os ${classInfo.many} mais negociados`;
-  const changeClass = (next: AssetClass) => {
-    setAssetClass(next);
+  const [seenClass, setSeenClass] = useState(assetClass);
+  if (seenClass !== assetClass) {
+    setSeenClass(assetClass);
     setOnly("");
     setActiveCell(null);
     setFocus(null);
-    try { window.localStorage.setItem(HEAT_CLASS_STORAGE_KEY, next); } catch { /* storage unavailable: the choice lasts for this visit only */ }
-  };
+  }
   // The treemap needs the pane's real box. A collapsed mobile pane removes the box entirely, so the
   // observer alone stays quiet at the 200×100 default; measuring on toggle keeps it exact.
   const measure = useCallback(() => {
@@ -476,7 +461,7 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     meta={<>{classStocks.length} {classStocks.length === 1 ? classInfo.one : classInfo.many} · {sectors.size} {sectors.size === 1 ? "setor" : "setores"}{changes.kind === "ready" && changes.pending ? <> <Revalidating /></> : changes.kind === "ready" && changes.staleError ? <> · <span className="stale-chip">! Desatualizado</span></> : null}</>}
     actions={isB3 ? <button type="button" disabled={busy} onClick={onRefresh} title="Limpa o cache compartilhado da Fundamentus e busca novos dados">Atualizar Fundamentus</button> : undefined}>
     <div className="hm-controls">
-      <label>Classe<select aria-label="Classe" value={assetClass} onChange={event => changeClass(event.target.value as AssetClass)}>{heatClasses.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
+      <label>Classe<select aria-label="Classe" value={assetClass} onChange={event => onAssetClass(event.target.value as AssetClass)}>{heatClasses.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
       <label>Tamanho<select aria-label="Tamanho" value={sizeBy} onChange={event => setSizeBy(event.target.value as SizeBy)}>{Object.entries(sizeOptions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
       {!phone && <label>Cor<select aria-label="Cor" value={colorBy} onChange={event => setColorBy(event.target.value as ColorBy)}>{Object.entries(colorOptions).map(([key, option]) => <option key={key} value={key}>{option.label}</option>)}</select></label>}
       <label>Setor<select aria-label="Setor" value={only} onChange={event => setOnly(event.target.value)}><option value="">Todos os setores</option>{names.map(name => <option key={name} value={name}>{name}</option>)}</select></label>

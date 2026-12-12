@@ -4,7 +4,8 @@ Fundamentos is the home page. The user selects up to 20 tickers (by search, quic
 
 ## Sub-features
 
-- `home-select` builds the selection via the `Escolha ações para analisar` combobox or the quick-pick buttons (`WEGE3`, `PETR4`, `VALE3`, `ITUB4`, `RENT3`, `ABEV3`, `EGIE3`, `RADL3`) shown while the selection is empty.
+- `home-select` builds the selection via the `Qual ativo você quer analisar?` combobox (options are `[role=option]` buttons starting with the ticker; chips have `Remover <T>`) or the quick-list rows `Analisar <T> agora` shown while the selection is empty.
+- `home-class` is one asset class shared by the quick-list tabs (`role=group` `Classes de ativos em destaque`: `Ações B3`, `FIIs`, `Ações EUA`, `REITs`, `Títulos e RF`, `ETFs e BDRs`, `Outros`, pressed tab has `aria-pressed=true`) and the `Mapa de calor` select `Classe`. Either control switches both, resets the map's `Setor` filter and collapses the quick list's `Ver mais`. The class survives a reload (`localStorage` `b3lab.heatmap.class`) and a selection: changing `Classe` while tickers are selected shows that tab once the selection is cleared. Tabs are equal-width grid cells, 4 + 3 or 7 in one row on wide panes.
 - `home-sectors` opens `Setores e favoritos` and uses the multi-select `Escolha um ou mais setores` or the sector buttons (`Bancos`, `Petróleo e Gás`, …). These auto-pick the most liquid tickers and show `Selecionamos os N ativos mais líquidos…`.
 - `home-analyze` uses `Analisar` to show sections `Setor`, `Informações de Mercado`, `Indicadores Financeiros`, `Saúde Financeira`, `Preço-alvo e consenso`, and `Síntese do Analista`. With 2 or more tickers it also shows `Comparação Gráfica de Múltiplos`.
 - `home-favorite` toggles `☆ Favoritar · <T>` / `★ Favoritado · <T>`. The ticker then appears under `Favoritos` with a `Remover <T> dos favoritos` button.
@@ -26,9 +27,14 @@ Preconditions:
 - Baseline from `README.md` with an empty selection.
 - Fundamentus and Yahoo Finance reachable.
 
-- **Open page.** Run `$V browser open /` and `$V browser wait-text "Selecione ativos para analisar"`. The quick-pick grid `Seleção rápida · ações líquidas` is visible.
+- **Open page.** Run `$V browser open /` and `$V browser wait-text "Ações EUA"`. The quick-list class tabs and the `Mapa de calor` pane are visible.
+- **Class, tab to map.** Run `$V browser click "FIIs"`. The `FIIs` tab is pressed, the quick list shows `HGLG11`, `KNRI11`, …, and `$V browser eval 'document.querySelector("select[aria-label=Classe]").value'` returns `fii`; the map meta reads `N fundos · M setores`.
+- **Class, map to tab.** Run `$V browser select "Classe" "Ações EUA"`. The `Ações EUA` tab is pressed and the quick list shows `AAPL`, `MSFT`, …. The first load of a class shows `0 ações · 0 setores` until `/api/universe/changes` answers.
+- **Class persistence.** Reload with `$V browser open /`. Both controls come back on the last class.
+- **Class through a selection.** Run `$V browser fill "Qual ativo você quer analisar?" PETR4`, `$V browser click PETR4 --role option --contains`, `$V browser select "Classe" "REITs"`, then `$V browser click "Remover PETR4" --contains`. The quick list returns on the pressed `REITs` tab (`O`, `PLD`, `AMT`, …).
+- **Tab grid.** At 1440×1000, 1024×800, 800×900 and 375×812, every `.quick-cats button` has the same width and `scrollWidth <= clientWidth`, including the bold pressed `ETFs e BDRs` at 1024 (320px pane).
 - **Quick pick.** Run `$V browser click "WEGE3" --role button --contains`. The chip `WEGE3` and `1/20 ativos selecionados.` show, and so does the notice `Clique em Analisar para buscar os indicadores…`.
-- **Search add.** Run `$V browser fill "Escolha ações para analisar" ITUB4` and `$V browser press Enter`. The caption reads `2/20 ativos selecionados.`
+- **Search add.** Run `$V browser fill "Qual ativo você quer analisar?" ITUB4` and `$V browser press Enter`. The caption reads `2/20 ativos selecionados.`
 - **Analyze.** Run `$V browser click "Analisar"` and `$V browser wait-text "Preço-alvo e consenso" --timeout 300`. Sections `Setor`, `Informações de Mercado`, `Comparação Gráfica de Múltiplos`, and `Síntese do Analista` show cards `WEGE3 · …` and `ITUB4 · …`. Capture `snapshot` + `screenshot --full` to `$EV/fundamentos/`.
 - **Export.** Run `$V browser click "Exportar dados fundamentalistas (CSV bruto)" --download`. A CSV lands in `$EV/downloads/` with one row per analyzed ticker.
 - **Favorite.** Run `$V browser click "☆ Favoritar · WEGE3"` then `$V browser wait-text "★ Favoritado · WEGE3"`. Second view: `$V db "select uid, ticker from watchlist"` lists `WEGE3`. `$V browser click "Setores e favoritos" --role summary` then shows `WEGE3` with `Remover WEGE3 dos favoritos`.
@@ -38,6 +44,7 @@ Preconditions:
 
 - Changing the selection discards results immediately. `Analisar` must be clicked again; results never auto-refresh.
 - Quick-pick and sector buttons render only while the selection is empty.
+- Below 901px the `Mapa de calor` pane starts collapsed: `$V browser click "Mapa de calor" --contains` before addressing `Classe` or `Setor`.
 - Fundamentos favorites and Screener favorites share the same `watchlist` table for the session.
 - A ticker missing from Fundamentus shows a `Dados Fundamentus indisponíveis para …` warning. That is a source failure to report, not a pass.
 - The selection is shared with Portfólio. Analyzing here does **not** load a portfolio.
