@@ -5,8 +5,7 @@ import { api, ApiError, prefetchPrices } from "../lib/api";
 import { applyOptimisticSelection, applyOptimisticWatchlist, reconcileSession, replayPendingOps, type PendingOp } from "../lib/optimistic";
 import Shell from "./Shell";
 import Tutorial from "./Tutorial";
-import Welcome from "./Welcome";
-import { Notice } from "./ui";
+import Boot, { initialBoot, type BootProgress } from "./Boot";
 
 export type AssetClass = "acao_br" | "fii" | "acao_us" | "reit" | "titulo" | "etf" | "outros";
 export type Stock = { ticker: string; company: string; sector: string; liquidity: number | null; asset_class?: AssetClass; currency?: string; supports_shares?: boolean; share_step?: number };
@@ -38,6 +37,8 @@ export const MAX_SELECTION = 20;
 export const SELECTION_FULL_MESSAGE = "Seleção cheia: remova um ativo para adicionar outro.";
 const Context = createContext<AppContext | null>(null);
 let bootstrap: Promise<{ session: Session; stocks: Stock[] }> | null = null;
+/** The two requests behind `bootstrap`, kept apart so the boot screen can report each one as it lands. */
+let bootParts: { session: Promise<Session>; universe: Promise<{ stocks: Omit<Stock, "liquidity">[] }> } | null = null;
 let liquidity: Promise<Record<string, number | null>> | null = null;
 
 function loadLiquidity() {
@@ -53,11 +54,22 @@ function loadLiquidity() {
 function initialize() {
   loadLiquidity();
   if (!bootstrap) {
-    bootstrap = Promise.all([api<Session>("/api/session"), api<{ stocks: Omit<Stock, "liquidity">[] }>("/api/universe")]).then(([session, universe]) => {
+    bootParts = { session: api<Session>("/api/session"), universe: api<{ stocks: Omit<Stock, "liquidity">[] }>("/api/universe") };
+    bootstrap = Promise.all([bootParts.session, bootParts.universe]).then(([session, universe]) => {
       return { session, stocks: universe.stocks.map(stock => ({ ...stock, liquidity: null })) };
     }).catch(error => { bootstrap = null; throw error; });
   }
   return bootstrap;
+}
+
+/** Reports each bootstrap request separately; returns a canceller so an unmounted provider stops listening. */
+function trackBoot(report: (update: Partial<BootProgress>) => void) {
+  let active = true;
+  const parts = bootParts;
+  if (!parts) return () => {};
+  parts.session.then(value => { if (active) report({ session: "done", selection: value.selection.length }); }, () => { if (active) report({ session: "failed" }); });
+  parts.universe.then(value => { if (active) report({ assets: "done", assetCount: value.stocks.length }); }, () => { if (active) report({ assets: "failed" }); });
+  return () => { active = false; };
 }
 
 export function useApp() {
@@ -73,6 +85,8 @@ export default function AppProvider({ children }: { children: ReactNode }) {
   const [selectionPending, setSelectionPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [boot, setBoot] = useState<BootProgress>(initialBoot);
+  const reportBoot = useCallback((update: Partial<BootProgress>) => setBoot(current => ({ ...current, ...update })), []);
   /** Authoritative server snapshot: the only source of `revision` and the rollback target. */
   const serverSessionRef = useRef<Session | null>(null);
   /** Snapshot currently painted, derived by replaying `pendingOpsRef` over `serverSessionRef`. */
@@ -104,11 +118,13 @@ export default function AppProvider({ children }: { children: ReactNode }) {
   const displayed = useCallback(() => currentRef.current ?? serverSessionRef.current, []);
   useEffect(() => {
     let active = true;
-    initialize().then(value => {
+    const pending = initialize();
+    const untrack = trackBoot(reportBoot);
+    pending.then(value => {
       if (active) { accept(value.session); setStocks(value.stocks); setLoading(false); }
     }).catch(reason => { if (active) { setError(reason instanceof Error ? reason.message : String(reason)); setLoading(false); } });
-    return () => { active = false; };
-  }, [accept]);
+    return () => { active = false; untrack(); };
+  }, [accept, reportBoot]);
   useEffect(() => {
     if (loading || error) return;
     let active = true;
@@ -197,8 +213,8 @@ export default function AppProvider({ children }: { children: ReactNode }) {
     });
   }, []);
   async function retry() {
-    setLoading(true); setError(null); bootstrap = null;
-    try { const value = await initialize(); accept(value.session); setStocks(value.stocks); }
+    setLoading(true); setError(null); setBoot(initialBoot); bootstrap = null;
+    try { const pending = initialize(); trackBoot(reportBoot); const value = await pending; accept(value.session); setStocks(value.stocks); }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setLoading(false); }
   }
@@ -206,8 +222,7 @@ export default function AppProvider({ children }: { children: ReactNode }) {
     setTutorialOpen(false);
   }
   let content = children;
-  if (loading) content = <Welcome />;
-  else if (error) content = <Notice tone="negative">{error}<button onClick={retry}>Tentar novamente</button></Notice>;
+  if (loading || error) content = <Boot progress={boot} error={loading ? null : error} onRetry={retry} />;
   return <Context value={{ session: current, stocks, loading, selectionPending, error, openTutorial: () => setTutorialOpen(true), setSelection, refreshSession, toggleFavorite, upsertStocks }}>
     <Shell>{content}</Shell>
     {tutorialOpen && <Tutorial onDismiss={dismissTutorial} />}

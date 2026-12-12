@@ -178,15 +178,19 @@ function useShortcutHint() {
   return hint;
 }
 
-/** The flask-and-candlestick mark at 18px; the wordmark beside it carries the name in Sans. */
-function BrandMark() {
-  return <svg className="cmd-mark" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false">
-    <path d="M8 2.7v4.1L3.5 15a1.1 1.1 0 0 0 1 1.6h11a1.1 1.1 0 0 0 1-1.6L12 6.8V2.7" fill="none" stroke="var(--brand-primary)" strokeWidth="1.5" strokeLinejoin="round" />
-    <path d="M7 1.3h6" stroke="var(--brand-primary)" strokeWidth="1.8" strokeLinecap="round" />
-    <path d="M7.6 11v5" stroke="var(--brand-positive)" strokeWidth="1" />
-    <rect x="6.6" y="12.4" width="2" height="2.6" rx=".4" fill="var(--brand-positive)" />
-    <path d="M12.2 10v5.6" stroke="var(--brand-danger)" strokeWidth="1" />
-    <rect x="11.2" y="11.2" width="2" height="3.4" rx=".4" fill="var(--brand-danger)" />
+/** The flask-and-candlestick mark; the wordmark beside it carries the name in Sans. The boot screen animates its parts by class. */
+export function BrandMark({ className = "cmd-mark" }: { className?: string }) {
+  return <svg className={className} viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false">
+    <path className="mark-flask" pathLength={1} d="M8 2.7v4.1L3.5 15a1.1 1.1 0 0 0 1 1.6h11a1.1 1.1 0 0 0 1-1.6L12 6.8V2.7" fill="none" stroke="var(--brand-primary)" strokeWidth="1.5" strokeLinejoin="round" />
+    <path className="mark-rim" d="M7 1.3h6" stroke="var(--brand-primary)" strokeWidth="1.8" strokeLinecap="round" />
+    <g className="mark-candle mark-up">
+      <path d="M7.6 11v5" stroke="var(--brand-positive)" strokeWidth="1" />
+      <rect x="6.6" y="12.4" width="2" height="2.6" rx=".4" fill="var(--brand-positive)" />
+    </g>
+    <g className="mark-candle mark-down">
+      <path d="M12.2 10v5.6" stroke="var(--brand-danger)" strokeWidth="1" />
+      <rect x="11.2" y="11.2" width="2" height="3.4" rx=".4" fill="var(--brand-danger)" />
+    </g>
   </svg>;
 }
 
