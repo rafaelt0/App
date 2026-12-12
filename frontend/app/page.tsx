@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "./home.css";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp } from "../components/AppProvider";
-import type { SelectionUpdate } from "../components/AppProvider";
+import type { AssetClass, SelectionUpdate } from "../components/AppProvider";
 import HomeResults from "../components/HomeResults";
 import StockPicker from "../components/StockPicker";
 import { Headlines, Macro, Monitor, SectorMap } from "./HomeBoard";
@@ -131,22 +131,22 @@ export default function HomePage() {
     }, analyze);
   }
 
-  async function selectSector(sector: string) {
+  async function selectSector(sector: string, assetClass: AssetClass = "acao_br") {
     if (selectionPending.current) return;
     selectionPending.current = true;
     setSelecting(true);
     setMapNote(null);
     setSelectionError(null);
     try {
-      const options = await suggestions([sector]);
-      if (!options.autopick.length) { setMapNote({ text: "Nenhuma ação disponível neste setor." }); return; }
+      const options = await suggestions([sector], assetClass);
+      if (!options.autopick.length) { setMapNote({ text: assetClass === "acao_br" ? "Nenhuma ação disponível neste setor." : "Nenhum ativo disponível neste setor." }); return; }
       let before: string[] = [];
       const updated = await setSelection(current => {
         before = [...current];
         return options.autopick;
       });
       setSectorUndo(before.join(",") === updated.selection.join(",") ? null : { tickers: before, revision: updated.revision });
-      setMapNote({ text: `${updated.selection.length} ações mais líquidas de ${sector}, entre ${options.count} disponíveis.` });
+      setMapNote({ text: assetClass === "acao_br" ? `${updated.selection.length} ações mais líquidas de ${sector}, entre ${options.count} disponíveis.` : `${updated.selection.length} ativos mais negociados de ${sector}, entre ${options.count} disponíveis.` });
     } catch (cause) {
       setMapNote({ text: (cause as Error).message, failed: true });
     } finally {
@@ -306,7 +306,7 @@ export default function HomePage() {
           : !analysisError && <Idle>Consulte os indicadores e os preços-alvo da seleção acima.</Idle>}
       </Pane>}
     </div>}
-    <SectorMap stocks={stocks} selection={selection} busy={disabled} onSector={sector => void selectSector(sector)}
+    <SectorMap stocks={stocks} selection={selection} busy={disabled} onSector={(sector, assetClass) => void selectSector(sector, assetClass)}
       onAdd={ticker => addStock(ticker, selection.length === 0 ? "scroll" : undefined)} onRefresh={() => void run("source")}
       note={mapNote && <Notice tone={mapNote.failed ? "negative" : "info"}>{mapNote.text} {undo && <button type="button" disabled={disabled} onClick={() => void editSelection(undo.tickers)}>Desfazer</button>}</Notice>} />
     </div>

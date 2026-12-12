@@ -908,10 +908,11 @@ def _change(last, previous):
     return last / previous - 1
 
 
-def universe_changes(adjusted: pd.DataFrame, tickers) -> dict:
+def symbol_changes(adjusted: pd.DataFrame, symbol_by_ticker: dict) -> dict:
     """Daily and five-session changes, as fractions, from Yahoo adjusted closes.
 
-    `adjusted` has one column per Yahoo symbol and one row per session. Every
+    `adjusted` has one column per Yahoo symbol and one row per session, and
+    `symbol_by_ticker` maps each reported ticker to its column. Every
     change is measured on the download's own latest sessions, so a stock that
     did not trade on one of them gets None instead of a change over a longer span.
     Rows quoted for under half the symbols (a stray weekend quote) are not sessions,
@@ -923,18 +924,48 @@ def universe_changes(adjusted: pd.DataFrame, tickers) -> dict:
         raise ValueError("Yahoo Finance não retornou cotações.")
     quoted = adjusted.notna().sum(axis=1)
     adjusted = adjusted[quoted >= _MIN_SESSION_COVERAGE * quoted.max()]
-    if adjusted.iloc[-1].notna().sum() < _MIN_SESSION_COVERAGE * len(tickers):
+    if adjusted.iloc[-1].notna().sum() < _MIN_SESSION_COVERAGE * len(symbol_by_ticker):
         raise ValueError("Yahoo Finance devolveu cotações para poucas ações.")
 
     def between(column, back):
         return _change(column.iloc[-1], column.iloc[-1 - back]) if len(column) > back else None
 
     changes = {}
-    for ticker in tickers:
-        symbol = f"{ticker}.SA"
+    for ticker, symbol in symbol_by_ticker.items():
         column = adjusted[symbol] if symbol in adjusted else None
         changes[ticker] = {"day": None, "week": None} if column is None else {"day": between(column, 1), "week": between(column, 5)}
     return {"session": adjusted.index[-1].date().isoformat(), "changes": changes}
+
+
+def universe_changes(adjusted: pd.DataFrame, tickers) -> dict:
+    """B3 universe changes: `symbol_changes` with each ticker quoted as `<ticker>.SA`."""
+    return symbol_changes(adjusted, {ticker: f"{ticker}.SA" for ticker in tickers})
+
+
+# About two months of sessions, mirroring Fundamentus' two-month liquidity window.
+TRADED_VALUE_SESSIONS = 42
+_MIN_TRADED_VALUE_SESSIONS = 5
+
+
+def traded_value(close: pd.Series, volume: pd.Series, symbol: str) -> float | None:
+    """Average daily traded value in the quote currency, or None when it is not meaningful.
+
+    Equities and ETFs use close x volume. Crypto volume from Yahoo is already in the
+    quote currency. Indices, FX and futures have no usable traded value (contract
+    multipliers), so they are None, as is anything with fewer than five valid sessions.
+    """
+    if symbol.startswith("^") or symbol.endswith("=X") or symbol.endswith("=F"):
+        return None
+    if close is None or volume is None:
+        return None
+    crypto = "-USD" in symbol
+    values = (volume if crypto else close * volume).tail(TRADED_VALUE_SESSIONS)
+    valid = volume.tail(TRADED_VALUE_SESSIONS)
+    mask = values.notna() & valid.notna() & (valid > 0) & values.map(math.isfinite)
+    values = values[mask]
+    if len(values) < _MIN_TRADED_VALUE_SESSIONS:
+        return None
+    return float(values.mean())
 
 
 def _universe_download_closes(symbols):
@@ -970,4 +1001,47 @@ def get_universe_changes(tickers: tuple) -> dict:
     adjusted = _universe_download_closes([f"{ticker}.SA" for ticker in tickers])
     result = universe_changes(adjusted, tickers)
     result["fetched_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return result
+
+
+CLASS_PRICE_PERIOD = "3mo"
+
+
+@cache_data(ttl=600, stale=QUOTE_STALE_SECONDS, persist=True)
+def get_class_changes(asset_class: str) -> dict:
+    """One Yahoo pass for a catalog asset class: latest-session changes and traded value.
+
+    Only curated catalog entries that carry a Yahoo symbol are quoted. Synthetic
+    accrual instruments (no symbol) are counted in `excluded_synthetic` and user-added
+    dynamic assets never appear.
+    """
+    from utils.assets import ASSET_CLASS_LABELS, EXTRA_ASSETS_BY_TICKER
+
+    if asset_class not in ASSET_CLASS_LABELS:
+        raise ValueError("Classe de ativo desconhecida.")
+    members = [item for item in EXTRA_ASSETS_BY_TICKER.values() if item["asset_class"] == asset_class]
+    quoted = {item["ticker"]: item for item in members if item.get("yahoo_symbol")}
+    excluded = len(members) - len(quoted)
+    if not quoted:
+        return {"asset_class": asset_class, "session": None, "changes": {}, "liquidity": {},
+                "currency": {}, "excluded_synthetic": excluded,
+                "fetched_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+    symbol_by_ticker = {ticker: item["yahoo_symbol"] for ticker, item in quoted.items()}
+    symbols = list(dict.fromkeys(symbol_by_ticker.values()))
+    try:
+        adjusted, close, volume = yahoo_http.download_daily_bars(
+            symbols, period=CLASS_PRICE_PERIOD, max_workers=16, timeout=_YF_UNIVERSE_TIMEOUT_SECONDS)
+    except yahoo_http.YahooChartError as exc:
+        raise ValueError("Yahoo Finance não retornou cotações.") from exc
+    result = symbol_changes(adjusted, symbol_by_ticker)
+    liquidity = {}
+    for ticker, symbol in symbol_by_ticker.items():
+        liquidity[ticker] = traded_value(close[symbol], volume[symbol], symbol) if symbol in close and symbol in volume else None
+    result.update({
+        "asset_class": asset_class,
+        "liquidity": liquidity,
+        "currency": {ticker: item["currency"] for ticker, item in quoted.items()},
+        "excluded_synthetic": excluded,
+        "fetched_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    })
     return result

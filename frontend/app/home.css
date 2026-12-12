@@ -323,3 +323,7 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
   .link-btn { min-height: 44px; padding-inline: 6px; }
   .monitor .quick-action { padding-inline: 10px; }
 }
+/* Inline logo beside the ticker on medium blocks: one row, never wider than the block. */
+.hm-row { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; max-width: 100%; }
+.hm-row b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hm-row > :first-child { flex: none; }

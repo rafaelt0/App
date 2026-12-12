@@ -831,6 +831,70 @@ def test_universe_changes_route_reports_fractions_and_fails_with_503(home_api, m
     assert response.status_code == 503 and "Yahoo Finance não retornou cotações" in response.json()["detail"]
 
 
+def _class_payload(asset_class="fii"):
+    return {"asset_class": asset_class, "session": "2026-11-06", "fetched_at": "2026-11-07T18:00:00+00:00",
+            "changes": {"FIIA11": {"day": 0.01, "week": 0.02}, "FIIB11": {"day": None, "week": None}},
+            "liquidity": {"FIIA11": 5000.0, "FIIB11": None},
+            "currency": {"FIIA11": "BRL", "FIIB11": "BRL"}, "excluded_synthetic": 0}
+
+
+def test_universe_changes_route_serves_a_class_and_rejects_unknown_classes(home_api, monkeypatch):
+    client, _, _ = home_api
+    seen = []
+
+    def fetch(asset_class):
+        seen.append(asset_class)
+        return _class_payload(asset_class)
+
+    monkeypatch.setattr(home, "get_class_changes", fetch)
+    body = client.get("/api/universe/changes", params={"asset_class": "fii"}).json()
+    assert seen == ["fii"]
+    assert body["unit"] == "fraction" and body["asset_class"] == "fii" and body["liquidity"]["FIIA11"] == 5000.0
+    assert body["changes"]["FIIB11"] == {"day": None, "week": None}
+    assert client.get("/api/universe/changes", params={"asset_class": "bogus"}).status_code == 422
+
+    def unavailable(asset_class):
+        raise ValueError("Yahoo Finance não retornou cotações.")
+
+    monkeypatch.setattr(home, "get_class_changes", unavailable)
+    response = client.get("/api/universe/changes", params={"asset_class": "etf"})
+    assert response.status_code == 503 and "Yahoo Finance" in response.json()["detail"]
+
+
+def test_universe_changes_default_and_acao_br_keep_the_b3_payload(home_api, monkeypatch):
+    client, _, _ = home_api
+    home._UNIVERSE_CHANGES_HOT_CACHE.clear()
+    monkeypatch.setattr(home, "get_universe_changes", lambda tickers: {
+        **market_data.universe_changes(adjusted_closes(), tickers), "fetched_at": "x"})
+    monkeypatch.setattr(home, "get_class_changes", lambda c: pytest.fail("B3 must not use the class path"))
+    default = client.get("/api/universe/changes").json()
+    explicit = client.get("/api/universe/changes", params={"asset_class": "acao_br"}).json()
+    assert default == explicit and "liquidity" not in default and default["unit"] == "fraction"
+
+
+def test_class_suggestions_rank_by_traded_value_and_cap_autopick_at_eight(home_api, monkeypatch):
+    client, _, _ = home_api
+    entries = {f"F{n:02d}": {"ticker": f"F{n:02d}", "asset_class": "fii", "sector": "Papel", "yahoo_symbol": f"F{n:02d}.SA"}
+               for n in range(10)}
+    entries["FX"] = {"ticker": "FX", "asset_class": "fii", "sector": "Tijolo", "yahoo_symbol": "FX.SA"}
+    entries["SYN"] = {"ticker": "SYN", "asset_class": "fii", "sector": "Papel", "yahoo_symbol": None}
+    monkeypatch.setattr(home, "EXTRA_ASSETS_BY_TICKER", entries)
+    liquidity = {f"F{n:02d}": float(n) for n in range(9)}
+    liquidity["F09"] = None
+    monkeypatch.setattr(home, "get_class_changes", lambda c: {"liquidity": liquidity})
+    body = client.post("/api/universe/suggestions", json={"sectors": ["Papel"], "asset_class": "fii"}).json()
+    assert body["tickers"] == [f"F{n:02d}" for n in range(8, -1, -1)] + ["F09"]
+    assert body["autopick"] == [f"F{n:02d}" for n in range(8, 0, -1)] and len(body["autopick"]) == 8
+    assert body["count"] == 10 and "Yahoo" in body["source"]
+    assert client.post("/api/universe/suggestions", json={"asset_class": "bogus"}).status_code == 422
+
+    def unavailable(asset_class):
+        raise ValueError("falhou")
+
+    monkeypatch.setattr(home, "get_class_changes", unavailable)
+    assert client.post("/api/universe/suggestions", json={"asset_class": "fii"}).status_code == 503
+
+
 # --- Progressive Home analysis (mode="core" + /enrich) ----------------------
 
 
