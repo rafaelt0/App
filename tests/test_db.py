@@ -70,3 +70,30 @@ def test_database_file_uses_wal_and_keeps_the_owner_tables(tmp_path, monkeypatch
 
     assert mode == "wal"
     assert {"cache", "watchlist", "portfolio"} <= tables
+
+
+def test_strip_config_defaults_to_none_and_round_trips_order(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "_DB", str(tmp_path / "strip.sqlite"))
+
+    assert db.strip_get("owner-a") is None
+    assert db.strip_set("owner-a", ["usd", "AAPL", "ibov"]) is True
+    assert db.strip_get("owner-a") == ["usd", "AAPL", "ibov"]
+    assert db.strip_set("owner-a", ["MXRF11"]) is True
+    assert db.strip_get("owner-a") == ["MXRF11"]
+
+
+def test_strip_config_keeps_an_empty_list_distinct_from_never_saved(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "_DB", str(tmp_path / "strip.sqlite"))
+
+    assert db.strip_set("owner-a", []) is True
+    assert db.strip_get("owner-a") == []
+    assert db.strip_get("owner-b") is None
+
+
+def test_strip_config_is_isolated_per_owner(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "_DB", str(tmp_path / "strip.sqlite"))
+
+    db.strip_set("owner-a", ["AAPL"])
+    db.strip_set("owner-b", ["PETR4"])
+    assert db.strip_get("owner-a") == ["AAPL"]
+    assert db.strip_get("owner-b") == ["PETR4"]

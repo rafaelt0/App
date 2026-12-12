@@ -113,6 +113,13 @@ def _create_schema(conn):
             updated_at REAL NOT NULL
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS strip_config (
+            uid TEXT PRIMARY KEY,
+            items TEXT NOT NULL,
+            updated_at REAL NOT NULL
+        )
+    """)
     conn.commit()
 
 
@@ -248,6 +255,37 @@ def wl_has(uid: str, ticker: str) -> bool:
             return row is not None
     except Exception:
         logger.warning("wl_has failed for uid=%s ticker=%s", uid, ticker, exc_info=True)
+        return False
+
+
+# ── Market strip configuration ─────────────────────────────────────────────────
+
+def strip_get(uid: str) -> list[str] | None:
+    """The owner's saved strip ids in order, or None when never saved (default applies)."""
+    try:
+        with _conn() as c:
+            row = c.execute("SELECT items FROM strip_config WHERE uid = ?", (uid,)).fetchone()
+        if row is None:
+            return None
+        items = json.loads(row[0])
+        return [str(item) for item in items] if isinstance(items, list) else None
+    except Exception:
+        logger.warning("strip_get failed for uid=%s", uid, exc_info=True)
+        return None
+
+
+def strip_set(uid: str, items: list[str]) -> bool:
+    """Replace the owner's strip ids. An empty list is a valid saved strip."""
+    try:
+        with _conn() as c:
+            c.execute(
+                "INSERT INTO strip_config (uid, items, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(uid) DO UPDATE SET items = excluded.items, updated_at = excluded.updated_at",
+                (uid, json.dumps(list(items)), time.time()),
+            )
+        return True
+    except Exception:
+        logger.warning("strip_set failed for uid=%s", uid, exc_info=True)
         return False
 
 
