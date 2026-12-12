@@ -49,7 +49,7 @@
 .tut-cursor-arrow { display: block; transform-origin: 2px 2px; transition: transform 110ms ease-out; }
 .tut-cursor.is-pressing .tut-cursor-arrow { transform: scale(.86) translate(1px, 1px); }
 .tut-cursor-ripple { position: absolute; top: -11px; left: -11px; width: 24px; height: 24px; border: 1.5px solid var(--accent); border-radius: 999px; animation: tut-ripple 440ms cubic-bezier(.16, 1, .3, 1) forwards; }
-.tut-cursor-badge { position: absolute; top: 18px; left: 16px; padding: 3px 7px; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface-app); color: var(--accent); font: 600 10px/1.2 var(--mono); white-space: nowrap; }
+.tut-cursor-badge { position: absolute; top: 18px; left: 16px; padding: 3px 7px; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface-app); color: var(--accent); font: 600 11px/1.2 var(--mono); white-space: nowrap; }
 .tut-cursor.is-left .tut-cursor-badge { left: auto; right: 12px; }
 .tut-cursor.is-up .tut-cursor-badge { top: auto; bottom: 12px; }
 
@@ -72,7 +72,7 @@
 .tut-mini-count { color: var(--text-3); font: 500 11px var(--sans); font-variant-numeric: var(--numeric); white-space: nowrap; }
 .tut-mini-count b { color: var(--accent); }
 .tut-mini-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
-.tut-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 3px 0 6px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--pane); color: var(--text); font: 500 10.5px/1 var(--mono); animation: tut-pop 160ms ease-out; }
+.tut-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 3px 0 6px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--pane); color: var(--text); font: 500 11px/1 var(--mono); animation: tut-pop 160ms ease-out; }
 .tut-chip i { width: 8px; height: 8px; border-radius: 2px; }
 .tut-chip button { width: 16px; height: 16px; min-height: 16px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--text-3); font-size: 11px; }
 .tut-mini-empty { color: var(--text-3); font: 11.5px var(--sans); }
@@ -157,7 +157,7 @@
 .tut-scr-table button:hover:not(:disabled) { border-color: transparent; background: var(--surface-muted); }
 .tut-scr-table b { color: var(--text); font: 600 11.5px var(--mono); letter-spacing: .02em; }
 .tut-scr-co { overflow: hidden; color: var(--text-2); font: 12px var(--sans); text-overflow: ellipsis; white-space: nowrap; }
-.tut-scr-badge { color: var(--text-3); font: 10.5px var(--sans); }
+.tut-scr-badge { color: var(--text-3); font: 11px var(--sans); }
 
 /* Scene 4 Portfolio + Simulation + News */
 .tut-mini-nav { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--border-default); background: var(--surface-app); }

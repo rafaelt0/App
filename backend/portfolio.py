@@ -514,7 +514,7 @@ def calculate_analysis(payload, prices, returns, weights, quotes, quote_failed, 
     result["stress"] = stress_result(prices.reindex(columns=active), benchmark_prices, weights, start)
     recent = (1 + comparison_daily.tail(21)).prod() - 1
     recent_bench = (1 + benchmark.tail(21)).prod() - 1
-    regime, advice = ("Alta", "Manter exposição. Ativos com momentum positivo podem ser aumentados.") if recent > .03 else ("Queda", "Revise os pesos. Considere reduzir exposição ou adicionar proteção (ex: BOVA11 put).") if recent < -.03 else ("Lateral", "Consolidação. Bom momento para revisar correlações e rebalancear.")
+    regime, advice = ("Alta", "Nos últimos 21 pregões, a carteira acumulou retorno acima de 3%.") if recent > .03 else ("Queda", "Nos últimos 21 pregões, a carteira acumulou retorno abaixo de −3%.") if recent < -.03 else ("Lateral", "Nos últimos 21 pregões, a carteira acumulou retorno entre −3% e 3%.")
     result["regime"] = {"label": regime, "portfolio": recent * 100, "benchmark": recent_bench * 100, "difference_pp": (recent - recent_bench) * 100, "volatility": comparison_daily.tail(21).std() * np.sqrt(252) * 100, "advice": advice}
     rolling_var = benchmark.rolling(60).var()
     rolling_beta = comparison_daily.rolling(60).cov(benchmark) / rolling_var.where(rolling_var.abs() > 1e-12)

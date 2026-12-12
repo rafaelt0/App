@@ -8,6 +8,11 @@ export type InstitutionalTarget = {
   target_price: number | null;
   prior_target: number | null;
   currency: string;
+  /** True when the target currency differs from the quote currency: kept out of the consensus ranges. */
+  excluded_from_consensus?: boolean;
+  potential_base_price?: number | null;
+  potential_base_source?: string | null;
+  potential_base_currency?: string | null;
   upside: number | null;
   recommendation: string | null;
   action: string | null;
@@ -23,6 +28,7 @@ export type Consensus = {
   has_targets: boolean;
   source: string;
   institutions?: InstitutionalTarget[];
+  excluded_institutions?: InstitutionalTarget[];
   has_institutional_targets?: boolean;
   institutional_sources?: string[];
 };
@@ -86,7 +92,7 @@ export type Company = {
   asset_class:AssetClass; source:string|null;
   fixed_income:FixedIncomeInfo|null;
   identity:{company:string|null;sector:string|null;subsector:string|null};
-  market:{price:number|null;low_52w:number|null;high_52w:number|null;volume_2m:number|null;market_cap:number|null;last_quote_date:string|null;currency:string;
+  market:{price:number|null;low_52w:number|null;high_52w:number|null;volume_2m:number|null;market_cap:number|null;last_quote_date:string|null;price_source?:string|null;price_as_of?:string|null;currency:string;
     price_unit:PriceUnit;quote_pair:string|null;volume_24h:number|null;session_volume:number|null;volume_window:"24h"|"sessão"|null;contract:ContractInfo|null};
   fund:FundInfo|null;
   treasury:TreasuryInfo|null;

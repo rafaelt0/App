@@ -39,6 +39,7 @@ const historyApplicable = ({ ready }: Availability) =>
 const consensusApplicable = ({ ready }: Availability) =>
   ready.consensus.rows.length > 0
   || (ready.consensus.institutions?.length ?? 0) > 0
+  || (ready.consensus.excluded_institutions?.length ?? 0) > 0
   || (ready.consensus.failed_tickers?.length ?? 0) > 0
   || (ready.consensus.institutional_failed_tickers?.length ?? 0) > 0
   || (ready.enrichment !== undefined && consensusTickers(ready).length > 0);
@@ -112,10 +113,40 @@ const unitLabel = (company: Company) => company.market.price_unit === "points" ?
 const swatch = (color: (ticker: string) => string | undefined) => (row: Row) => color(String(row.ticker));
 const brDate = (value: string | null | undefined) => value ? value.split("-").reverse().join("/") : "—";
 
-function UpsideCell({ value }: { value: number | null }) {
+/** "Fundamentus · 10/12/2026" from the backend provenance fields; null when the source did not report either. */
+const sourceDateLabel = (source: string | null | undefined, asOf: string | null | undefined) => {
+  const date = asOf ? asOf.slice(0, 10).split("-").reverse().join("/") : null;
+  const parts = [source, date && date !== "//" ? date : null].filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
+};
+/** "sobre R$ 41,42 (Fundamentus)" naming the quote the backend measured the upside against. */
+const potentialBaseLabel = (basePrice: unknown, baseSource: unknown, baseCurrency: unknown) => {
+  if (typeof basePrice !== "number" || !Number.isFinite(basePrice)) return null;
+  const currency = typeof baseCurrency === "string" && baseCurrency ? baseCurrency : "BRL";
+  const source = typeof baseSource === "string" && baseSource ? baseSource : null;
+  return `sobre ${formatValue(basePrice, "money", 2, currency)}${source ? ` (${source})` : ""}`;
+};
+/**
+ * Foreign-currency targets live outside the consensus list: the backend already
+ * partitions them into `excluded_institutions`; the flag/currency checks only
+ * cover results cached before that field existed.
+ */
+function consensusBuckets(ready: HomeResult) {
+  const rowCurrency = new Map(ready.consensus.rows.map(row => [String(row.ticker), typeof row.currency === "string" ? row.currency.toUpperCase() : null]));
+  const isExcluded = (item: InstitutionalTarget) => Boolean(item.excluded_from_consensus)
+    || Boolean(item.currency && rowCurrency.get(item.ticker) && item.currency.toUpperCase() !== rowCurrency.get(item.ticker));
+  const listed = ready.consensus.institutions ?? [];
+  return {
+    institutions: listed.filter(item => !isExcluded(item)),
+    excluded: [...(ready.consensus.excluded_institutions ?? []), ...listed.filter(isExcluded)],
+  };
+}
+const currencySymbol = (currency: string) => currency === "USD" ? "US$" : currency === "BRL" ? "R$" : currency;
+
+function UpsideCell({ value, base }: { value: number | null; base?: string | null }) {
   if (typeof value !== "number" || !Number.isFinite(value)) return <span className="muted">—</span>;
   const tone = value >= 0 ? "positive" : "negative";
-  return <span className={`chg is-${tone}`}><span aria-hidden="true">{value >= 0 ? "▲" : "▼"}</span>{value > 0 ? "+" : ""}{formatValue(value, "percent", 1)}</span>;
+  return <><span className={`chg is-${tone}`}><span aria-hidden="true">{value >= 0 ? "▲" : "▼"}</span>{value > 0 ? "+" : ""}{formatValue(value, "percent", 1)}</span>{base && <small className="potential-base">{base}</small>}</>;
 }
 
 function InstitutionalTargetsTable({ items, single, color }: { items: InstitutionalTarget[]; single: boolean; color: (ticker: string) => string | undefined }) {
@@ -142,13 +173,24 @@ function InstitutionalTargetsTable({ items, single, color }: { items: Institutio
       <th scope={single ? "row" : undefined} title={item.headline ?? undefined}>{item.institution}</th>
       <td className="num" data-label="Preço-alvo">{item.target_price !== null ? <ValueText value={item.target_price} unit="money" currency={item.currency} /> : <span className="muted">—</span>}</td>
       {hasPrior && <td className="num" data-label="Alvo anterior">{item.prior_target !== null ? <ValueText value={item.prior_target} unit="money" currency={item.currency} /> : <span className="muted">—</span>}</td>}
-      {hasUpside && <td className="num" data-label="Potencial"><UpsideCell value={item.upside} /></td>}
+      {hasUpside && <td className="num" data-label="Potencial"><UpsideCell value={item.upside} base={item.upside !== null ? potentialBaseLabel(item.potential_base_price, item.potential_base_source, item.potential_base_currency) : null} /></td>}
       {hasRec && <td data-label="Recomendação">{item.recommendation ?? <span className="muted">—</span>}</td>}
       {hasAction && <td data-label="Revisão">{item.action ?? <span className="muted">—</span>}</td>}
       <td className="num" data-label="Data">{brDate(item.published_at)}</td>
       <td className="ell" data-label="Fonte">{item.source_url ? <a href={item.source_url} target="_blank" rel="noopener noreferrer" title={item.headline ?? item.source}>{item.source}</a> : item.source}</td>
     </tr>)}</tbody>
   </table></ScrollX>;
+}
+
+/** Targets in another currency (e.g. an ADR target in US$ for a B3 stock): shown apart, never in the consensus range. */
+function ExcludedTargets({ items, single, color }: { items: InstitutionalTarget[]; single: boolean; color: (ticker: string) => string | undefined }) {
+  if (!items.length) return null;
+  const symbols = [...new Set(items.map(item => currencySymbol(item.currency.toUpperCase())))];
+  return <>
+    <h4 className="tab-sub">Fora do consenso (moeda {symbols.join(", ")})</h4>
+    <p className="tab-foot">Alvos em outra moeda que a da cotação; não entram na faixa, na média nem na mediana do consenso em {symbols.length === 1 && symbols[0] === "US$" ? "R$" : "moeda local"}.</p>
+    <InstitutionalTargetsTable items={items} single={single} color={color} />
+  </>;
 }
 
 /** Analyst consensus (mean target, range, rating) from Yahoo Finance, or Nasdaq when Yahoo has no target block. */
@@ -166,15 +208,16 @@ function ConsensusSummary({ ready, single, color }: { ready: HomeResult; single:
     const upside = typeof row.upside === "number" ? row.upside : null;
     const count = typeof row.analyst_count === "number" ? row.analyst_count : null;
     const rec = typeof row.recommendation === "string" && row.recommendation !== "—" ? row.recommendation : null;
+    const potentialBase = upside !== null ? potentialBaseLabel(row.potential_base_price, row.potential_base_source, row.potential_base_currency ?? currency) : null;
     const metrics: Metric[] = [
       { label: "Alvo médio (consenso)", value: mean, unit: "money", currency },
-      { label: "Potencial (alvo médio)", value: upside, unit: "percent", digits: 1, signed: true },
+      { label: "Potencial (alvo médio)", value: upside, unit: "percent", digits: 1, signed: true, help: potentialBase ?? undefined },
       { label: "Faixa (mín. – máx.)", value: low !== null && high !== null ? `${formatValue(low, "money", 2, currency)} – ${formatValue(high, "money", 2, currency)}` : null },
       { label: "Consenso", value: rec ? (count ? `${rec} (${count})` : rec) : count ? `${count} opiniões` : null },
     ];
     return <><Metrics items={metrics} />{foot}</>;
   }
-  const institutions = ready.consensus.institutions ?? [];
+  const institutions = consensusBuckets(ready).institutions;
   const byTicker = new Map<string, InstitutionalTarget[]>();
   for (const item of institutions) {
     const list = byTicker.get(item.ticker) ?? [];
@@ -200,11 +243,12 @@ function ConsensusSummary({ ready, single, color }: { ready: HomeResult; single:
       const count = typeof row.analyst_count === "number" ? row.analyst_count : null;
       const rec = typeof row.recommendation === "string" && row.recommendation !== "—" ? row.recommendation : null;
       const top = (byTicker.get(ticker) ?? []).slice(0, 3);
+      const quoteSource = sourceDateLabel(typeof row.price_source === "string" ? row.price_source : typeof row.source === "string" ? row.source : null, typeof row.price_as_of === "string" ? row.price_as_of : null);
       return <tr key={ticker}>
         <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(ticker) ?? "#9aa2b4" }} aria-hidden="true" />{ticker}</span></th>
-        <td className="num" data-label="Cotação">{price !== null ? <ValueText value={price} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
+        <td className="num" data-label="Cotação">{price !== null ? <><ValueText value={price} unit="money" currency={currency} />{quoteSource && <small className="price-source">{quoteSource}</small>}</> : <span className="muted">—</span>}</td>
         <td className="num" data-label="Alvo médio">{mean !== null ? <ValueText value={mean} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
-        <td className="num" data-label="Potencial"><UpsideCell value={upside} /></td>
+        <td className="num" data-label="Potencial"><UpsideCell value={upside} base={upside !== null ? potentialBaseLabel(row.potential_base_price, row.potential_base_source, row.potential_base_currency ?? currency) : null} /></td>
         <td data-label="Consenso">{rec ? (count ? `${rec} (${count})` : rec) : <span className="muted">—</span>}</td>
         <td className="ell" data-label="Instituições em destaque">{top.length ? top.map(item => item.target_price !== null ? `${item.institution} ${formatValue(item.target_price, "money", 2, item.currency)}` : `${item.institution}${item.recommendation ? ` (${item.recommendation})` : item.action ? ` (${item.action})` : ""}`).join(" · ") : <span className="muted">—</span>}</td>
       </tr>;
@@ -213,11 +257,11 @@ function ConsensusSummary({ ready, single, color }: { ready: HomeResult; single:
 }
 
 function OverviewTargets({ ready, single, color, onOpenTab, enriching, enrichmentError, onRetryEnrichment }: { ready: HomeResult; single: boolean; color: (ticker: string) => string | undefined; onOpenTab: () => void; enriching: boolean; enrichmentError: string | null; onRetryEnrichment?: () => void }) {
-  const institutions = ready.consensus.institutions ?? [];
+  const { institutions, excluded } = consensusBuckets(ready);
   const tickers = consensusTickers(ready);
   const phase = tickers.length > 0 ? enrichmentPhase(ready, enriching) : null;
   const hasTargets = hasTargetCoverage(ready);
-  if (!hasTargets && !institutions.length && !phase) return null;
+  if (!hasTargets && !institutions.length && !excluded.length && !phase) return null;
   return <>
     <div className="tab-sub-bar">
       <h4 className="tab-sub">Preço-alvo · Consenso e instituições</h4>
@@ -227,6 +271,7 @@ function OverviewTargets({ ready, single, color, onOpenTab, enriching, enrichmen
     <EnrichmentNotice phase={phase} message={enrichmentError} onRetry={onRetryEnrichment} retrying={enriching} />
     <ConsensusSummary ready={ready} single={single} color={color} />
     {(single || !hasTargets) && institutions.length > 0 && <InstitutionalTargetsTable items={institutions.slice(0, 6)} single={single} color={color} />}
+    {(single || !hasTargets) && excluded.length > 0 && <ExcludedTargets items={excluded.slice(0, 6)} single={single} color={color} />}
   </>;
 }
 
@@ -274,14 +319,22 @@ function TreasuryTable({ companies, color }: { companies: Company[]; color: (tic
     <p className="tab-foot">PU e taxas de compra e venda da manhã, publicados pelo Tesouro Transparente. A cotação do título usa o PU de compra.</p></>;
 }
 
+/** Source-and-date column placed right after the price it describes. */
+function withPriceSource(columns: Column[]) {
+  const priceIndex = columns.findIndex(column => column.key === "price");
+  if (priceIndex < 0) return [...columns, { key: "source", label: "Fonte" } as Column];
+  return [...columns.slice(0, priceIndex + 1), { key: "price_source_label", label: "Fonte da cotação" } as Column, ...columns.slice(priceIndex + 1)];
+}
+
 function MarketTable({ companies, color, freshness }: { companies: Company[]; color: (ticker: string) => string | undefined; freshness?: HomeFreshness }) {
   const rows: Row[] = companies.filter(company => !company.fixed_income && company.asset_class !== "outros").map(company => ({
     ticker: company.ticker, ...company.market, unit_label: unitLabel(company), source: company.source,
+    price_source_label: sourceDateLabel(company.market.price_source ?? company.source, company.market.price_as_of ?? company.market.last_quote_date),
   }));
   if (!rows.length) return null;
   return <><h4 className="tab-sub">Mercado</h4>
     <FreshnessNote freshness={freshness} section="mercado" />
-    <Table caption="Informações de mercado" swatch={swatch(color)} columns={[...visibleColumns(marketColumns, rows), {key:"source",label:"Fonte"}]} rows={rows} /></>;
+    <Table caption="Informações de mercado" swatch={swatch(color)} columns={withPriceSource(visibleColumns(marketColumns, rows))} rows={rows} /></>;
 }
 
 function GlobalTable({ companies, color }: { companies: Company[]; color: (ticker: string) => string | undefined }) {
@@ -292,10 +345,11 @@ function GlobalTable({ companies, color }: { companies: Company[]; color: (ticke
     contract_label: company.market.contract?.symbol ?? null,
     expiry: company.market.contract?.expiry ?? null,
     source: company.source,
+    price_source_label: sourceDateLabel(company.market.price_source ?? company.source, company.market.price_as_of ?? company.market.last_quote_date),
   }));
   if (!rows.length) return null;
   return <><h4 className="tab-sub">Cotações globais</h4>
-    <Table caption="Cotações globais" swatch={swatch(color)} columns={visibleColumns([...globalColumns, {key:"source",label:"Fonte"}], rows)} rows={rows} />
+    <Table caption="Cotações globais" swatch={swatch(color)} columns={withPriceSource(visibleColumns(globalColumns, rows))} rows={rows} />
     <p className="tab-foot">Índices em pontos, nunca em moeda; câmbio na convenção base/cotação. Volume, janela e vencimento do contrato só aparecem quando o Yahoo Finance informa.</p></>;
 }
 
@@ -431,7 +485,7 @@ const resultTabs: ResultTab[] = [
     </>;
   } },
   { id: "preco-alvo", label: "Preço-alvo", available: consensusApplicable, render: ({ ready, single, color, enriching, enrichmentError, onRetryEnrichment }) => {
-    const institutions = ready.consensus.institutions ?? [];
+    const { institutions, excluded } = consensusBuckets(ready);
     const tickers = consensusTickers(ready);
     const phase = tickers.length > 0 ? enrichmentPhase(ready, enriching) : null;
     const awaiting = isAwaiting(ready);
@@ -448,13 +502,16 @@ const resultTabs: ResultTab[] = [
       {institutions.length > 0
         ? <InstitutionalTargetsTable items={institutions} single={single} color={color} />
         : !awaiting && !enrichmentError
-          ? providerFailed
-            ? <EmptyCoverage title="Não foi possível carregar os preços-alvo no momento" detail={`Falha ao consultar ${providerFailedTickers.join(", ")} nas fontes.`} />
-            : !hasTargets && tickers.length > 0
-              ? <EmptyCoverage title="Nenhum preço-alvo disponível" detail="A busca nas fontes públicas terminou sem relatórios." />
-              : <Notice>Nenhuma instituição com preço-alvo recente encontrado nas fontes públicas para os ativos selecionados.</Notice>
+          ? excluded.length > 0
+            ? <Notice>Nenhum preço-alvo na moeda da cotação.</Notice>
+            : providerFailed
+              ? <EmptyCoverage title="Não foi possível carregar os preços-alvo no momento" detail={`Falha ao consultar ${providerFailedTickers.join(", ")} nas fontes.`} />
+              : !hasTargets && tickers.length > 0
+                ? <EmptyCoverage title="Nenhum preço-alvo disponível" detail="A busca nas fontes públicas terminou sem relatórios." />
+                : <Notice>Nenhuma instituição com preço-alvo recente encontrado nas fontes públicas para os ativos selecionados.</Notice>
           : null}
-      <p className="tab-foot">Alvos individuais: Yahoo Finance (upgrades/downgrades) para ações globais e REITs; relatórios de instituições repercutidos em veículos financeiros brasileiros para ações da B3. Valores em outra moeda (ex.: ADR em US$) não calculam potencial sobre a cotação em R$. Não constitui recomendação de investimento.</p>
+      <ExcludedTargets items={excluded} single={single} color={color} />
+      <p className="tab-foot">Alvos individuais: Yahoo Finance (upgrades/downgrades) para ações globais e REITs; relatórios de instituições repercutidos em veículos financeiros brasileiros para ações da B3. Valores em outra moeda (ex.: ADR em US$) ficam fora do consenso e não calculam potencial sobre a cotação em R$. Não constitui recomendação de investimento.</p>
     </>;
   } },
   { id: "sintese", label: "Síntese", available: ({ ready }) => ready.companies.some(company => SYNTHESIS_CLASSES.has(company.asset_class)), render: ({ companies }) => {

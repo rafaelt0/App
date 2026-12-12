@@ -236,6 +236,7 @@ export default function NewsPage() {
             {label: "Neutras", value: snapshot.summary.counts.neutral, unit: "integer"},
             {label: "Pessimistas", value: snapshot.summary.counts.negative, unit: "integer"},
           ]} />
+          <p className="pane-foot">{snapshot.summary.confidence ? <>Confiança da nota: {snapshot.summary.confidence}{snapshot.summary.confidence_reason ? ` — ${snapshot.summary.confidence_reason}` : ""}</> : "Confiança da nota indisponível"}</p>
           <ToneScale score={snapshot.summary.score100} counts={snapshot.summary.counts} />
           {snapshot.model.jev_count > 0 && snapshot.model.lexicon_count > 0 && <p className="pane-foot">A nota combina Jev e léxico, cujas escalas não são diretamente comparáveis.</p>}
           <p className="pane-foot">Escala 0–100 do tom textual, não previsão de retorno ou risco. Cobertura é disponibilidade de peso, não confiança. Ativos sem notícias ficam fora; sem peso coberto a nota é —, não 50. Contagens de artigos únicos antes dos filtros.</p>

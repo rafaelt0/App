@@ -230,7 +230,7 @@ export default function ScreenerPage() {
     <Pane icon="results" title="Resultados" className="pane-screener" flush
       meta={<span role="status" aria-live="polite" style={busy ? {display:"inline-flex",alignItems:"center",gap:6}:undefined}>
         {error || invalidCriteria ? "Resultado indisponível" : result && !busy
-          ? <><b className="scr-count">{result.matched_count}</b> de {result.total_count}{result.metrics.mean_dy !== null ? ` · Proventos / preço médios ${formatValue(result.metrics.mean_dy,"percent",2)}` : ""}{result.metrics.mean_roe !== null ? ` · ROE médio ${formatValue(result.metrics.mean_roe,"percent",2)}` : ""}{result.fetched_at ? ` · coleta há ${result.age_minutes} min`:""}</>
+          ? <><b className="scr-count">{result.matched_count}</b> de {result.total_count}{result.metrics.median_dy !== null ? ` · Mediana de proventos / preço ${formatValue(result.metrics.median_dy,"percent",2)}` : ""}{result.metrics.median_roe !== null ? ` · ROE mediano ${formatValue(result.metrics.median_roe,"percent",2)}` : ""}{result.fetched_at ? ` · coleta há ${result.age_minutes} min`:""}</>
           : <><span className="loading-ring" aria-hidden="true" />Atualizando…</>}
       </span>}
       actions={result && !busy ? <ExportButton path={`/api/screener/${result.id}/results.csv`}>CSV {result.matched_count}</ExportButton> : undefined}>

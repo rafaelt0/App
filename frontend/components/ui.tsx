@@ -119,6 +119,34 @@ export function Diagnostics({ items }: { items: { text: string; status: Signal }
   if (!items.length) return null;
   return <ul className="diagnostics">{items.map((item, index) => <li key={`${index}-${item.text}`}><Verdict status={item.status}>{statusWords[item.status] ?? "Info"}</Verdict><span>{item.text}</span></li>)}</ul>;
 }
+/** Sentence boundaries are ". " followed by a capital, comparator or digit, so abbreviations like "p.p." never split a sentence. */
+const thresholdCue = /(acima|abaixo|menor|maior|at[ée]|≤|≥|<|>|desconto|negativ|não garante|não representa|não é|alerta)/i;
+/** An explicit numeric comparison: a digit together with a comparator word or symbol (e.g. "acima de 1", "< 1", "≥ 15%", "abaixo de −20%"). Introductory sentences that merely name a direction ("acima da taxa livre de risco", "volatilidade negativa", "Maior queda…") do not qualify. */
+const numericComparisonCue = /(acima|abaixo|menor|maior|inferior|superior|at[ée]|≤|≥|<|>)/i;
+const hasNumericComparison = (sentence: string) => /\d/.test(sentence) && numericComparisonCue.test(sentence);
+/** Metric help without hover: the threshold/key sentence leads in plain sight and the remaining sentences sit behind a "Mais" toggle. Copy is unchanged — sentences are only reordered, never rewritten. A single-sentence help renders in full with no toggle. */
+function MetricHelp({ help, label }: { help: string; label: string }) {
+  const [open, setOpen] = useState(false);
+  const restId = useId();
+  const sentences: string[] = [];
+  let start = 0;
+  for (let index = 0; index < help.length - 1; index++) {
+    if (help[index] === "." && help[index + 1] === " " && /[A-ZÀ-Þ<≤≥0-9]/.test(help[index + 2] ?? "")) { sentences.push(help.slice(start, index + 1)); start = index + 2; }
+  }
+  sentences.push(help.slice(start));
+  // Explicit numeric comparisons lead; generic threshold wording is only a fallback, then the first sentence.
+  let leadIndex = sentences.findIndex(hasNumericComparison);
+  if (leadIndex < 0) leadIndex = sentences.findIndex(sentence => thresholdCue.test(sentence));
+  if (leadIndex < 0) leadIndex = 0;
+  const lead = sentences[leadIndex] ?? help;
+  const rest = sentences.filter((_, index) => index !== leadIndex).join(" ");
+  if (!rest) return <dd className="kv-help"><span className="kv-help-lead">{help}</span></dd>;
+  return <dd className="kv-help" data-open={open ? "true" : "false"}>
+    <span className="kv-help-lead">{lead}</span>{" "}
+    <button type="button" className="kv-help-toggle" aria-expanded={open} aria-controls={restId} aria-label={`${open ? "Menos" : "Mais"} sobre ${label}`} onClick={() => setOpen(value => !value)}>{open ? "Menos" : "Mais"}</button>
+    <span className="kv-help-rest" id={restId} hidden={!open}>{rest}</span>
+  </dd>;
+}
 export function Metrics({ items, size = "md" }: { items: Metric[]; size?: "lg" | "md" }) {
   return <dl className={`kv-grid is-${size}`}>{items.map((item, index) => {
     const direction = item.signed && typeof item.value === "number" && Number.isFinite(item.value) && item.value !== 0 ? item.value > 0 ? "positive" : "negative" : null;
@@ -132,7 +160,7 @@ export function Metrics({ items, size = "md" }: { items: Metric[]; size?: "lg" |
       </dd>
       {item.trend && <dd className="kv-spark"><Sparkline values={item.trend} tone={direction ?? "info"} /></dd>}
       {typeof item.meter === "number" && Number.isFinite(item.meter) && <dd className="kv-meter" aria-hidden="true"><span style={{ width: `${Math.min(1, Math.max(0, item.meter)) * 100}%` }} /></dd>}
-      {item.help && <dd className="kv-help" title={item.help}>{item.help}</dd>}
+      {item.help && <MetricHelp help={item.help} label={item.label} />}
     </div>;
   })}</dl>;
 }

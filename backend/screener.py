@@ -324,8 +324,8 @@ def screen(raw, body, *, source="Fundamentus", normalized=False):
     rows = [{"ticker": str(ticker), **row} for ticker, row in zip(display_frame.index, display_frame.to_dict("records"))]
     result = {"total_count": len(frame), "matched_count": len(matched), "criteria": criteria,
               "active_filters": active_summary(criteria, multi), "source": source, **source_time(frame.attrs.get("fetched_at")),
-              "metrics": {"mean_dy": matched["dy"].mean() * 100 if "dy" in matched and not matched.empty else None,
-                          "mean_roe": matched["roe"].mean() * 100 if "roe" in matched and not matched.empty else None},
+              "metrics": {"median_dy": matched["dy"].median() * 100 if "dy" in matched and matched["dy"].notna().any() else None,
+                          "median_roe": matched["roe"].median() * 100 if "roe" in matched and matched["roe"].notna().any() else None},
               "available_columns": available, "default_columns": [key for key in DEFAULT_COLUMNS if key in matched], "rows": rows}
     return clean_json(result), prepare_export(display_frame, labels)
 

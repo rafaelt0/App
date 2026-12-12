@@ -1,6 +1,6 @@
 "use client";
 import { Icon } from "../components/Icon";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { MAX_SELECTION, type AssetClass, type Stock } from "../components/AppProvider";
 import { Change, stripQuote, tickerColor, useMarket } from "../components/Shell";
 import StockLogo from "../components/StockLogo";
@@ -26,6 +26,7 @@ function Revalidating() {
 
 const brasiliaTime = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" });
 const shortDate = (value: string) => value.split("-").reverse().slice(0, 2).join("/");
+const fullDate = (value: string | null | undefined) => value ? value.slice(0, 10).split("-").reverse().join("/") : null;
 
 /** Where the quote sits in the 52-week range, drawn in a 64px cell. */
 function Range52({ low, high, price, currency = "BRL", priceUnit = "money" }: { low: number | null; high: number | null; price: number | null; currency?: string; priceUnit?: "money" | "points" }) {
@@ -141,7 +142,9 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
     const item = stripQuote(strip, ticker);
     const company = companies.get(ticker);
     if (item) return { value: item.value as number | null, change: item.change, source: `Yahoo Finance com atraso, ${shortDate(item.as_of)}` };
-    return { value: company?.market.price ?? null, change: null, source: company?.market.last_quote_date ? `Cotação de referência, ${company.market.last_quote_date.split("-").reverse().join("/")}` : "Sem cotação no painel" };
+    const quoteDate = fullDate(company?.market.price_as_of ?? company?.market.last_quote_date);
+    const provenance = company?.market.price_source ? [company.market.price_source, quoteDate].filter(Boolean).join(" · ") : null;
+    return { value: company?.market.price ?? null, change: null, source: provenance ?? (quoteDate ? `Cotação de referência, ${quoteDate}` : "Sem cotação no painel") };
   };
   return <Pane icon="monitor" id="selecao-de-acoes" title={selection.length ? "Seleção de ativos" : "Monitor de ativos"} area="mon" className="pane-monitor" meta={selection.length ? `${selection.length} de ${MAX_SELECTION} ativos` : updatingQuotes ? <Revalidating /> : undefined} flush>
     <div className="monitor-start">
@@ -170,7 +173,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
         return <tr key={ticker}>
           <th scope="row" title={stock?.company ?? ticker}><span className="tk"><i className="swatch" style={{ background: tickerColor(index) }} aria-hidden="true" /><StockLogo ticker={ticker} company={stock?.company ?? ticker} size={16} />{ticker}</span></th>
           <td className="ell" data-label="Nome / Classe">{company?.identity.company ?? stock?.company ?? ticker} {(company || stock) && <small className="asset-badge">{assetBadge({asset_class: company?.asset_class ?? stock?.asset_class, currency})}</small>}</td>
-          <td className="num" data-label="Últ." title={source}>{value === null ? "—" : <ValueText value={value} unit={quoteUnit} currency={currency} />}</td>
+          <td className="num" data-label="Últ." title={source}>{value === null ? "—" : <><ValueText value={value} unit={quoteUnit} currency={currency} /><small className="price-source">{source}</small></>}</td>
           <td className="num" data-label="Var.">{change === null ? <span className="muted">—</span> : <Change value={change} />}</td>
           {ready ? <>
             {monitorIndicators.map(({key, label}) => <td className="num" data-label={label} key={key}>{company?.indicator_available[key] ? formatValue(company.indicators[key], units.get(key) ?? "number", 1) : "—"}</td>)}
@@ -216,7 +219,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
             </th>
             <td className="ell quick-detail">{stock.company || "—"} <small className="muted">· {stock.sector}</small></td>
             {showClassCol && <td className="num quick-detail"><span className="asset-badge">{assetBadge(stock)}</span></td>}
-            <td className="num" title={source}>{price === null ? <span className="muted">{pending ? "…" : "—"}</span> : rate ? <>{formatValue(price, "percent", digits)}{live?.note ? <span className="value-unit is-suffix"> {live.note}</span> : null}</> : formatValue(price, "money", digits, currency)}</td>
+            <td className="num" title={source}>{price === null ? <span className="muted">{pending ? "…" : "—"}</span> : rate ? <>{formatValue(price, "percent", digits)}{live?.note ? <span className="value-unit is-suffix"> {live.note}</span> : null}</> : <>{formatValue(price, "money", digits, currency)}{(live || tape) && <small className="price-source">{source}</small>}</>}</td>
             <td className="num" title={source}>{change === null ? <span className="muted">{pending ? "…" : "—"}</span> : <Change value={change} unit={live?.change_unit === "pp" ? "pp" : "fraction"} />}</td>
           </tr>;
         })}</tbody>
@@ -266,6 +269,8 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
   const phone = useMedia("(max-width: 640px)");
   const [only, setOnly] = useState("");
   const [focus, setFocus] = useState<string | null>(null);
+  const [activeCell, setActiveCell] = useState<string | null>(null);
+  const heatRestore = useRef<{ ticker: string; element: HTMLElement } | null>(null);
   const [changes, setChanges] = useState<Changes>(() => {
     const hit = getTtlCache<UniverseChanges>(CHANGES_CACHE_KEY, CHANGES_TTL_MS);
     return hit ? { kind: "ready", data: hit.value, pending: !hit.fresh } : { kind: "loading" };
@@ -327,6 +332,95 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
     `Liquidez 2m ${block.liquidity === null ? "indisponível" : formatCompactValue(block.liquidity, "money", 1)}`,
     `${color.short} ${changes.kind === "loading" ? "carregando" : block.change === null ? "sem dado" : formatValue(block.change, "fraction", 2, "BRL", true)}`].join(" · ");
   const full = selection.length >= MAX_SELECTION;
+  // Roving tabindex: the treemap is one Tab stop. Sector headers and stock blocks are real
+  // buttons in DOM order (headers first, then blocks); only the active enabled cell has
+  // tabIndex 0. ArrowRight/ArrowLeft step through that DOM order so every enabled cell is
+  // reachable; ArrowUp/ArrowDown move spatially by cell centre with the same DOM-order step
+  // as a fallback when no cell lies that way. Home/End jump to the ends, and Enter/Space keep
+  // the native button activation (the same action as a click).
+  const heatCells = [
+    ...laid.filter(sector => sector.header && sector.key !== "Setor não informado").map(sector => ({ key: `setor:${sector.key}`, disabled: false })),
+    ...laid.flatMap(sector => sector.items.map(block => ({ key: block.ticker, disabled: busy || (!selection.includes(block.ticker) && full) }))),
+  ];
+  const heatActive = heatCells.find(cell => cell.key === activeCell && !cell.disabled)?.key ?? heatCells.find(cell => !cell.disabled)?.key ?? null;
+  const heatCellKey = (el: HTMLElement) => el.dataset.ticker ?? (el.dataset.sector ? `setor:${el.dataset.sector}` : null);
+  const onHeatKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    const cells = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button.hm-block, button.hm-head")].filter(el => !el.disabled && el.getBoundingClientRect().width > 0);
+    if (!cells.length) return;
+    let target: HTMLButtonElement | undefined;
+    if (event.key === "Home") target = cells[0];
+    else if (event.key === "End") target = cells[cells.length - 1];
+    else {
+      const currentIndex = cells.findIndex(el => el === document.activeElement);
+      if (currentIndex < 0) return;
+      if (event.key === "ArrowRight") target = cells[currentIndex + 1];
+      else if (event.key === "ArrowLeft") target = cells[currentIndex - 1];
+      else {
+        const current = cells[currentIndex];
+        const from = current.getBoundingClientRect();
+        const cx = from.left + from.width / 2, cy = from.top + from.height / 2;
+        const forward = event.key === "ArrowDown";
+        let best = Infinity;
+        for (const el of cells) {
+          if (el === current) continue;
+          const rect = el.getBoundingClientRect();
+          const dx = rect.left + rect.width / 2 - cx, dy = rect.top + rect.height / 2 - cy;
+          const primary = dy, secondary = dx;
+          if (forward ? primary <= 2 : primary >= -2) continue;
+          const score = Math.abs(primary) + Math.abs(secondary) * 2.5;
+          if (score < best) { best = score; target = el; }
+        }
+        // No cell lies that way: fall back to the next/previous cell in DOM order.
+        if (!target) target = forward ? cells[currentIndex + 1] : cells[currentIndex - 1];
+      }
+    }
+    if (!target) return;
+    event.preventDefault();
+    const key = heatCellKey(target);
+    if (key) setActiveCell(key);
+    target.focus();
+  };
+  // Activating a block disables every block while the selection and analysis run, which drops
+  // focus to <body>. Once busy clears, hand focus back to that cell — or the nearest enabled
+  // cell in DOM order if it is still disabled — but only while focus is still lost: when the
+  // user has moved elsewhere, never steal it. The ref stays armed while the restored cell holds
+  // focus, so a second busy phase (selection update, then analysis) can lose and regain it again.
+  useEffect(() => {
+    const pending = heatRestore.current;
+    if (!pending || !map) return;
+    const focused = document.activeElement;
+    const lostFocus = focused === document.body || focused === null || (focused === pending.element && (pending.element as HTMLButtonElement).disabled);
+    if (!lostFocus) {
+      if (focused !== pending.element) heatRestore.current = null;
+      return;
+    }
+    if (busy) return;
+    const buttons = [...map.querySelectorAll<HTMLButtonElement>("button.hm-block, button.hm-head")];
+    const pendingIndex = buttons.findIndex(el => el === pending.element || el.dataset.ticker === pending.ticker);
+    let target = buttons.find(el => el.dataset.ticker === pending.ticker && !el.disabled);
+    if (!target && pendingIndex >= 0) {
+      for (let distance = 1; distance < buttons.length && !target; distance++) {
+        const after = buttons[pendingIndex + distance];
+        if (after && !after.disabled) { target = after; break; }
+        const before = buttons[pendingIndex - distance];
+        if (before && !before.disabled) { target = before; break; }
+      }
+    }
+    target ??= buttons.find(el => !el.disabled && el.getBoundingClientRect().width > 0);
+    if (!target) return;
+    const key = heatCellKey(target);
+    if (key) setActiveCell(key);
+    target.focus();
+  });
+  // A pointer press outside the map is an intentional exit: drop any pending restoration so a
+  // later click on non-focusable content (which blurs to <body>) never pulls focus back here.
+  useEffect(() => {
+    if (!map) return;
+    const leave = (event: PointerEvent) => { if (!map.contains(event.target as Node)) heatRestore.current = null; };
+    document.addEventListener("pointerdown", leave, true);
+    return () => document.removeEventListener("pointerdown", leave, true);
+  }, [map]);
   const changeTone = (value: number | null) => value === null || value === 0 ? "is-neutral" : value > 0 ? "is-positive" : "is-negative";
   const changeGlyph = (value: number | null) => value === null || value === 0 ? "" : value > 0 ? "▲" : "▼";
   const changeText = (value: number | null) => value === null ? (changes.kind === "loading" ? "…" : "s/d") : formatValue(value, "fraction", 2, "BRL", true);
@@ -385,36 +479,37 @@ export function SectorMap({ stocks, selection, busy, onSector, onAdd, onRefresh,
         </li>)}
       </ul>}
     </> : <>
-    <div className="hmap" ref={setMap} role="group" aria-label={`Mapa de calor: área por ${sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}, cor por ${color.label.toLocaleLowerCase("pt-BR")}`}>
+    <a className="hm-skip-link" href="#mapa-de-calor-depois">Pular mapa de calor</a>
+    <div className="hmap" ref={setMap} role="group" onKeyDown={onHeatKeyDown} aria-label={`Mapa de calor: área por ${sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}, cor por ${color.label.toLocaleLowerCase("pt-BR")}. Use as setas do teclado para navegar entre ações e Enter para analisar.`}>
       {laid.map(sector => {
         const known = sector.key !== "Setor não informado";
         return <div key={sector.key} className="hm-sector" style={{ left: pct(sector.x), top: pctY(sector.y), width: pct(sector.w), height: pctY(sector.h) }}>
           {sector.header && (known
-            ? <button type="button" className="hm-head" title={`Filtrar o mapa por ${sector.key}`} aria-label={`Filtrar o mapa por ${sector.key}`} onClick={() => setOnly(only === sector.key ? "" : sector.key)}>{sector.key} <span aria-hidden="true">›</span></button>
+            ? <button type="button" className="hm-head" data-sector={sector.key} tabIndex={heatActive === `setor:${sector.key}` ? 0 : -1} title={`Filtrar o mapa por ${sector.key}`} aria-label={`Filtrar o mapa por ${sector.key}`} onClick={() => setOnly(only === sector.key ? "" : sector.key)} onFocus={() => { setActiveCell(`setor:${sector.key}`); setFocus(sector.key); }} onBlur={() => setFocus(null)}>{sector.key} <span aria-hidden="true">›</span></button>
             : <span className="hm-head">{sector.key}</span>)}
         </div>;
       })}
       {laid.flatMap(sector => sector.items.map(block => {
         const level = tone(block.change, color.step);
         const big = block.w >= 64 && block.h >= 52, medium = !big && block.w >= 43 && block.h >= 30;
-        const font = big ? Math.round(Math.min(22, Math.max(11, Math.min(block.w / 5.5, block.h / 4.5)))) : 10;
+        const font = big ? Math.round(Math.min(22, Math.max(11, Math.min(block.w / 5.5, block.h / 4.5)))) : 11;
         const logo = block.w >= 86 && block.h >= 84 ? 22 : 0;
         const inside = selection.includes(block.ticker);
         const label = describe(block, sector.key);
         const value = changes.kind === "loading" ? "…" : block.change === null ? "s/d" : formatValue(block.change, "fraction", big ? 2 : 1, "BRL", true);
         return <button type="button" key={block.ticker} className={`hm-block${inside ? " is-selected" : ""}`} data-ticker={block.ticker} data-sector={sector.key} data-tone={level ?? "none"} data-change={block.change ?? ""} data-size={block.value}
           style={{ left: pct(block.x), top: pctY(block.y), width: pct(block.w), height: pctY(block.h) }}
-          disabled={busy || (!inside && full)} aria-label={inside ? `${label}. Já está na seleção.` : full ? `${label}. Seleção cheia.` : `${selection.length ? "Adicionar à seleção" : "Analisar"}: ${label}`}
-          onClick={() => { if (!inside) onAdd(block.ticker); }} onMouseEnter={() => setFocus(label)} onMouseLeave={() => setFocus(null)} onFocus={() => setFocus(label)} onBlur={() => setFocus(null)}>
+          disabled={busy || (!inside && full)} tabIndex={heatActive === block.ticker ? 0 : -1} aria-label={inside ? `${label}. Já está na seleção.` : full ? `${label}. Seleção cheia.` : `${selection.length ? "Adicionar à seleção" : "Analisar"}: ${label}`}
+          onClick={event => { setActiveCell(block.ticker); if (!inside) { heatRestore.current = { ticker: block.ticker, element: event.currentTarget }; onAdd(block.ticker); } }} onMouseEnter={() => setFocus(label)} onMouseLeave={() => setFocus(null)} onFocus={() => { setFocus(label); setActiveCell(block.ticker); }} onBlur={() => setFocus(null)}>
           {(big || medium) && <span className="hm-body" aria-hidden="true">
             {logo > 0 && <StockLogo ticker={block.ticker} company={block.company} size={logo} />}
             <b style={{ fontSize: font }}>{block.ticker}</b>
-            <span style={{ fontSize: big ? Math.max(10, Math.round(font * .72)) : 10 }}>{value}</span>
+            <span style={{ fontSize: big ? Math.max(11, Math.round(font * .72)) : 11 }}>{value}</span>
           </span>}
         </button>;
       }))}
     </div>
-    <div className="hm-legend">
+    <div className="hm-legend" id="mapa-de-calor-depois" tabIndex={-1}>
       <span className="hm-readout" aria-hidden="true">{focus ?? <>Área: {sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}</>}</span>
       <span className="hm-scale" role="img" aria-label={`Escala de ${color.label.toLocaleLowerCase("pt-BR")}: vermelho para queda, cinza para zero, verde para alta, mais forte a cada ${formatValue(color.step, "fraction", 0)}; contorno tracejado sem dado`}>
         <span className="hm-swatches">{[-4, -3, -2, -1, 0, 1, 2, 3, 4].map(level => <i key={level} data-tone={level} />)}</span>
