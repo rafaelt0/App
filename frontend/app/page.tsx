@@ -7,7 +7,7 @@ import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp } from "../components/App
 import type { AssetClass, SelectionUpdate } from "../components/AppProvider";
 import HomeResults from "../components/HomeResults";
 import StockPicker from "../components/StockPicker";
-import { Headlines, Macro, Monitor, SectorMap } from "./HomeBoard";
+import { Headlines, Macro, Monitor, SectorMap, useHomeAssetClass } from "./HomeBoard";
 import { Idle, Loading, Notice, Pane, StaleBar } from "../components/ui";
 import { analyzeHome, currentAnalysis, enrichHome, refreshFundamentus, suggestions } from "../lib/home";
 import type { HomeResult } from "../lib/home";
@@ -21,6 +21,7 @@ const RESULT_CACHE_KEY = "home:result";
 
 export default function HomePage() {
   const { session, stocks, loading, error: appError, setSelection, toggleFavorite, refreshSession } = useApp();
+  const [homeClass, setHomeClass] = useHomeAssetClass();
   const [result, setResult] = useState<HomeResult | null>(null);
   const [busy, setBusy] = useState(false);
   // Enrichment runs beside the core result, so its state never disables the core controls.
@@ -255,7 +256,7 @@ export default function HomePage() {
 
   return <div className="desk desk-home">
     <div className="home-main" data-overview={!selection.length && !busy && !analysisError}>
-    <Monitor selection={selection} stocks={stocks} watchlist={session.watchlist} ready={ready} busy={disabled}
+    <Monitor assetClass={homeClass} onAssetClass={setHomeClass} selection={selection} stocks={stocks} watchlist={session.watchlist} ready={ready} busy={disabled}
       picker={<>
         <StockPicker
           selection={selection}
@@ -306,7 +307,7 @@ export default function HomePage() {
           : !analysisError && <Idle>Consulte os indicadores e os preços-alvo da seleção acima.</Idle>}
       </Pane>}
     </div>}
-    <SectorMap stocks={stocks} selection={selection} busy={disabled} onSector={(sector, assetClass) => void selectSector(sector, assetClass)}
+    <SectorMap assetClass={homeClass} onAssetClass={setHomeClass} stocks={stocks} selection={selection} busy={disabled} onSector={(sector, assetClass) => void selectSector(sector, assetClass)}
       onAdd={ticker => addStock(ticker, selection.length === 0 ? "scroll" : undefined)} onRefresh={() => void run("source")}
       note={mapNote && <Notice tone={mapNote.failed ? "negative" : "info"}>{mapNote.text} {undo && <button type="button" disabled={disabled} onClick={() => void editSelection(undo.tickers)}>Desfazer</button>}</Notice>} />
     </div>
