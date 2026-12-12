@@ -224,7 +224,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .mesa[data-busy="true"] .cmd::after { opacity: 1; animation: activity 1.1s cubic-bezier(.45, 0, .2, 1) infinite; }
 .cmd-brand { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 4px; border-right: 0; border-radius: var(--radius-md); color: var(--text); font: 600 19px/1 var(--sans); letter-spacing: -.018em; text-decoration: none; transition: background-color 150ms; }
 .cmd-brand:hover { color: var(--text); background: var(--surface-panel); }
-.cmd-mark { display: block; flex: none; width: 25px; height: 25px; }
+.cmd-mark { display: block; flex: none; width: 24px; height: 24px; }
 .cmd-brand b { color: var(--brand-primary); font-weight: 600; }
 .cmd-search { position: relative; display: flex; align-items: center; flex: 0 1 280px; min-width: 190px; height: 32px; margin: 0 4px; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-panel); transition: border-color 150ms, background-color 150ms; }
 .cmd-search:hover { border-color: var(--border-hover); background: var(--surface-muted); }
@@ -658,15 +658,16 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   .enrich-spinner { animation: none; border-top-color: var(--border-hover); }
 }
 
-/* Boot screen: first paint of every visit. The mark draws itself once; each bootstrap request reports its own status. */
+/* Boot screen: first paint of every visit. The mark's blocks fill in once, by weight; each bootstrap request reports its own status. */
 .boot { display: grid; place-items: center; min-height: calc(100dvh - var(--cmd-h) - var(--tape-h) - var(--status-h)); padding: 40px 16px 12vh; background: var(--pane); }
 .boot-inner { display: grid; justify-items: center; width: min(100%, 400px); text-align: center; }
-.boot-mark { display: block; width: 64px; height: 64px; overflow: visible; }
-.boot-mark .mark-flask { stroke-dasharray: 1; stroke-dashoffset: 1; animation: boot-draw 900ms cubic-bezier(.16, 1, .3, 1) forwards; }
-.boot-mark .mark-rim { opacity: 0; animation: boot-fade 300ms 120ms ease-out forwards; }
-.boot-mark .mark-candle { transform-box: fill-box; transform-origin: 50% 100%; transform: scaleY(0); animation: boot-rise 600ms cubic-bezier(.16, 1, .3, 1) forwards; }
-.boot-mark .mark-up { animation-delay: 420ms; }
-.boot-mark .mark-down { animation-delay: 540ms; }
+.boot-mark { display: block; width: 72px; height: 72px; overflow: visible; }
+/* The stem rises from the baseline, then each bowl grows out of the stem: weights settling into a "B". */
+.boot-mark .mark-block { transform-box: fill-box; animation: boot-settle 640ms cubic-bezier(.16, 1, .3, 1) forwards; }
+.boot-mark .mark-stem { transform-origin: 50% 100%; transform: scaleY(0); }
+.boot-mark :is(.mark-low, .mark-high) { transform-origin: 0 50%; transform: scaleX(0); }
+.boot-mark .mark-low { animation-delay: 260ms; }
+.boot-mark .mark-high { animation-delay: 380ms; }
 .boot-word { margin-top: 20px; color: var(--text); font: 600 32px/1.1 var(--sans); letter-spacing: -.024em; }
 .boot-word b { color: var(--brand-primary); font-weight: 600; }
 .boot-lede { max-width: 34ch; margin-top: 8px; color: var(--text-2); font: 400 15px/1.5 var(--sans); text-wrap: balance; }
@@ -687,8 +688,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .boot-error p { color: var(--text-2); font: 400 13.5px/1.5 var(--sans); }
 .boot-error strong { display: block; color: var(--text); font-weight: 600; }
 .boot-error button { height: 44px; min-height: 44px; padding: 0 16px; }
-@keyframes boot-draw { to { stroke-dashoffset: 0; } }
-@keyframes boot-rise { to { transform: scaleY(1); } }
+@keyframes boot-settle { to { transform: none; } }
 @keyframes boot-fade { to { opacity: 1; } }
 
 /* /guia overview: top-aligned reading column; the tools form one ruled list with their shortcut keys. */
@@ -768,7 +768,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   .tape-list li { transition: none; }
   .tape-viewport { overflow-x: auto; }
   .load-bar, .loading-ring { animation: none; border-top-color: var(--border-hover); }
-  .boot-mark :is(.mark-flask, .mark-rim, .mark-candle), .boot-steps { animation: none; stroke-dashoffset: 0; opacity: 1; transform: none; }
+  .boot-mark .mark-block, .boot-steps { animation: none; opacity: 1; transform: none; }
   .welcome-steps a:is(:hover, :focus-visible) .ui-icon { transform: none; }
   .mesa[data-busy="true"] .cmd::after { animation: none; width: 100%; transform: none; }
   .is-stale { transition: none; }
@@ -819,7 +819,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   .workspace-intro h1 { font-size: 17px; }
   .workspace-intro button { display: none; }
   .cmd { padding: 0 6px; gap: 4px; }
-  .cmd-brand { padding: 0 6px; gap: 7px; font-size: 13.5px; }
+  .cmd-brand { padding: 0 6px; gap: 7px; font-size: 15.5px; }
   .cmd-search { flex: 1; min-width: 0; height: 34px; margin: 0 2px; }
   .cmd-search input { font-size: 16px; }
   .cmd-dropdown { position: fixed; top: var(--cmd-h); left: 0; right: 0; width: auto; max-height: calc(100dvh - var(--cmd-h)); display: flex; flex-direction: column; border-radius: 0; border-width: 1px 0; background: var(--surface-raised); z-index: 40; overscroll-behavior: contain; }
