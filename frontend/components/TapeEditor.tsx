@@ -1,0 +1,131 @@
+"use client";
+
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { api } from "../lib/api";
+import { assetBadge, normalizeSearch, rankStocks, synthesizeCustomCandidate } from "../lib/tickerSearch";
+import { useApp } from "./AppProvider";
+import { Icon } from "./Icon";
+
+export type TapeConfigItem = { id: string; label: string; kind: "catalog" | "ticker" };
+export type TapeConfig = {
+  items: TapeConfigItem[];
+  default: string[];
+  max: number;
+  is_default: boolean;
+  catalog: { id: string; label: string; symbol: string; note: string | null }[];
+};
+
+type Candidate = { id: string; label: string; detail: string };
+
+/** Draft editor for the market tape. Changes reach the server only on "Salvar". */
+export default function TapeEditor({ config, unavailable, onClose, onSaved }: {
+  config: TapeConfig;
+  /** Item ids Yahoo currently returns no data for; they stay in the list, labeled. */
+  unavailable: ReadonlySet<string>;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { stocks } = useApp();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [draft, setDraft] = useState<TapeConfigItem[]>(config.items);
+  const [query, setQuery] = useState("");
+  const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const full = draft.length >= config.max;
+
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => { if (element.open) element.close(); };
+  }, []);
+
+  const labels = useMemo(() => new Map([...config.catalog.map(entry => [entry.id, entry.label] as const), ...config.items.map(item => [item.id, item.label] as const)]), [config]);
+  const taken = useMemo(() => new Set(draft.map(item => item.id)), [draft]);
+
+  const candidates = useMemo<Candidate[]>(() => {
+    const needle = normalizeSearch(query.trim());
+    if (!needle) return [];
+    const curated: Candidate[] = config.catalog
+      .filter(entry => normalizeSearch(entry.label).includes(needle) || normalizeSearch(entry.symbol).includes(needle))
+      .map(entry => ({ id: entry.id, label: entry.label, detail: entry.note ?? entry.symbol }));
+    const listed: Candidate[] = rankStocks(stocks.filter(stock => stock.asset_class !== "titulo"), query, 8).items
+      .map(stock => ({ id: stock.ticker, label: stock.ticker, detail: `${stock.company} · ${assetBadge(stock)}` }));
+    const typed = synthesizeCustomCandidate(query);
+    const custom: Candidate[] = typed && typed.asset_class !== "titulo" && !listed.some(item => item.id === typed.ticker)
+      ? [{ id: typed.ticker, label: typed.ticker, detail: "Código digitado · validado ao salvar" }] : [];
+    return [...curated, ...listed, ...custom].slice(0, 8);
+  }, [query, stocks, config.catalog]);
+
+  function add(candidate: Candidate) {
+    if (taken.has(candidate.id)) { setMessage({ text: `${candidate.label} já está na faixa.`, tone: "error" }); return; }
+    if (full) { setMessage({ text: `A faixa aceita no máximo ${config.max} itens. Remova um para adicionar outro.`, tone: "error" }); return; }
+    setDraft(current => [...current, { id: candidate.id, label: candidate.label, kind: config.catalog.some(entry => entry.id === candidate.id) ? "catalog" : "ticker" }]);
+    setMessage({ text: `${candidate.label} adicionado ao fim da faixa.`, tone: "info" });
+    setQuery("");
+  }
+  const remove = (id: string) => { setDraft(current => current.filter(item => item.id !== id)); setMessage({ text: `${labels.get(id) ?? id} removido.`, tone: "info" }); };
+  const move = (index: number, step: -1 | 1) => setDraft(current => {
+    const target = index + step;
+    if (target < 0 || target >= current.length) return current;
+    const next = [...current];
+    [next[index], next[target]] = [next[target], next[index]];
+    return next;
+  });
+  const restore = () => {
+    setDraft(config.default.map(id => ({ id, label: labels.get(id) ?? id, kind: config.catalog.some(entry => entry.id === id) ? "catalog" : "ticker" })));
+    setMessage({ text: "Padrão restaurado. Salve para aplicar.", tone: "info" });
+  };
+
+  async function save() {
+    setSaving(true);
+    setMessage(null);
+    try {
+      await api("/api/market/tape/config", { items: draft.map(item => item.id) }, "PUT");
+      onSaved();
+      dialog.current?.close();
+    } catch (reason) {
+      setMessage({ text: reason instanceof Error ? reason.message : "Não foi possível salvar a faixa.", tone: "error" });
+      setSaving(false);
+    }
+  }
+
+  return <dialog ref={dialog} className="tape-editor" aria-labelledby={titleId} onClose={onClose} onCancel={event => { if (saving) event.preventDefault(); }}>
+    <header className="tape-editor-head">
+      <h2 id={titleId}>Personalizar faixa de cotações</h2>
+      <button type="button" className="icon-btn" aria-label="Fechar sem salvar" onClick={() => dialog.current?.close()}><Icon name="close" size={16} /></button>
+    </header>
+    <div className="tape-editor-body">
+      <div className="tape-editor-search">
+        <label htmlFor={`${titleId}-q`}>Adicionar ativo</label>
+        <input id={`${titleId}-q`} type="search" value={query} autoComplete="off" placeholder="Ticker ou nome: AAPL, MXRF11, Dólar, Brent" onChange={event => setQuery(event.target.value)} />
+        {query.trim() && <ul className="tape-editor-results" aria-label="Resultados da busca">
+          {candidates.length ? candidates.map(candidate => <li key={candidate.id}>
+            <span><b>{candidate.label}</b><small>{candidate.detail}</small></span>
+            <button type="button" disabled={taken.has(candidate.id)} aria-label={taken.has(candidate.id) ? `${candidate.label} já está na faixa` : `Adicionar ${candidate.label}`} onClick={() => add(candidate)}>
+              {taken.has(candidate.id) ? "Na faixa" : <><Icon name="plus" size={13} />Adicionar</>}
+            </button>
+          </li>) : <li className="tape-editor-none">Nenhum ativo encontrado para essa busca.</li>}
+        </ul>}
+      </div>
+      <p className="tape-editor-count" aria-live="polite">{draft.length} de {config.max} itens{full ? " · faixa cheia" : ""}</p>
+      {draft.length ? <ol className="tape-editor-list" aria-label="Itens da faixa, em ordem">
+        {draft.map((item, index) => <li key={item.id}>
+          <span className="tape-editor-name"><b>{item.label}</b>{unavailable.has(item.id) && <small> · indisponível no Yahoo</small>}</span>
+          <span className="tape-editor-actions">
+            <button type="button" disabled={index === 0} aria-label={`Subir ${item.label}`} onClick={() => move(index, -1)}>Subir</button>
+            <button type="button" disabled={index === draft.length - 1} aria-label={`Descer ${item.label}`} onClick={() => move(index, 1)}>Descer</button>
+            <button type="button" aria-label={`Remover ${item.label}`} onClick={() => remove(item.id)}>Remover</button>
+          </span>
+        </li>)}
+      </ol> : <p className="tape-editor-empty">A faixa está vazia. Busque um ativo acima ou restaure o padrão.</p>}
+      {message && <p className={`tape-editor-message is-${message.tone}`} role={message.tone === "error" ? "alert" : "status"}>{message.tone === "error" ? "! " : ""}{message.text}</p>}
+    </div>
+    <footer className="tape-editor-foot">
+      <button type="button" onClick={restore} disabled={saving}>Restaurar padrão</button>
+      <span className="tape-editor-spacer" />
+      <button type="button" onClick={() => dialog.current?.close()} disabled={saving}>Cancelar</button>
+      <button type="button" className="primary" onClick={() => void save()} disabled={saving}>{saving ? "Salvando…" : "Salvar"}</button>
+    </footer>
+  </dialog>;
+}
