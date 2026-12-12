@@ -90,6 +90,13 @@ async function request<T>(path: string, body?: unknown, method?: string): Promis
       else if (Array.isArray(problem.detail)) message = "Confira os dados informados e tente novamente.";
       else if (problem.message) message = problem.message;
     } catch {}
+    if (response.status === 429) {
+      const retry = response.headers.get("Retry-After")?.trim() ?? "";
+      const seconds = /^\d+$/.test(retry) ? Number(retry) : Math.ceil((Date.parse(retry) - Date.now()) / 1000);
+      message = Number.isSafeInteger(seconds) && seconds > 0
+        ? `Muitas solicitações. Tente novamente em ${seconds} s.`
+        : "Muitas solicitações. Aguarde um momento e tente novamente.";
+    }
     throw new ApiError(message, response.status);
   }
   return response.json() as Promise<T>;
