@@ -493,7 +493,7 @@ def test_a_price_just_under_a_real_prior_bar_is_not_mistaken_for_that_bar():
 def test_rounded_index_bar_without_timestamps_uses_the_prior_close():
     meta = spark_item("^BVSP", [], 165174.38)["meta"]
     move = market_data._spark_move("^BVSP", meta, [165570.0, 165174.0])
-    assert move["change"] == pytest.approx(165174.0 / 165570.0 - 1)
+    assert move["change"] == pytest.approx(165174.38 / 165570.0 - 1)
 
 
 def test_last_bar_dated_on_the_quote_day_is_the_current_session():
@@ -501,7 +501,13 @@ def test_last_bar_dated_on_the_quote_day_is_the_current_session():
     stamps = [1772553600, 1772640000]
     item = spark_item("PETR4.SA", [10.0, 11.0], 11.004, stamps)
     move = market_data._spark_move("PETR4.SA", item["meta"], [10.0, 11.0], stamps)
-    assert move["change"] == pytest.approx(11.0 / 10.0 - 1)
+    assert move["change"] == pytest.approx(11.004 / 10.0 - 1)  # the shown price against the prior close
     older = [1772467200, 1772553600]  # last bar is the previous day: price is measured against it
     move = market_data._spark_move("PETR4.SA", item["meta"], [10.0, 11.0], older)
     assert move["change"] == pytest.approx(11.004 / 11.0 - 1)
+
+
+def test_current_session_bar_measures_the_live_price_against_the_prior_close():
+    """FX bars can lag the quote (BRL=X bar 5.7755, live 5.7445): the shown price and its change must agree."""
+    change = market_data.session_change([5.677, 5.7755], 5.7445, bar_is_current=True)
+    assert change == pytest.approx(5.7445 / 5.677 - 1)

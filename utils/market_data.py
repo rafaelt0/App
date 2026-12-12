@@ -203,7 +203,8 @@ def session_change(closes, price, bar_is_current=False, rounded_bar=False):
         return price / last_close - 1
     if len(valid) < 2 or last_index - valid[-2][0] != 1:
         return None
-    return last_close / valid[-2][1] - 1
+    # The shown price and its change must agree, even when the current bar lags the quote.
+    return (price if price is not None else last_close) / valid[-2][1] - 1
 
 
 def _fetch_public_market_data(url, session=None, **kwargs):
