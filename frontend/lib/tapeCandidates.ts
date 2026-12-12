@@ -8,8 +8,9 @@ const listedCandidate = (stock: Stock): TapeCandidate => ({ id: stock.ticker, la
 
 /**
  * Search results for the tape editor. A ticker typed exactly (listed, or synthesized for
- * one-to-three letter symbols like F, NET or ON) always comes first, so the result limit
- * can never push it out; curated catalog entries and ranked matches follow.
+ * one-to-three letter symbols like F, NET or ON) is always kept within the limit. A catalog
+ * entry named exactly (ibov, usd, Dólar) leads, and the typed ticker of the same name (USD,
+ * GOLD) follows it, since both are valid and distinct; other matches come after.
  */
 export function tapeCandidates(query: string, catalog: readonly CatalogEntry[], stocks: readonly Stock[], limit = 8): TapeCandidate[] {
   const needle = normalizeSearch(query.trim());
@@ -18,14 +19,13 @@ export function tapeCandidates(query: string, catalog: readonly CatalogEntry[], 
   const listed = rankStocks(eligible, query, limit).items;
   const typed = synthesizeCustomCandidate(query);
   const exactListed = typed ? eligible.find(stock => stock.ticker === typed.ticker) : undefined;
-  // Typing a catalog name (ibov, Dólar, usd) means the catalog item, not a synthesized ticker of that name.
-  const catalogExact = catalog.some(entry => entry.id === needle || normalizeSearch(entry.label) === needle);
-  const exact: TapeCandidate[] = catalogExact ? [] : exactListed ? [listedCandidate(exactListed)]
+  const exact: TapeCandidate[] = exactListed ? [listedCandidate(exactListed)]
     : typed && typed.asset_class !== "titulo" ? [{ id: typed.ticker, label: typed.ticker, detail: "Código digitado · validado ao salvar" }] : [];
-  const curated: TapeCandidate[] = catalog
-    .filter(entry => normalizeSearch(entry.label).includes(needle) || normalizeSearch(entry.symbol).includes(needle))
-    .sort((a, b) => Number(b.id === needle || normalizeSearch(b.label) === needle) - Number(a.id === needle || normalizeSearch(a.label) === needle))
-    .map(entry => ({ id: entry.id, label: entry.label, detail: entry.note ?? entry.symbol }));
+  const named = (entry: CatalogEntry) => normalizeSearch(entry.id) === needle || normalizeSearch(entry.label) === needle;
+  const toCandidate = (entry: CatalogEntry): TapeCandidate => ({ id: entry.id, label: entry.label, detail: entry.note ?? entry.symbol });
+  const matching = catalog.filter(entry => named(entry) || normalizeSearch(entry.label).includes(needle) || normalizeSearch(entry.symbol).includes(needle));
+  const curatedExact = matching.filter(named).map(toCandidate);
+  const curatedRest = matching.filter(entry => !named(entry)).map(toCandidate);
   const seen = new Set<string>();
-  return [...exact, ...curated, ...listed.map(listedCandidate)].filter(item => !seen.has(item.id) && !!seen.add(item.id)).slice(0, limit);
+  return [...curatedExact, ...exact, ...curatedRest, ...listed.map(listedCandidate)].filter(item => !seen.has(item.id) && !!seen.add(item.id)).slice(0, limit);
 }
