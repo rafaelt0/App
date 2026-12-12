@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { assetBadge, normalizeSearch, rankStocks, synthesizeCustomCandidate } from "../lib/tickerSearch";
+import { tapeCandidates, type TapeCandidate } from "../lib/tapeCandidates";
 import { useApp } from "./AppProvider";
 import { Icon } from "./Icon";
 
@@ -18,7 +18,7 @@ export type TapeConfig = {
 /** A raw ticker that is a catalog symbol (USDBRL=X, ^BVSP, BTC-USD) is the catalog item, as on the server. */
 const SYMBOL_ALIASES: Record<string, string> = { "USDBRL=X": "BRL=X" };
 
-type Candidate = { id: string; label: string; detail: string };
+type Candidate = TapeCandidate;
 
 /** Draft editor for the market tape. Changes reach the server only on "Salvar". */
 export default function TapeEditor({ config, unavailable, onClose, onSaved }: {
@@ -50,19 +50,7 @@ export default function TapeEditor({ config, unavailable, onClose, onSaved }: {
   const canonicalId = (id: string) => config.catalog.find(entry => entry.symbol === (SYMBOL_ALIASES[id] ?? id))?.id ?? id;
   const taken = useMemo(() => new Set(draft.map(item => item.id)), [draft]);
 
-  const candidates = useMemo<Candidate[]>(() => {
-    const needle = normalizeSearch(query.trim());
-    if (!needle) return [];
-    const curated: Candidate[] = config.catalog
-      .filter(entry => normalizeSearch(entry.label).includes(needle) || normalizeSearch(entry.symbol).includes(needle))
-      .map(entry => ({ id: entry.id, label: entry.label, detail: entry.note ?? entry.symbol }));
-    const listed: Candidate[] = rankStocks(stocks.filter(stock => stock.asset_class !== "titulo"), query, 8).items
-      .map(stock => ({ id: stock.ticker, label: stock.ticker, detail: `${stock.company} · ${assetBadge(stock)}` }));
-    const typed = synthesizeCustomCandidate(query);
-    const custom: Candidate[] = typed && typed.asset_class !== "titulo" && !listed.some(item => item.id === typed.ticker)
-      ? [{ id: typed.ticker, label: typed.ticker, detail: "Código digitado · validado ao salvar" }] : [];
-    return [...curated, ...listed, ...custom].slice(0, 8);
-  }, [query, stocks, config.catalog]);
+  const candidates = useMemo(() => tapeCandidates(query, config.catalog, stocks), [query, stocks, config.catalog]);
 
   function add(raw: Candidate) {
     if (saving) return;

@@ -130,7 +130,7 @@ function Tape() {
   };
   const editor = editing && config ? <TapeEditor config={config} unavailable={new Set((tape?.items ?? []).filter(item => !item.available).map(item => item.key))}
     onClose={() => { setEditing(false); }} onSaved={() => setVersion(current => current + 1)} /> : null;
-  const personalize = <>{configError && <span className="tape-error" role="alert">! {configError}</span>}<button type="button" className="tape-edit" disabled={!ready} aria-label="Personalizar faixa de cotações" onClick={() => void openEditor()}><Icon name="settings" size={13} /><span>Personalizar</span></button></>;
+  const personalize = <>{configError && <span className="tape-error" role="alert" title={configError}>! {configError}</span>}<button type="button" className="tape-edit" disabled={!ready} aria-label="Personalizar faixa de cotações" onClick={() => void openEditor()}><Icon name="settings" size={13} /><span>Personalizar</span></button></>;
   if (!tape) return <><div className="tape is-empty" role="status"><span className="tape-message">{failed ? "Cotações indisponíveis no momento." : "Carregando cotações…"}</span>{personalize}</div>{editor}</>;
   if (!tape.items.length) return <><div className="tape is-empty" role="status"><span className="tape-message">Faixa vazia. Escolha os ativos que quer acompanhar.</span>{personalize}</div>{editor}</>;
   const list = (hidden?: boolean) => <ul className="tape-list" aria-hidden={hidden || undefined}>{tape.items.map(item => <li key={item.key} className={flashes[item.key] ? `is-flash-${flashes[item.key]}` : undefined}
