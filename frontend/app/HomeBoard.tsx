@@ -184,7 +184,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
             {monitorIndicators.map(({key, label}) => <td className="num" data-label={label} key={key}>{company?.indicator_available[key] ? formatValue(company.indicators[key], units.get(key) ?? "number", 1) : "—"}</td>)}
             <td className="num" data-label="52 sem."><Range52 low={company?.market.low_52w ?? null} high={company?.market.high_52w ?? null} price={company?.market.price ?? null} currency={currency} priceUnit={priceUnit} /></td>
             {showSynthesis && <td className="num" data-label="Sínt.">{company && SYNTHESIS_CLASSES.has(company.asset_class) && company.synthesis.categorias_validas ? <span className="synth" title={synthesisTitle(company)}>{Array.from({ length: company.synthesis.categorias_validas }, (_, slot) => <i key={slot} data-on={slot < company.synthesis.favorable_categories} />)}<span className="synth-count">{company.synthesis.favorable_categories}/{company.synthesis.categorias_validas}</span></span> : <span className="muted">—</span>}</td>}
-            <td className="ell" data-label="Setor">{[company?.identity.sector, company?.identity.subsector].filter(Boolean).join(" · ") || stock?.sector || UNKNOWN_SECTOR}</td>
+            <td className="ell" data-label="Setor">{[company?.identity.sector, company?.identity.subsector].filter(Boolean).join(" · ") || stock?.sector || "Setor não informado"}</td>
           </> : <td className="num" data-label="Liq. 2m / Moeda">{stock?.liquidity == null ? <span className="muted">{currency}</span> : formatCompactValue(stock.liquidity, "money", 1, currency)}</td>}
           <td className="row-tools" data-label="Ações">
             <button type="button" className="icon-btn" aria-pressed={favorite} aria-label={favorite ? `Remover ${ticker} dos favoritos` : `Adicionar ${ticker} aos favoritos`} onClick={() => onFavorite(ticker)}><Icon name="star" filled={favorite} /></button>
@@ -278,7 +278,7 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
   const sizeBy = detail?.size ?? overviewSize;
   const setSizeBy = (size: SizeBy) => detail ? setDetail({ ...detail, size }) : setOverviewSize(size);
   const openSector = (sector: string) => setDetail(sector ? { sector, size: "equal" } : null);
-  const [focus, setFocus] = useState<string | null>(null);
+  const [focusKey, setFocusKey] = useState<string | null>(null);
   const [activeCell, setActiveCell] = useState<string | null>(null);
   const heatRestore = useRef<{ ticker: string; element: HTMLElement } | null>(null);
   const [store, setStore] = useState<{ cls: AssetClass; value: Changes }>(() => {
@@ -313,7 +313,7 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
     setSeenClass(assetClass);
     openSector("");
     setActiveCell(null);
-    setFocus(null);
+    setFocusKey(null);
   }
   // The treemap needs the pane's real box. A collapsed mobile pane removes the box entirely, so the
   // observer alone stays quiet at the 200×100 default; measuring on toggle keeps it exact.
@@ -351,6 +351,10 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
   const describe = (block: Block, sector: string) => [`${block.ticker} · ${block.company || "empresa não informada"}`, sector,
     `${isB3 ? "Liquidez 2m" : "Valor negociado 2m"} ${block.liquidity === null ? "indisponível" : formatCompactValue(block.liquidity, "money", 1, block.currency ?? "BRL")}`,
     `${color.short} ${changes.kind === "loading" ? "carregando" : block.change === null ? "sem dado" : formatValue(block.change, "fraction", 2, "BRL", true)}`].join(" · ");
+  // Resolve the current quote even when the pointer stays still during a refresh.
+  const focusedBlock = focusKey ? items.find(item => item.ticker === focusKey) : null;
+  const readout = focusedBlock ? describe(focusedBlock, focusedBlock.sector || UNKNOWN_SECTOR)
+    : laid.find(group => `setor:${group.key}` === focusKey)?.key;
   const full = selection.length >= MAX_SELECTION;
   // Roving tabindex: the treemap is one Tab stop. Sector headers and stock blocks are real
   // buttons in DOM order (headers first, then blocks); only the active enabled cell has
@@ -488,7 +492,7 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
         const known = sector.key !== UNKNOWN_SECTOR;
         return <div key={sector.key} className="hm-sector" style={{ left: pct(sector.x), top: pctY(sector.y), width: pct(sector.w), height: pctY(sector.h) }}>
           {sector.header && (known
-            ? <button type="button" className="hm-head" data-sector={sector.key} tabIndex={heatActive === `setor:${sector.key}` ? 0 : -1} title={`Filtrar o mapa por ${sector.key}`} aria-label={`Filtrar o mapa por ${sector.key}`} onClick={() => openSector(only === sector.key ? "" : sector.key)} onFocus={() => { setActiveCell(`setor:${sector.key}`); setFocus(sector.key); }} onBlur={() => setFocus(null)}>{sector.key} <span aria-hidden="true">›</span></button>
+            ? <button type="button" className="hm-head" data-sector={sector.key} tabIndex={heatActive === `setor:${sector.key}` ? 0 : -1} title={`Filtrar o mapa por ${sector.key}`} aria-label={`Filtrar o mapa por ${sector.key}`} onClick={() => openSector(only === sector.key ? "" : sector.key)} onFocus={() => { setActiveCell(`setor:${sector.key}`); setFocusKey(`setor:${sector.key}`); }} onBlur={() => setFocusKey(null)}>{sector.key} <span aria-hidden="true">›</span></button>
             : <span className="hm-head">{sector.key}</span>)}
         </div>;
       })}
@@ -504,7 +508,7 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
         return <button type="button" key={block.ticker} className={`hm-block${inside ? " is-selected" : ""}`} data-ticker={block.ticker} data-sector={sector.key} data-tone={level ?? "none"} data-change={block.change ?? ""} data-size={block.value}
           style={{ left: pct(block.x), top: pctY(block.y), width: pct(block.w), height: pctY(block.h) }}
           disabled={busy || (!inside && full)} tabIndex={heatActive === block.ticker ? 0 : -1} aria-label={inside ? `${label}. Já está na seleção.` : full ? `${label}. Seleção cheia.` : `${selection.length ? "Adicionar à seleção" : "Analisar"}: ${label}`}
-          onClick={event => { setActiveCell(block.ticker); if (!inside) { heatRestore.current = { ticker: block.ticker, element: event.currentTarget }; onAdd(block.ticker); } }} onMouseEnter={() => setFocus(label)} onMouseLeave={() => setFocus(null)} onFocus={() => { setFocus(label); setActiveCell(block.ticker); }} onBlur={() => setFocus(null)}>
+          onClick={event => { setActiveCell(block.ticker); if (!inside) { heatRestore.current = { ticker: block.ticker, element: event.currentTarget }; onAdd(block.ticker); } }} onMouseEnter={() => setFocusKey(block.ticker)} onMouseLeave={() => setFocusKey(null)} onFocus={() => { setFocusKey(block.ticker); setActiveCell(block.ticker); }} onBlur={() => setFocusKey(null)}>
           {showLabel && <span className="hm-body" aria-hidden="true">
             {logo.placement === "stack" && <StockLogo ticker={block.ticker} company={block.company} size={logo.size} />}
             {logo.placement === "inline"
@@ -516,7 +520,7 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
       }))}
     </div>
     <div className="hm-legend" id="mapa-de-calor-depois" tabIndex={-1}>
-      <span className="hm-readout" aria-hidden="true">{focus ?? <>Área: {sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}</>}</span>
+      <span className="hm-readout" aria-hidden="true">{readout ?? <>Área: {sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}</>}</span>
       <span className="hm-scale" role="img" aria-label={`Escala de ${color.label.toLocaleLowerCase("pt-BR")}: vermelho para queda, cinza para zero, verde para alta, mais forte a cada ${formatValue(color.step, "fraction", 0)}; contorno tracejado sem dado`}>
         <span className="hm-swatches">{[-4, -3, -2, -1, 0, 1, 2, 3, 4].map(level => <i key={level} data-tone={level} />)}</span>
         <span className="hm-ticks" aria-hidden="true">{[[1, -3], [2, -2], [3, -1], [4.5, 0], [6, 1], [7, 2], [8, 3]].map(([at, n]) => <span key={n} style={{ left: at * 24 }}>{n === 0 ? "0" : `${n < 0 ? "−" : "+"}${formatValue(Math.abs(n) * color.step, "fraction", 0)}`}</span>)}</span>
