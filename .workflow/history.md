@@ -1,0 +1,5 @@
+FAIL 4df31ab. Na verificação real da classe FII, o cursor permaneceu em MXRF11 durante a carga. A descrição abaixo do mapa manteve “Valor negociado 2m indisponível · Var. dia carregando” após o botão mostrar “R$ 23,8 mi · Var. dia +0,35%”. Reproduzido em .workflow/readout.py. Corrigir derivando os dados do item atual.
+O teste adicional de largura global acusou 1791 px no cabeçalho externo .cmd da aplicação a 1440 px, sem estouro no mapa. O teste de layout do mapa deve comparar o painel e seus códigos.
+FAIL cbf997b. Em 375 px, Telecomunicações mostrou clientWidth 45 e scrollWidth 138 no contador. Registro visual de Energia Elétrica truncado. Usar linha própria no painel estreito e verificar novamente.
+Na lista de FIIs em 375 px, um nome longo expandiu o painel para 391 px em 360 disponíveis. A grade de detalhe e da lista precisa de colunas que possam encolher.
+Delivery elevated to merge by explicit user instruction "Full send" on 2026-12-12; previous local approval archived as approval-local.md. Head de80540 unchanged.
