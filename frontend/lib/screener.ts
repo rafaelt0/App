@@ -47,6 +47,7 @@ export const sortKey = (sort:Pick<Sort,"field"|"direction">) => `${sort.field}:$
 const configTtlMs = 5 * 60 * 1000;
 const resultTtlMs = 60 * 1000;
 const configKey = "screener:config";
+export const cacheScreenerConfig = (value: Config) => setTtlCache(configKey, value);
 const resultKey = (criteria:Criteria,sort:Sort,assetClass:ScreenerAssetClass) => `screener:query:${JSON.stringify([assetClass,sort.field,sort.direction,criteria])}`;
 const providerName = (item:string|{source?:string|null}) => typeof item === "string" ? item : item.source ?? "";
 /** Keeps only the provider names the UI shows, whichever shape the API used. */
@@ -58,7 +59,7 @@ function normalizeResult(raw:RawResult):Result {
 export const screenerConfig = () => {
   const hit = getTtlCache<Config>(configKey,configTtlMs);
   if (hit?.fresh) return Promise.resolve(hit.value);
-  return api<Config>("/api/screener/config").then(value=>{setTtlCache(configKey,value);return value;});
+  return api<Config>("/api/screener/config").then(value=>{cacheScreenerConfig(value);return value;});
 };
 /** Synchronous catalog read for first render: paints the filter panel with zero blank frames, stale included. */
 export const peekScreenerConfig = ():Config | undefined => getTtlCache<Config>(configKey,configTtlMs)?.value;

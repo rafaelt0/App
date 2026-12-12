@@ -9,7 +9,7 @@ import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp } from "../../components/
 import { ExportButton, formatCompactValue, formatValue, Idle, Loading, Notice, Pane, ScrollX } from "../../components/ui";
 import { invalidateCache } from "../../lib/clientCache";
 import { refreshFundamentus } from "../../lib/home";
-import { activeCriteria, applyPreset, canonicalCriteria, criterionDefs, defaults, editControl, peekScreenerCache, peekScreenerConfig, queryScreener, screenerConfig, sortKey } from "../../lib/screener";
+import { activeCriteria, applyPreset, cacheScreenerConfig, canonicalCriteria, criterionDefs, defaults, editControl, peekScreenerCache, peekScreenerConfig, queryScreener, screenerConfig, sortKey } from "../../lib/screener";
 import type { Config, Controls, CriterionDef, CriterionKey, Result, ScreenerAssetClass, Sort } from "../../lib/screener";
 import ScreenerTable from "./ScreenerTable";
 
@@ -54,6 +54,7 @@ export default function ScreenerClient({ catalog }: { catalog: Config | null }) 
   const queryDelay=useRef(0);
   const orderedTickers=useRef("");
   const configReady = config !== null;
+  useEffect(()=>{if(catalog)cacheScreenerConfig(catalog);},[catalog]);
   const revision=useRef(session?.revision);
   revision.current=session?.revision;
   useEffect(()=>{setVisibleCount(resultPageSize);},[result?.id,sort.field,sort.direction,assetClass]);
@@ -95,7 +96,7 @@ export default function ScreenerClient({ catalog }: { catalog: Config | null }) 
     return ()=>{clearTimeout(timer);generation.current++;};
   },[configReady,controls,sort,assetClass,reload,session?.revision]);
   async function sourceRefresh() {
-    generation.current++;invalidateCache("screener:");setResult(null);setSelected(null);setActionBusy(true);setError(null);
+    generation.current++;invalidateCache("screener:query:");setResult(null);setSelected(null);setActionBusy(true);setError(null);
     try {const response=await refreshFundamentus();setNotice(`Cache Fundamentus atualizado (${response.removed} entradas removidas). ${response.scope}.`);queryDelay.current=0;setReload(value=>value+1);}
     catch(exc){setError((exc as Error).message);}
     finally{setActionBusy(false);}
