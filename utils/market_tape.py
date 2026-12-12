@@ -166,10 +166,11 @@ def _refresh(symbols, now):
             _inflight[symbol] = flight
     if mine:
         try:
+            failed = []
             try:
-                fetched = market_data.get_yahoo_spark_entries(tuple(mine))
+                fetched = market_data.get_yahoo_spark_entries(tuple(mine), failed)
             except Exception:  # a provider fault must not break the poll; stale values are served instead
-                fetched = {}
+                fetched, failed = {}, list(mine)
             stamp = stamp_now()  # stamped after the provider returned
             with _lock:
                 for symbol in mine:
@@ -177,8 +178,11 @@ def _refresh(symbols, now):
                     entry["attempted_at"] = stamp
                     if symbol in fetched:
                         entry.update(entry=fetched[symbol], fetched_at=stamp, ok=True)
+                    elif symbol in failed:
+                        entry["ok"] = False  # the call failed: keep serving the last value, marked stale
                     else:
-                        entry["ok"] = False
+                        # Yahoo answered without this symbol: never keep showing a number for it.
+                        entry.update(entry=None, fetched_at=None, ok=True)
                 _prune(stamp)
         finally:
             with _lock:
@@ -201,10 +205,14 @@ def _item(info, cached, now):
     move = entry["move"] if entry else None
     meta = entry["meta"] if entry else None
     price, currency = (move["price"], move["currency"]) if move else (None, None)
+    minor = False
     if currency in _MINOR_UNITS:
         currency, divisor = _MINOR_UNITS[currency]
         price = price / divisor
+        minor = True
     digits = info["digits"] if info["digits"] is not None else (move["digits"] if move else 2)
+    if minor:
+        digits = min(6, digits + 2)
     return {
         "key": info["key"], "label": info["label"], "symbol": info["symbol"],
         "value": price, "available": move is not None,

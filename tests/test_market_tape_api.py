@@ -17,7 +17,7 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(api_module, "_capacity", asyncio.Semaphore(2))
     calls = []
 
-    def spark(symbols, label):
+    def spark(symbols, label, failed=None):
         calls.append(tuple(symbols))
         for symbol in symbols:
             if symbol == "MISS3.SA":

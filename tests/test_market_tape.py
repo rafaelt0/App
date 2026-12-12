@@ -22,13 +22,20 @@ class FakeSpark:
     def __init__(self, monkeypatch, prices=None, fail=False):
         self.prices = dict(PRICES if prices is None else prices)
         self.fail = fail
+        self.malformed = set()
         self.calls = []
         monkeypatch.setattr(market_data, "_spark_batches", self)
 
-    def __call__(self, symbols, label):
+    def __call__(self, symbols, label, failed=None):
         self.calls.append(tuple(symbols))
         if self.fail:
+            if failed is not None:
+                failed.extend(symbols)
             return
+        for symbol in symbols:
+            if symbol in self.malformed:
+                yield symbol, None
+                continue
         for symbol in symbols:
             price = self.prices.get(symbol)
             if price is None:
@@ -204,9 +211,9 @@ def test_fetched_at_is_stamped_after_the_provider_returns(monkeypatch):
     clock = {"now": OPEN_NOW}
     real = spark.__call__
 
-    def slow(symbols, label):
+    def slow(symbols, label, failed=None):
         clock["now"] = OPEN_NOW + datetime.timedelta(seconds=3)
-        yield from real(symbols, label)
+        yield from real(symbols, label, failed)
 
     monkeypatch.setattr(market_data, "_spark_batches", slow)
     monkeypatch.setattr(market_tape, "_now", lambda: clock["now"])
@@ -260,11 +267,11 @@ def test_unrelated_cache_misses_do_not_wait_for_a_blocked_fetch(monkeypatch):
     release, started = threading.Event(), threading.Event()
     inner = FakeSpark(monkeypatch)
 
-    def provider(symbols, label):
+    def provider(symbols, label, failed=None):
         if "AAPL" in symbols:
             started.set()
             release.wait(5)
-        yield from inner(symbols, label)
+        yield from inner(symbols, label, failed)
 
     monkeypatch.setattr(market_data, "_spark_batches", provider)
     first = threading.Thread(target=lambda: market_tape.build_tape(["AAPL"], now=OPEN_NOW))
@@ -284,3 +291,31 @@ def test_unrelated_cache_misses_do_not_wait_for_a_blocked_fetch(monkeypatch):
     third.join(5)
     assert third_result["items"][0]["value"] == 200.0
     assert sum("AAPL" in call for call in inner.calls) == 1
+
+
+def test_a_malformed_row_only_loses_its_own_symbol(monkeypatch):
+    spark = FakeSpark(monkeypatch, prices={"AAPL": 200.0, "MSFT": 400.0})
+    spark.malformed.add("MSFT")
+    aapl, msft = market_tape.build_tape(["AAPL", "MSFT"], now=OPEN_NOW)["items"]
+    assert aapl["available"] and aapl["value"] == 200.0
+    assert msft["available"] is False and msft["value"] is None
+
+
+def test_a_symbol_yahoo_stops_returning_becomes_unavailable_not_stale(monkeypatch):
+    spark = FakeSpark(monkeypatch)
+    market_tape.build_tape(["PETR4", "VALE3"], now=OPEN_NOW)
+    del spark.prices["VALE3.SA"]
+    payload = market_tape.build_tape(["PETR4", "VALE3"], now=OPEN_NOW + datetime.timedelta(seconds=60))
+    petr, vale = payload["items"]
+    assert petr["available"] and vale["available"] is False and vale["value"] is None
+    assert payload["stale"] is False and payload["missing"] == ["VALE3"]
+
+
+def test_minor_unit_prices_gain_two_digits(monkeypatch):
+    FakeSpark(monkeypatch, prices={"VOD.L": 75.23})
+    CURRENCIES["VOD.L"] = "GBp"
+    try:
+        item = market_tape.build_tape(["VOD.L"], now=OPEN_NOW)["items"][0]
+    finally:
+        del CURRENCIES["VOD.L"]
+    assert item["value"] == pytest.approx(0.7523) and item["digits"] == 4

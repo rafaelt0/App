@@ -170,15 +170,17 @@ def _delayed_price(value):
     return number if math.isfinite(number) and number >= 0 else None
 
 
-def session_change(closes, price, bar_is_current=False, rounded_bar=False):
+def session_change(closes, price, bar_is_current=None, rounded_bar=False):
     """One-session fractional move, or None when no adjacent prior close exists.
 
     A hole between the last two valid closes is a longer span, not a daily
     change, so it stays None. A delayed price that has moved past the last bar
     is measured against that bar only when the bar is the series' final session.
-    ``bar_is_current`` says the last bar is the session ``price`` belongs to
-    (its exchange-local date equals the quote's), so the move is measured
-    against the prior bar. ``rounded_bar`` allows Yahoo's index rounding (a
+    ``bar_is_current`` is True when timestamps prove the last bar is the session
+    ``price`` belongs to (the move is measured against the prior bar), False when
+    they prove it is an earlier session (the move is price against that bar even
+    when equal), and None when identity is unknown, so price equality decides.
+    ``rounded_bar`` applies only to unknown identity and allows Yahoo's index rounding (a
     ^BVSP bar of 165174.0 against a price of 165174.38) to count as the same bar.
     """
     if not isinstance(closes, list):
@@ -196,7 +198,10 @@ def session_change(closes, price, bar_is_current=False, rounded_bar=False):
         return None
     last_index, last_close = valid[-1]
     tolerance = 1e-5 if rounded_bar else 1e-8
-    same_bar = price is not None and (bar_is_current or abs(price - last_close) / last_close <= tolerance)
+    if bar_is_current is None:
+        same_bar = price is not None and abs(price - last_close) / last_close <= tolerance
+    else:
+        same_bar = price is not None and bar_is_current
     if price is not None and not same_bar:
         if last_index != len(closes) - 1:
             return None
@@ -327,13 +332,14 @@ def _spark_batch_rows(batch, label):
         return None
 
 
-def _spark_batches(symbols, label):
+def _spark_batches(symbols, label, failed=None):
     """Yield ``(symbol, first spark entry)`` per batch, in symbol order.
 
     Batches run with bounded concurrency over the shared pooled transport;
     every worker owns its thread-local session. Results are consumed in batch
     order, so callers keep the same deterministic output they had when every
-    request was sequential.
+    request was sequential. Symbols of batches that failed outright are
+    appended to ``failed`` when a list is given.
     """
     batches = [tuple(symbols[offset:offset + SPARK_BATCH_SIZE]) for offset in range(0, len(symbols), SPARK_BATCH_SIZE)]
     if not batches:
@@ -342,6 +348,8 @@ def _spark_batches(symbols, label):
         results = list(pool.map(lambda batch: _spark_batch_rows(batch, label), batches))
     for batch, rows in zip(batches, results):
         if rows is None:
+            if failed is not None:
+                failed.extend(batch)
             continue
         for row in rows:
             if not isinstance(row, dict):
@@ -384,14 +392,16 @@ def _has_timestamps(closes, timestamps):
 
 
 def _last_bar_is_current(closes, timestamps, meta, quote_date):
-    """Whether the last valid bar is dated on the quote's own exchange-local day."""
+    """True when the last valid bar is dated on the quote's exchange-local day, False when it is
+    an earlier day, None when the timestamps cannot say."""
     if not _has_timestamps(closes, timestamps):
-        return False
+        return None
     for index in range(len(closes) - 1, -1, -1):
         if _positive_number(closes[index]) is not None:
             stamp = _positive_number(timestamps[index])
-            return stamp is not None and _quote_date(stamp, meta.get("exchangeTimezoneName")) == quote_date
-    return False
+            bar_date = _quote_date(stamp, meta.get("exchangeTimezoneName")) if stamp is not None else None
+            return None if bar_date is None else bar_date == quote_date
+    return None
 
 
 def _spark_move(symbol, meta, closes, timestamps=None):
@@ -412,10 +422,10 @@ def _spark_move(symbol, meta, closes, timestamps=None):
         digits = int(meta.get("priceHint"))
     except (TypeError, ValueError):
         digits = 2
+    identity = _last_bar_is_current(closes, timestamps, meta, quote_date)
     return {
         "price": price,
-        "change": session_change(closes, price, _last_bar_is_current(closes, timestamps, meta, quote_date),
-                                 symbol.startswith("^") and not _has_timestamps(closes, timestamps)),
+        "change": session_change(closes, price, identity, symbol.startswith("^") and identity is None),
         "currency": currency,
         "digits": min(6, max(0, digits)),
         "as_of": quote_date,
@@ -441,19 +451,27 @@ def get_yahoo_moves(symbols: tuple[str, ...]) -> dict[str, dict]:
     return moves
 
 
-def get_yahoo_spark_entries(symbols) -> dict[str, dict]:
+def get_yahoo_spark_entries(symbols, failed=None) -> dict[str, dict]:
     """Uncached delayed move plus the spark meta fields market-hours policy needs.
 
     Callers own caching: the live tape keeps its own short per-symbol TTL.
-    Symbols Yahoo omits or fails to answer are absent from the result.
+    Symbols Yahoo omits are absent from the result; symbols of batches that
+    failed outright are also appended to ``failed`` when a list is given.
+    A malformed row only loses its own symbol.
     """
     entries = {}
-    for symbol, item in _spark_batches(tuple(symbols), "tape"):
-        indicators = item.get("indicators") if isinstance(item, dict) else None
+    for symbol, item in _spark_batches(tuple(symbols), "tape", failed):
+        if not isinstance(item, dict):
+            continue
+        indicators = item.get("indicators")
         blocks = indicators.get("quote") if isinstance(indicators, dict) else None
         closes = blocks[0].get("close") if isinstance(blocks, list) and blocks and isinstance(blocks[0], dict) else None
-        meta = item.get("meta") if isinstance(item, dict) else None
-        move = _spark_move(symbol, meta, closes, item.get("timestamp"))
+        meta = item.get("meta")
+        try:
+            move = _spark_move(symbol, meta, closes, item.get("timestamp"))
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            logger.debug("Malformed Yahoo spark row for %s", symbol, exc_info=True)
+            continue
         if move is None:
             continue
         period = meta.get("currentTradingPeriod")
