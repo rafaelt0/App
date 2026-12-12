@@ -3,23 +3,23 @@ from typing import Final
 import plotly.graph_objects as go
 
 
-CHART_PRIMARY: Final = "#949bff"
-CHART_SECONDARY: Final = "#62caff"
-CHART_ACCENT: Final = "#ffbb57"
-CHART_DANGER: Final = "#ff747f"
-CHART_INFO: Final = "#e879c6"
-CHART_POSITIVE: Final = "#35dba0"
-CHART_TEXT: Final = "#f3f5fa"
-CHART_MUTED: Final = "#9ba6b8"
-CHART_GRID: Final = "#626d80"
-CHART_BORDER: Final = "#3b424f"
-CHART_SURFACE: Final = "#16191f"
-CHART_DANGER_FILL: Final = "rgba(255, 116, 127, 0.16)"
-CHART_PRIMARY_LIGHT: Final = "#b6bbff"
-CHART_PRIMARY_FILL: Final = "rgba(148, 155, 255, 0.11)"
-CHART_PRIMARY_FILL_STRONG: Final = "rgba(148, 155, 255, 0.24)"
-CHART_PRIMARY_TRACE: Final = "rgba(182, 187, 255, 0.34)"
-CHART_SEQUENTIAL: Final = ((0.0, "#222849"), (0.5, "#554ed6"), (1.0, "#e2e0ff"))
+CHART_PRIMARY: Final = "#6aa0ff"
+CHART_SECONDARY: Final = "#38bdf8"
+CHART_ACCENT: Final = "#f59e0b"
+CHART_DANGER: Final = "#f05252"
+CHART_INFO: Final = "#a78bfa"
+CHART_POSITIVE: Final = "#22c55e"
+CHART_TEXT: Final = "#fafafa"
+CHART_MUTED: Final = "#a1a1aa"
+CHART_GRID: Final = "#6b6b76"
+CHART_BORDER: Final = "#38383f"
+CHART_SURFACE: Final = "#18181c"
+CHART_DANGER_FILL: Final = "rgba(240, 82, 82, 0.16)"
+CHART_PRIMARY_LIGHT: Final = "#9fc2fe"
+CHART_PRIMARY_FILL: Final = "rgba(106, 160, 255, 0.11)"
+CHART_PRIMARY_FILL_STRONG: Final = "rgba(106, 160, 255, 0.24)"
+CHART_PRIMARY_TRACE: Final = "rgba(159, 194, 254, 0.34)"
+CHART_SEQUENTIAL: Final = ((0.0, "#14284b"), (0.5, "#4c7ed6"), (1.0, "#deeaff"))
 CHART_COLORWAY: Final = (
     CHART_PRIMARY,
     CHART_SECONDARY,

@@ -61,7 +61,7 @@ export function periodLabel(period: { start: string | null; end: string | null }
 /** Presentation-only chart polish for this page; data, series and statistics are untouched. */
 export function polishFigure(figure: PlotFigure, kind: "individual" | "fan" | "histogram"): PlotFigure {
   const layout = figure.layout ?? {};
-  const axis = { gridcolor: "#646e88", zerolinecolor: "#646e88", linecolor: "#646e88", automargin: true };
+  const axis = { gridcolor: "var(--border-strong)", zerolinecolor: "var(--border-strong)", linecolor: "var(--border-strong)", automargin: true };
   const base = (axis_: unknown) => ({ ...axis, ...(axis_ as object) });
   const data = figure.data.map(trace => {
     if (kind === "histogram") return { ...trace, hovertemplate: "R$ %{x:,.0f}<br>%{y} simulações<extra></extra>" } as typeof trace;

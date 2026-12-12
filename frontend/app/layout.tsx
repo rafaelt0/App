@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import localFont from "next/font/local";
 import type { ReactNode } from "react";
 import AppProvider from "../components/AppProvider";
+import { themeBootScript } from "../lib/themes";
 import "./globals.css";
 
 const ibmPlexSans = localFont({
@@ -29,5 +30,6 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
-  return <html lang="pt-BR" className={`${ibmPlexSans.variable} ${ibmPlexMono.variable}`}><body><AppProvider>{children}</AppProvider></body></html>;
+  // The boot script applies a saved palette before first paint; the DOM attribute wins over the server default.
+  return <html lang="pt-BR" className={`${ibmPlexSans.variable} ${ibmPlexMono.variable}`} suppressHydrationWarning><head><script dangerouslySetInnerHTML={{ __html: themeBootScript }} /></head><body><AppProvider>{children}</AppProvider></body></html>;
 }

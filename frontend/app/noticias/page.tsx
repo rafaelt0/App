@@ -24,13 +24,13 @@ const clockTickMs = 60 * 1000;
 const newsSnapshotKey = "news:snapshot";
 
 /* Sentiment is a reading of the text, not a price move: it gets words and the restrained data palette, never ▲▼ or red/green. */
-const sentimentColors: Record<string, string> = { Otimista: "#8E9DB5", Neutro: "#38BDF8", Pessimista: "#F87171" };
+const sentimentColors: Record<string, string> = { Otimista: "var(--text-muted)", Neutro: "var(--brand-secondary)", Pessimista: "var(--brand-danger)" };
 /** Recolours the server's sentiment bars by series name; data and layout stay untouched. */
 function sentimentFigure(figure: PlotFigure): PlotFigure {
   return { ...figure, data: figure.data.map(trace => {
     const name = (trace as { name?: string }).name ?? "";
     const color = sentimentColors[name];
-    return color ? { ...trace, marker: { ...(trace as { marker?: object }).marker, color }, textfont: { color: "#0E1015" } } as typeof trace : trace;
+    return color ? { ...trace, marker: { ...(trace as { marker?: object }).marker, color }, textfont: { color: "var(--surface-app)" } } as typeof trace : trace;
   }) };
 }
 

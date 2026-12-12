@@ -1138,11 +1138,11 @@ export function PortfolioScene({
           </div>
           <div className="tut-fan-wrap">
             <svg viewBox="0 0 300 126" preserveAspectRatio="none" role="img" aria-label="Ilustração das faixas de percentis da simulação">
-              <line x1="0" x2="300" y1="36" y2="36" stroke="#1d2229" />
-              <line x1="0" x2="300" y1="72" y2="72" stroke="#8a929e" strokeDasharray="4 4" />
-              <line x1="0" x2="300" y1="104" y2="104" stroke="#1d2229" />
-              <path d={fan.outer} fill="rgb(139 147 255 / .1)" />
-              <path d={fan.inner} fill="rgb(139 147 255 / .22)" />
+              <line x1="0" x2="300" y1="36" y2="36" stroke="var(--line)" />
+              <line x1="0" x2="300" y1="72" y2="72" stroke="var(--border-strong)" strokeDasharray="4 4" />
+              <line x1="0" x2="300" y1="104" y2="104" stroke="var(--line)" />
+              <path d={fan.outer} fill="color-mix(in srgb, var(--brand-primary) 10%, transparent)" />
+              <path d={fan.inner} fill="color-mix(in srgb, var(--brand-primary) 22%, transparent)" />
               <path d={fan.median} stroke="var(--brand-primary)" strokeWidth="1.75" fill="none" />
             </svg>
             <p className="tut-mini-note">Faixa clara P5–P95 · escura P25–P75 · linha em índigo mediana · tracejado capital inicial.</p>

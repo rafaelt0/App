@@ -2,11 +2,11 @@
 
 ## Atmosphere and identity
 
-B3Lab is a dark research terminal for Brazilian equities. Graphite panes meet
+B3Lab is a dark research terminal for Brazilian equities. Near-black panes meet
 at one-pixel rules. IBM Plex Sans carries labels and prose. IBM Plex Mono
 aligns figures and identifies market symbols, function keys and timestamps.
-Indigo marks active controls, selections and the focal chart series. Amber
-identifies instruments and warnings. Signed price changes use green and coral
+Blue marks active controls, selections and the focal chart series. Amber
+identifies instruments and warnings. Signed price changes use green and red
 with a direction glyph. Heatmap fills use darker shades for readable white text.
 
 Keep the B3Lab name, flask-and-candlestick mark, Brazilian Portuguese copy, and
@@ -38,54 +38,92 @@ surface.
 
 | Role | Token | Value | Use |
 |---|---|---|---|
-| App background | `--surface-app` | `#060709` | Command bar and page behind the desk mosaic |
-| Canvas | `--surface-canvas` | `#0C0E12` | Panes, tables, charts |
-| Input well | `--surface-input` | `#07090C` | Text inputs and selects |
-| Mobile navigation | `--sidebar-bg` | `#060709` | Mobile menu drawer and command header |
-| Tile | `--surface-panel` | `#16191F` | Metric tiles, ticker cards, criteria, table headers |
-| Grouped surface | `--surface-muted` | `#1D2129` | Buttons, chips, badges |
-| Raised surface | `--surface-raised` | `#272C36` | Menus, palette, tooltips, button hover, meter tracks |
-| Primary text | `--text-primary` | `#F3F5FA` | Headings, body copy, and values |
-| Supporting text | `--text-secondary` | `#C8CED9` | Labels and supporting copy |
-| Muted text | `--text-muted` | `#9BA6B8` | Captions, metadata, tile labels |
-| Subtle rule | `--border-subtle` | `rgb(210 220 240 / .07)` | Table rows and in-tile dividers |
-| Default border | `--border-default` | `rgb(210 220 240 / .11)` | Tile, table, and frame borders |
-| Hover border | `--border-hover` | `rgb(210 220 240 / .18)` | Hovered tiles, secondary buttons |
-| Strong border | `--border-strong` | `#626D80` | Input and control outlines (3:1) |
+| App background | `--surface-app` | `#09090B` | Command bar and page behind the desk mosaic |
+| Canvas | `--surface-canvas` | `#111114` | Panes, tables, charts |
+| Input well | `--surface-input` | `#0B0B0D` | Text inputs and selects |
+| Mobile navigation | `--sidebar-bg` | `#09090B` | Mobile menu drawer and command header |
+| Command bar | `--shell-bg` | `--surface-app` | Command bar; a theme may tint it |
+| Tile | `--surface-panel` | `#18181C` | Metric tiles, ticker cards, criteria, table headers |
+| Grouped surface | `--surface-muted` | `#202026` | Buttons, chips, badges |
+| Raised surface | `--surface-raised` | `#2A2A31` | Menus, palette, tooltips, button hover, meter tracks |
+| Primary text | `--text-primary` | `#FAFAFA` | Headings, body copy, and values |
+| Supporting text | `--text-secondary` | `#D4D4D8` | Labels and supporting copy |
+| Muted text | `--text-muted` | `#A1A1AA` | Captions, metadata, tile labels |
+| Subtle rule | `--border-subtle` | `rgb(255 255 255 / .07)` | Table rows and in-tile dividers |
+| Default border | `--border-default` | `rgb(255 255 255 / .11)` | Tile, table, and frame borders |
+| Hover border | `--border-hover` | `rgb(255 255 255 / .18)` | Hovered tiles, secondary buttons |
+| Strong border | `--border-strong` | `#6B6B76` | Input and control outlines (3:1) |
 | Hairline highlight | `--highlight` | `none` | Flat surfaces, including overlays |
-| Brand | `--brand-primary` | `#949BFF` | Primary actions, active state, focus, first series |
-| Brand tint | `--brand-tint` | `rgb(148 155 255 / .15)` | Selected rows, active criteria, chips |
-| Supporting data | `--brand-secondary` | `#62CAFF` | Benchmarks, info alerts, neutral sentiment |
-| Warning / return | `--brand-accent` | `#FFBB57` | Market symbols, warnings, returns and favorites |
-| Negative / risk | `--brand-danger` | `#FF747F` | Loss, risk, and errors |
-| Guidance | `--brand-info` | `#E879C6` | Categorical and exploratory emphasis |
-| Positive | `--brand-positive` | `#35DBA0` | Gains, favorable and healthy states |
-| Semantic tints | `--positive-tint`, `--danger-tint`, `--accent-tint`, `--secondary-tint` | hue at 12% | Status pills and delta chips |
-| Text on primary | `--text-on-primary` | `#060709` | Text on indigo-filled actions |
+| Brand | `--brand-primary` | `#6AA0FF` | Primary actions, active state, focus, first series |
+| Brand tint | `--brand-tint` | brand at 15% | Selected rows, active criteria, chips |
+| Supporting data | `--brand-secondary` | `#38BDF8` | Benchmarks, info alerts, neutral sentiment |
+| Warning / return | `--brand-accent` | `#F59E0B` | Market symbols, warnings, returns and favorites |
+| Negative / risk | `--brand-danger` | `#F05252` | Loss, risk, and errors |
+| Guidance | `--brand-info` | `#A78BFA` | Categorical and exploratory emphasis |
+| Positive | `--brand-positive` | `#22C55E` | Gains, favorable and healthy states |
+| Semantic tints | `--positive-tint`, `--danger-tint`, `--accent-tint`, `--secondary-tint` | hue at 13% | Status pills and delta chips |
+| Heatmap fills | `--heat-neg`, `--heat-pos`, `--heat-flat` | `#B42828`, `#15803D`, `#27272A` | Sector heatmap tiles under white text |
+| Text on primary | `--text-on-primary` | `#09090B` | Text on brand-filled actions |
 
 Separators are translucent on individual surfaces. The desk uses opaque rules
 between panes. Keep control outlines distinct and pair status colors with text
 or a glyph.
 
-### Indigo ramp
+### Brand ramp
 
-The indigo ramp in `frontend/app/globals.css` runs from light `50` to dark
-`950`. The existing brand color is `--indigo-400`. Use semantic tokens in
-components so primary states and selected surfaces share the same shades.
+The brand ramp (`--brand-50` to `--brand-950`) in `frontend/app/globals.css`
+runs at one hue with even OKLCH lightness steps, so neighboring shades never
+collapse into each other. The brand color is `--brand-400`, and the
+`--brand-primary-*` tokens point at ramp shades instead of repeating hex
+values. Use semantic tokens in components so primary states and selected
+surfaces share the same shades. `CHART_PRIMARY_LIGHT` and `CHART_SEQUENTIAL` in
+`utils/charts.py` repeat the 300, 600, 950 and 100 shades for Plotly.
 
-| Token | Value | Current role |
-|---|---|---|
-| `--indigo-50` | `#F2F1FF` | Lightest shade |
-| `--indigo-100` | `#E2E0FF` | Light shade |
-| `--indigo-200` | `#C2BEFF` | Light shade |
-| `--indigo-300` | `#B6BBFF` | `--brand-primary-hover` |
-| `--indigo-400` | `#949BFF` | `--brand-primary` |
-| `--indigo-500` | `#777FF3` | `--brand-primary-active`, pressed primary actions |
-| `--indigo-600` | `#554ED6` | Dark shade |
-| `--indigo-700` | `#4954B5` | `--brand-primary-border`, decorative icon borders |
-| `--indigo-800` | `#36328A` | Dark shade |
-| `--indigo-900` | `#272561` | Dark shade |
-| `--indigo-950` | `#222849` | `--brand-primary-surface`, selected control backgrounds |
+| Token | Value | OKLCH L | Current role |
+|---|---|---:|---|
+| `--brand-50` | `#F0F5FF` | .97 | Lightest shade |
+| `--brand-100` | `#DEEAFF` | .94 | Sequential scale high end |
+| `--brand-200` | `#C0D7FF` | .88 | Link hover |
+| `--brand-300` | `#9FC2FE` | .81 | `--brand-primary-hover`, median series |
+| `--brand-400` | `#6AA0FF` | .72 | `--brand-primary` |
+| `--brand-500` | `#6296F4` | .68 | `--brand-primary-active`, pressed primary actions |
+| `--brand-600` | `#4C7ED6` | .60 | Sequential scale midpoint |
+| `--brand-700` | `#3766B9` | .52 | `--brand-primary-border`, decorative icon borders |
+| `--brand-800` | `#234E9C` | .44 | Dark shade |
+| `--brand-900` | `#1D3B71` | .36 | Dark shade |
+| `--brand-950` | `#14284B` | .28 | `--brand-primary-surface`, selected control backgrounds |
+
+### Themes
+
+Clássico, the palette above, is the default. Visitors can switch palettes from
+"Tema" in the status bar (`components/ThemeSwitcher.tsx`). The choice is saved
+in this browser's `localStorage` and applied before first paint by a script in
+`app/layout.tsx`. Every theme stays dark and keeps green for gains and red for
+losses, always with ▲ or ▼.
+
+| Theme | `data-theme` | Ground | Brand | Accent | Command bar |
+|---|---|---|---|---|---|
+| Clássico | none (`:root`) | `#111114` neutral black | `#6AA0FF` blue | `#F59E0B` amber | Same as the page |
+| Ipê | `ipe` | `#121813` leaf shade | `#F08BC6` ipê-roxo pink | `#F4C542` ipê-amarelo | `#241321` plum |
+| Cédulas | `cedulas` | `#0D1320` R$ 100 blue-black | `#FF9F55` R$ 20 orange | `#E6C579` sepia gold | `#0E2140` navy |
+
+A theme block in `globals.css` overrides base values only: surfaces, text,
+borders, the brand ramp, semantic hues, `--scrim`, the heatmap fills and
+`--shell-bg`. Tints, edges, `--selection` and `--note-bg` derive from the base
+hues with `color-mix()`, so they follow automatically. Every theme meets the
+same contrast floors: text and status hues at least 4.5:1 on canvas and panel,
+`--border-strong` at least 3:1, and white heatmap text at least 4.5:1.
+
+Plotly cannot read CSS variables. Server figures carry the Clássico hex values
+from `utils/charts.py`; `themeColors()` in `lib/theme.ts` maps each one to the
+token it copies and redraws charts when the theme changes. React code that
+hands colors to Plotly can pass `var(--token)` strings, which the same helper
+resolves. The root error page renders outside the layout and stays Clássico.
+
+Semantic edges (`--positive-edge`, `--danger-edge`, `--accent-edge`,
+`--secondary-edge`) outline pills and notices in the same hue as their tint.
+`--selection` themes text selection and `--scrim` dims behind dialogs.
+Components reference tokens.
 
 Primary actions use `--text-on-primary`. Pair active states with a visible
 edge, label or glyph and the appropriate ARIA attribute.
@@ -201,7 +239,7 @@ free-standing containers inside a pane.
 
 The page title and description share one row. Hide the description on mobile.
 Desktop navigation displays F1–F5 at 1280px and above and marks the active
-page with an indigo bottom edge and `aria-current`.
+page with a brand bottom edge and `aria-current`.
 
 ### Command search and shortcuts
 
@@ -240,7 +278,7 @@ The Fundamentus quote and the Yahoo reference quote are never placed on the
 same scale. The full consensus table follows.
 
 Run summaries (Portfólio and Simulação) are single panels split by subtle
-vertical rules. The Portfólio allocation shows a 100% strip of indigo-ramp
+vertical rules. The Portfólio allocation shows a 100% strip of brand-ramp
 segments above the ranked weight list; each row repeats its swatch so the
 strip is never the only encoding.
 
@@ -248,15 +286,15 @@ strip is never the only encoding.
 
 Buttons: 44px minimum height, 3px radius, grouped surface with a fine
 border; hover raises the surface and strengthens
-the border. Primary buttons are indigo-filled with `--text-on-primary`, weight
+the border. Primary buttons are brand-filled with `--text-on-primary`, weight
 600. Inputs use the darker input well with a
-strong border; hover lightens the border and focus turns it indigo. Tabs use an indigo 2px highlight. Keep
+strong border; hover lightens the border and focus turns it brand. Tabs use a brand 2px highlight. Keep
 visible labels, keyboard operation, and clear default, hover, focus, disabled,
 and error states.
 
 Tabs follow the ARIA tabs pattern: `role="tablist"`, `tab`, and `tabpanel`,
 `aria-selected`, and a roving tabindex. Left and Right move between tabs and
-wrap; Home and End jump to the ends. The selected tab uses indigo text, weight
+wrap; Home and End jump to the ends. The selected tab uses brand text, weight
 600, and the 2px bottom rule. Tabs wrap onto a second row on narrow screens
 instead of scrolling sideways. One typed list decides which tabs are available.
 
@@ -265,8 +303,8 @@ Icon-only toggles, such as the favorite star, keep a 44px target, an
 not only color.
 
 Quick-selection shortcuts use compact ticker rows with a bottom rule. Their hover and
-focus states keep the indigo border or outline. Primary task actions have 24px
-horizontal padding. Active screener criteria use a subdued indigo top rule;
+focus states keep the brand border or outline. Primary task actions have 24px
+horizontal padding. Active screener criteria use a subdued brand top rule;
 their checkbox and textual state identify which filters are enabled. Inactive
 criteria show only their checkbox; inputs appear when enabled. Active criteria
 also appear above the results as removable chips with the live match count.
@@ -277,7 +315,7 @@ with no enclosing border, background, or padding. The order inside it is the
 selection first, then parameters in a `.controls-grid`, then one `.actions`
 row that leads with the primary button. Multi-choice options with up to about
 15 entries, such as table columns, use a `.checkbox-group` of 44px checkbox
-chips, not a native multi-select. The checked chip takes the indigo border.
+chips, not a native multi-select. The checked chip takes the brand border.
 
 Long result lists render 25 items at a time. A `Ver mais N … (M restantes)`
 button reveals the next 25. Row actions render above the list, never below it.
@@ -301,7 +339,7 @@ an inline spinner and operation label, with `role="status"` and
 ### Diagnostics, next step, and loading
 
 Financial diagnostics pair their semantic color with a textual assessment.
-Next steps are a panel with a 3px indigo edge marker above the action. Loading uses an indigo spinner
+Next steps are a panel with a 3px brand edge marker above the action. Loading uses a brand spinner
 with an actual operation label and an accessible status region.
 
 React consumes calculated financial states from the Python API. Keep fixed
@@ -318,15 +356,15 @@ labels in 11px muted text, pt-BR separators, a raised hover label, and
 crosshair spikes on the x axis. Time-series figures put the y axis on the
 right, use `x unified` hover, and tag up to three line series with their last
 value in a colored mono label on the axis. Python keeps series colors:
-indigo for the focal series, cyan for IBOVESPA, indigo bands for Monte Carlo
-percentiles (10% and 22% alpha), monochrome indigo trajectories, and the
-indigo sequential scale (`CHART_SEQUENTIAL`) instead of Viridis.
+brand for the focal series, cyan for IBOVESPA, brand bands for Monte Carlo
+percentiles (10% and 22% alpha), monochrome brand trajectories, and the
+brand sequential scale (`CHART_SEQUENTIAL`) instead of Viridis.
 
 Tables live in a scroll container that owns horizontal
 scrolling, with panel-colored headers in 12.5px muted text, monospaced
 values, subtle row rules, a white-tint hover, and selected rows in the brand
-tint with a 2px indigo edge. The Portfólio monthly returns table is a heatmap:
-cell tint scales with the move (green or coral, up to 38%) while the text
+tint with a 2px brand edge. The Portfólio monthly returns table is a heatmap:
+cell tint scales with the move (green or red, up to 38%) while the text
 stays primary and signed. Screener tickers use the mono face.
 
 Chart toolbar actions stay local. Do not expose cloud sharing of session
@@ -334,7 +372,7 @@ analyses. CSV exports come from the owned Python result, not visible table cells
 
 ## Motion and interaction
 
-Shared transitions live in `frontend/app/globals.css`. The 2px indigo activity
+Shared transitions live in `frontend/app/globals.css`. The 2px brand activity
 line along the bottom edge of the command bar slides only while a request is in
 flight, appears after 180ms (staying at least 320ms once shown) so fast requests
 do not flash, and renders as a static full-width bar under reduced motion. Keep
@@ -342,14 +380,14 @@ financial values at their actual values throughout; never count them up or
 animate chart series. Keep card hover stationary and animate only its border or
 surface tint. Controls use 150ms color feedback. Do not animate layout or add
 blinking decorative movement; outside in-flight progress indicators, the market
-strip's slow linear scroll is the only ambient loop. Focus shows a 2px indigo
+strip's slow linear scroll is the only ambient loop. Focus shows a 2px brand
 outline. Under `prefers-reduced-motion: reduce`, show everything in its final
 state and disable transitions, animations, and smooth scrolling.
 
 ## Surface treatment
 
 Use differences in surface lightness and thin rules for separation. Pane
-headers use a graphite strip and a short indigo marker. Keep controls flat
+headers use a near-black strip and a short brand marker. Keep controls flat
 and panes square. Avoid gradients, glow, blur, shadows and texture.
 
 ## Accessibility and responsive checks

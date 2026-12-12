@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { api, subscribeActivity } from "../lib/api";
 import { comparisonColors } from "../lib/home";
+import ThemeSwitcher from "./ThemeSwitcher";
 import { ASSET_CLASS_FILTERS, assetBadge, clampActiveIndex, type PickerFilter } from "../lib/tickerSearch";
 import { useAssetPicker } from "../lib/useAssetPicker";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp, type Session, type Stock } from "./AppProvider";
@@ -773,6 +774,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         <span className={`status-activity${busy ? " is-busy" : ""}`}><span aria-hidden="true">{busy ? "◐" : "●"}</span>{busy ? "Processando" : "Pronto"}</span>
         <span><Link href="/guia" aria-current={pathname === "/guia" ? "page" : undefined}>Boas-vindas</Link></span>
         {!loading && <span><button type="button" className="status-link" onClick={openTutorial}>Tutorial</button></span>}
+        <ThemeSwitcher />
         <span className="status-spacer" />
         <span className="status-note">Sessão anônima · resultados temporários</span>
         <span className="status-note">Dados para pesquisa, não recomendação de investimento</span>
