@@ -41,7 +41,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 ## Features
 
 - [Portfólio](./portfolio.md) covers selection, optimization strategies, results, CSV export, the persisted portfolio, and stress history. **Proven end to end when this skill was created.**
-- [Fundamentos](./fundamentos.md) covers ticker and sector selection, Analisar, fundamentals, consensus, favorites, and CSV export.
+- [Home / Análise](./fundamentos.md) covers the original desk, Atlas and Caderno previews, ticker and sector selection, Analisar, fundamentals, consensus, favorites, and CSV export.
 - [Screener](./screener.md) covers presets, criteria, sorting, columns, row selection, the handoff to Fundamentos, favorites, and CSV export.
 - [Simulação](./simulacao.md) covers Monte Carlo runs on the loaded portfolio, presets, display-only trajectories, and two CSV exports.
 - [Notícias](./noticias.md) covers news for the loaded portfolio, the Jev or lexical engine, filters, pagination, and refresh.

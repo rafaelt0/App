@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { PreviewContext } from "../components/HomePreview";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import "./home.css";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp } from "../components/AppProvider";
 import type { AssetClass, SelectionUpdate } from "../components/AppProvider";
@@ -13,6 +15,11 @@ import { analyzeHome, currentAnalysis, enrichHome, refreshFundamentus, suggestio
 import type { HomeResult } from "../lib/home";
 import { getRevisionCache, invalidateCache, setRevisionCache } from "../lib/clientCache";
 
+const designs = {
+  atlas: dynamic(() => import("./previews/Atlas")),
+  caderno: dynamic(() => import("./previews/Caderno")),
+};
+
 type AnalysisAction = "analyze" | "source";
 type QuickAnalysis = "stay" | "scroll";
 
@@ -20,6 +27,7 @@ type QuickAnalysis = "stay" | "scroll";
 const RESULT_CACHE_KEY = "home:result";
 
 export default function HomePage() {
+  const preview = useContext(PreviewContext);
   const { session, stocks, loading, error: appError, setSelection, toggleFavorite, refreshSession } = useApp();
   const [result, setResult] = useState<HomeResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -98,7 +106,9 @@ export default function HomePage() {
           if (saved.enrichment?.state === "pending" && saved.requested_tickers.join(",") === session.selection.join(",")) void enrich(saved);
         } else if (!saved) {
           invalidateCache(RESULT_CACHE_KEY);
-          setResult(null);
+          // After an edit the server has no result for the new revision. In previews the
+          // previous comparison stays visible, marked stale and unavailable for export.
+          setResult(last => preview && session.selection.length && last && last.revision !== session.revision ? last : null);
         }
       }).catch(() => {});
     });
@@ -253,9 +263,7 @@ export default function HomePage() {
   const analyzeLabel = busy ? "Analisando…" : ready ? "Atualizar análise" : selection.length === 1 ? `Analisar ${selection[0]}` : `Comparar ${selection.length} ativos`;
   const undo = sectorUndo?.revision === session.revision ? sectorUndo : null;
 
-  return <div className="desk desk-home">
-    <div className="home-main" data-overview={!selection.length && !busy && !analysisError}>
-    <Monitor selection={selection} stocks={stocks} watchlist={session.watchlist} ready={ready} busy={disabled}
+  const monitor = <Monitor selection={selection} stocks={stocks} watchlist={session.watchlist} ready={ready} busy={disabled}
       picker={<>
         <StockPicker
           selection={selection}
@@ -283,8 +291,8 @@ export default function HomePage() {
         {session.restored && !!session.restoration?.invalid_count && <Notice tone="warning">{session.restoration.invalid_count} ações da carteira salva estão fora da lista B3 e foram removidas.</Notice>}
         {session.restored && !!session.restoration?.truncated_count && <Notice>Das {session.restoration.original_count} ações salvas, foram carregadas as 20 primeiras válidas.</Notice>}
       </>}
-    />
-    {(selection.length > 0 || busy || analysisError) && <div className="home-result" id="resultado-analise" ref={results}>
+    />;
+  const analysis = (selection.length > 0 || busy || analysisError) && <div className="home-result" id="resultado-analise" ref={results}>
       {analysisError && <Notice tone="negative">{analysisError}<button disabled={disabled} onClick={() => void run(retryAction)}>Tentar novamente</button></Notice>}
       {ready ? <>
         {ready.missing_tickers.length > 0 && <Notice tone="warning">Fundamentus indisponível para {ready.missing_tickers.join(", ")}.</Notice>}
@@ -300,15 +308,26 @@ export default function HomePage() {
           onAction={() => void run("analyze")}
           busy={busy}
         />
-        <div className="is-stale" aria-busy={busy || undefined}><HomeResults ready={{ ...previous, enrichment: undefined }} selection={previous.requested_tickers} /></div>
+        <div className="is-stale" inert={!!preview} aria-busy={busy || undefined}><HomeResults ready={{ ...previous, enrichment: undefined }} selection={previous.requested_tickers} /></div>
       </> : <Pane icon="results" title="Resultado da análise" className="pane-idle">
         {busy ? <Loading>Buscando indicadores, comparação setorial e preços-alvo para {selection.join(", ")}…</Loading>
           : !analysisError && <Idle>Consulte os indicadores e os preços-alvo da seleção acima.</Idle>}
       </Pane>}
-    </div>}
-    <SectorMap stocks={stocks} selection={selection} busy={disabled} onSector={(sector, assetClass) => void selectSector(sector, assetClass)}
+    </div>;
+  const sectors = <SectorMap atlas={preview === "atlas"} stocks={stocks} selection={selection} busy={disabled} onSector={(sector, assetClass) => void selectSector(sector, assetClass)}
       onAdd={ticker => addStock(ticker, selection.length === 0 ? "scroll" : undefined)} onRefresh={() => void run("source")}
-      note={mapNote && <Notice tone={mapNote.failed ? "negative" : "info"}>{mapNote.text} {undo && <button type="button" disabled={disabled} onClick={() => void editSelection(undo.tickers)}>Desfazer</button>}</Notice>} />
+      note={mapNote && <Notice tone={mapNote.failed ? "negative" : "info"}>{mapNote.text} {undo && <button type="button" disabled={disabled} onClick={() => void editSelection(undo.tickers)}>Desfazer</button>}</Notice>} />;
+  if (preview) {
+    const Design = designs[preview];
+    return <Design monitor={monitor} result={analysis} sectors={sectors} macro={<Macro />}
+      headlines={<Headlines />} hasSelection={selection.length > 0} />;
+  }
+
+  return <div className="desk desk-home">
+    <div className="home-main" data-overview={!selection.length && !busy && !analysisError}>
+      {monitor}
+      {analysis}
+      {sectors}
     </div>
     <div className="home-rail">
       <Macro />

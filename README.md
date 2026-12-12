@@ -30,6 +30,12 @@ python run.py
 
 Abra http://localhost:3000. O comando inicia o Next.js e a API privada em http://127.0.0.1:8000. Ao encerrar o comando, os dois processos terminam.
 
+### Prévias da página inicial
+
+Com a aplicação local em execução, abra o [Atlas Setorial](http://localhost:3000/?preview=atlas) ou o [Caderno de Pesquisa](http://localhost:3000/?preview=caderno). A barra de prévia troca a apresentação. **Original** volta à [página inicial](http://localhost:3000/). As duas prévias usam os dados e a sessão do B3Lab. Alterações na seleção e nos favoritos valem para todas as versões.
+
+### Fontes de dados
+
 O catálogo inicial é local. Fundamentus, Yahoo Finance, Nasdaq, Tesouro Transparente, Banco Central, Google News e a API do Jev precisam de acesso à rede. A interface identifica falhas de fonte e resultados da classificação léxica.
 
 Veja a [matriz de fontes e os critérios de adoção](docs/fontes-de-dados.md) para o benchmark com brapi, as alternativas de produção e as restrições de licenciamento.
