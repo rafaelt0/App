@@ -36,7 +36,6 @@ class FakeSpark:
             if symbol in self.malformed:
                 yield symbol, None
                 continue
-        for symbol in symbols:
             price = self.prices.get(symbol)
             if price is None:
                 continue
