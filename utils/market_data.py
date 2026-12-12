@@ -805,8 +805,11 @@ def get_market_target_data(ticker_b3):
         info = get_yahoo_info(symbol)
         if not info:
             return {"_error": "Yahoo Finance não retornou dados"}
+        quote_time = info.get("regularMarketTime")
         return {
             "company_name": info.get("longName") or info.get("shortName"),
+            "price_as_of": (datetime.datetime.fromtimestamp(quote_time, datetime.timezone.utc).date().isoformat()
+                            if isinstance(quote_time, (int, float)) and not isinstance(quote_time, bool) else None),
             "currency": info.get("currency") or default_currency,
             "price": info.get("currentPrice"),
             "regular_price": info.get("regularMarketPrice"),

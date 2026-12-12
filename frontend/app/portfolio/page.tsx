@@ -190,11 +190,11 @@ export default function PortfolioPage() {
     try {
       const manualShares = Object.fromEntries(session.selection.map(ticker => [ticker, supportsShares(ticker) ? (inputs.manual_shares[ticker] ?? 0) : 0]));
       const value = await api<PortfolioResult>("/api/portfolio/analyze", { ...inputs, manual_shares: manualShares, tickers: session.selection, revision: session.revision, save: requestSave });
+      // The server already saved; keep the stored-tickers summary truthful even if this response is stale.
+      if (requestSave && value.saved) { savedTickersGeneration.current += 1; setSavedTickers(submittedTickers); }
       if (generation !== requestGeneration.current || submittedSelection !== currentSelection.current || submittedKey !== currentFingerprint.current) return;
       if (requestSave) {
         if (value.saved) {
-          savedTickersGeneration.current += 1;
-          setSavedTickers(submittedTickers);
           setSaveOutcome({ key: submittedKey, text: `Carteira salva neste navegador: ${submittedTickers.join(", ")}.` });
         } else {
           const reason = value.warnings.find(warning => /salvar/i.test(warning));
@@ -516,7 +516,7 @@ export default function PortfolioPage() {
           </Pane>}
           {activeResult.regime && <Pane id="pf-risco" title="Regime · 21 pregões" className="span-4">
             <Metrics items={[{ label: "Regime", value: activeResult.regime.label }, { label: "Portfólio 21d", value: activeResult.regime.portfolio, unit: "percent", signed: true }, { label: "vs IBOV 21d (p.p.)", value: activeResult.regime.difference_pp, unit: "number", signed: true }, { label: "Volatilidade 21d a.a.", value: activeResult.regime.volatility, unit: "percent" }]} />
-            <Notice tone="warning">Sugestão heurística: {activeResult.regime.advice}</Notice>
+            <Notice>{activeResult.regime.advice}</Notice>
             <p className="pane-foot">Regra simples sobre os últimos 21 pregões, sem previsão e sem recomendação.</p>
           </Pane>}
           {activeResult.concentration && <Pane id={activeResult.regime ? undefined : "pf-risco"} title="Concentração" className="span-4">

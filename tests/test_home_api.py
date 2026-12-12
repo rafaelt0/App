@@ -543,8 +543,6 @@ def test_consensus_excludes_usd_target_from_brl_range_and_names_potential_bases(
     # The BRL consensus list/range contains only the BRL targets: 22 (US$) is out.
     brl_targets = sorted(item["target_price"] for item in result["institutions"])
     assert brl_targets == [44.0, 52.0]
-    assert min(brl_targets) == 44.0 and max(brl_targets) == 52.0
-    assert sum(brl_targets) / len(brl_targets) == 48.0
     assert all(item["excluded_from_consensus"] is False for item in result["institutions"])
 
     excluded = result["excluded_institutions"]

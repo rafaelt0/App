@@ -293,7 +293,10 @@ def _with_nasdaq_targets(ticker, market):
     quote_source = market_source
     for key in ("price", "regular_price"):
         if positive(merged.get(key)) is not None:
-            quote_source = market_source if positive(market.get(key)) is not None else fallback_source
+            from_market = positive(market.get(key)) is not None
+            quote_source = market_source if from_market else fallback_source
+            if not from_market:
+                merged["price_as_of"] = fallback.get("price_as_of")
             break
     merged["price_source"] = quote_source
     merged["quote_source"] = quote_source
