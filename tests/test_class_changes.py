@@ -41,10 +41,34 @@ def test_download_daily_bars_returns_three_frames_with_nan_for_failed_symbol(mon
     payloads = {"AAA": _payload("AAA", [100, 200, 300])}
     install_http(monkeypatch, lambda url, params: payload_handler(payloads)(url, params)
                  if "AAA" in url else FakeResponse(status_code=404))
-    adj, close, volume = yahoo_http.download_daily_bars(["AAA", "BBB"], period="3mo")
+    def no_data(symbols, **_):
+        raise yahoo_http.YahooChartError("fallback empty")
+    adj, close, volume = yahoo_http.download_daily_bars(["AAA", "BBB"], period="3mo", fallback_fn=no_data)
     assert list(adj.columns) == list(close.columns) == list(volume.columns) == ["AAA", "BBB"]
     assert volume["AAA"].tolist() == [100, 200, 300]
     assert close["BBB"].isna().all() and volume["BBB"].isna().all()
+
+
+def test_download_daily_bars_recovers_throttled_symbols_through_fallback(monkeypatch):
+    """Production regression: Yahoo throttles the direct chart client (429 + cooldown) while
+    yfinance still answers, so every class failed. Failed symbols must go through the fallback."""
+    payloads = {"AAA": _payload("AAA", [100, 200, 300])}
+    install_http(monkeypatch, lambda url, params: payload_handler(payloads)(url, params)
+                 if "AAA" in url else FakeResponse(status_code=429))
+    index = pd.to_datetime([f"{y}-{m:02d}-{d:02d}" for y, m, d in DATES])
+    asked = []
+
+    def fallback(symbols, *, period, timeout):
+        asked.append((list(symbols), period))
+        columns = pd.MultiIndex.from_product([["Close", "Adj Close", "Volume"], ["BBB"]])
+        return pd.DataFrame([[20.0, 19.0, 5.0], [21.0, 20.0, 6.0], [22.0, 21.0, 7.0]], index=index, columns=columns)
+
+    adj, close, volume = yahoo_http.download_daily_bars(["AAA", "BBB"], period="3mo", fallback_fn=fallback)
+    assert asked == [(["BBB"], "3mo")]
+    assert close["BBB"].tolist() == [20.0, 21.0, 22.0]
+    assert adj["BBB"].tolist() == [19.0, 20.0, 21.0]
+    assert volume["BBB"].tolist() == [5.0, 6.0, 7.0]
+    assert volume["AAA"].tolist() == [100, 200, 300]
 
 
 # ---------------------------------------------------------------------------
