@@ -16,7 +16,7 @@
 .pane-screener .pane-meta b { color: var(--brand-primary); font-variant-numeric: var(--numeric); }
 .scr-active { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 14px; border-bottom: 1px solid var(--border-subtle); font-size: 12px; outline: none; }
 .scr-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
-/* Active criteria: the indigo tint plus the removable chip itself, never colour alone. */
+/* Active criteria: the brand tint plus the removable chip itself, never colour alone. */
 .scr-chips .chip { color: var(--brand-primary); border-color: var(--brand-line); background: var(--brand-tint); }
 .pane-screener .pane-body > .note { margin: 6px 10px 0; }
 .scr-actionbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 38px; padding: 4px 14px; border-bottom: 1px solid var(--border-subtle); background: var(--surface-panel); }

@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as Plotly from "plotly.js";
 import { chartBand, computeChartMetrics, type ChartMetrics } from "../lib/chartLayout";
 import { formatPercent, formatValue, Notice } from "./ui";
+import { themeColors, useTheme } from "../lib/theme";
 
 export type PlotFigure = { data: Plotly.Data[]; layout?: Partial<Plotly.Layout> };
 let library: Promise<typeof Plotly> | null = null;
@@ -18,14 +19,15 @@ export function preloadPlotly(): void {
   void loadPlotly().catch(() => {});
 }
 
-/* Presentation-only theme shared by every server figure; keep in sync with the tokens in globals.css. */
-const ink = { text: "#F3F5FA", secondary: "#C8CED9", muted: "#9BA6B8", canvas: "#0C0E12", raised: "#272C36" };
+/* Presentation-only theme shared by every server figure, written in the default (Clássico) token values;
+   themeColors() in lib/theme.ts swaps them for the active palette before Plotly draws. */
+const ink = { text: "#FAFAFA", secondary: "#D4D4D8", muted: "#A1A1AA", canvas: "#111114", raised: "#2A2A31" };
 const axisStyle: Partial<Plotly.LayoutAxis> = {
-  gridcolor: "rgba(210, 220, 240, 0.07)", griddash: "solid", gridwidth: 1, zerolinecolor: "rgba(198, 208, 225, 0.3)", zerolinewidth: 1,
-  linecolor: "rgba(210, 220, 240, 0.14)", ticks: "", automargin: true, tickfont: { size: 11, color: ink.muted },
+  gridcolor: "rgba(255, 255, 255, 0.07)", griddash: "solid", gridwidth: 1, zerolinecolor: "rgba(255, 255, 255, 0.3)", zerolinewidth: 1,
+  linecolor: "rgba(255, 255, 255, 0.14)", ticks: "", automargin: true, tickfont: { size: 11, color: ink.muted },
 };
 const spikes: Partial<Plotly.LayoutAxis> = {
-  showspikes: true, spikemode: "across", spikesnap: "cursor", spikethickness: 1, spikedash: "solid", spikecolor: "rgba(148, 155, 255, 0.5)",
+  showspikes: true, spikemode: "across", spikesnap: "cursor", spikethickness: 1, spikedash: "solid", spikecolor: "rgba(106, 160, 255, 0.5)",
 };
 const FALLBACK_MONO = "IBM Plex Mono, ui-monospace, monospace";
 /** Plotly writes SVG text, so a CSS variable string never resolves; read the token once from the document instead. */
@@ -90,9 +92,9 @@ function lastValueTags(data: Trace[], layout: Partial<Plotly.Layout>, mono: stri
     }
     if (last === undefined) return [];
     const percent = String(yaxis.tickformat ?? "").includes("%") || /:[^}]*%}/.test(trace.hovertemplate ?? "");
-    const color = trace.line?.color ?? (typeof trace.marker?.color === "string" ? trace.marker.color : "#949BFF");
+    const color = trace.line?.color ?? (typeof trace.marker?.color === "string" ? trace.marker.color : "#6AA0FF");
     return [{ xref: "paper", x: 1, xanchor: "left", xshift: 6, yref: "y", y: last, text: tagText(last, percent), showarrow: false,
-      bgcolor: color, borderpad: 3, font: { family: mono, size: 11, color: "#060709" } } as Partial<Plotly.Annotations>];
+      bgcolor: color, borderpad: 3, font: { family: mono, size: 11, color: "#09090B" } } as Partial<Plotly.Annotations>];
   });
 }
 
@@ -133,7 +135,7 @@ function themed(figure: PlotFigure, family: string, hasCaption: boolean, coarse:
     hovermode: coarse ? "closest" : layout.hovermode ?? (series ? "x unified" : "closest"),
     hoverlabel: { bgcolor: ink.raised, bordercolor: "rgba(255, 255, 255, 0.14)", align: "left", namelength: -1, font: { family, size: 11.5, color: ink.text } },
     // The default light modebar is a gray artifact on the dark canvas.
-    modebar: { ...layout.modebar, bgcolor: "rgba(0,0,0,0)", color: ink.muted, activecolor: "#949BFF", orientation: "h" },
+    modebar: { ...layout.modebar, bgcolor: "rgba(0,0,0,0)", color: ink.muted, activecolor: "#6AA0FF", orientation: "h" },
     legend: { ...layout.legend, orientation: "h", x: 0, xanchor: "left", y: metrics.legendY, yanchor: "bottom", bgcolor: "rgba(0,0,0,0)", borderwidth: 0, font: { size: 11, color: ink.secondary }, itemsizing: "constant" },
     bargap: layout.bargap ?? .3,
     annotations: [...(layout.annotations ?? []), ...tags],
@@ -146,8 +148,8 @@ function themed(figure: PlotFigure, family: string, hasCaption: boolean, coarse:
 function ChartPlaceholder() {
   return <div className="chart-placeholder" aria-hidden="true">
     <svg focusable="false">
-      {[20, 40, 60, 80].map(percent => <line key={percent} x1="0%" x2="100%" y1={`${percent}%`} y2={`${percent}%`} stroke="rgba(255,255,255,.06)" strokeWidth="1" />)}
-      <line x1="0%" x2="100%" y1="94%" y2="94%" stroke="rgba(255,255,255,.12)" strokeWidth="1" />
+      {[20, 40, 60, 80].map(percent => <line key={percent} x1="0%" x2="100%" y1={`${percent}%`} y2={`${percent}%`} stroke="var(--border-subtle)" strokeWidth="1" />)}
+      <line x1="0%" x2="100%" y1="94%" y2="94%" stroke="var(--border-default)" strokeWidth="1" />
     </svg>
     <span>Carregando gráfico…</span>
   </div>;
@@ -160,6 +162,7 @@ export default function Chart({ figure, title, height: fixedHeight }: { figure: 
   const [ready, setReady] = useState(false);
   const [fade, setFade] = useState(false);
   const [reserve, setReserve] = useState(() => fixedHeight ?? figure.layout?.height ?? 320);
+  const theme = useTheme();
   const caption = title ?? titleText(figure.layout?.title);
   const series = (figure.data as Trace[]).map(trace => trace.name).filter(Boolean).join(", ");
   const label = [caption ?? "Gráfico da análise financeira", series && `Séries: ${series}`].filter(Boolean).join(". ");
@@ -226,7 +229,7 @@ export default function Chart({ figure, title, height: fixedHeight }: { figure: 
           height = metrics.height ?? fixedHeight ?? 320;
           setReserve(height);
           const layout = themed(figure, family, !!caption, coarse, height, metrics, width);
-          await plotly.react(element!, figure.data.map(trace => ({ ...trace })), layout, plotConfig);
+          await plotly.react(element!, themeColors(figure.data), themeColors(layout), plotConfig);
           if (disposed) { plotly.purge(element!); return; }
           mounted = true;
           lastWidth = width;
@@ -270,8 +273,8 @@ export default function Chart({ figure, title, height: fixedHeight }: { figure: 
             width,
             height: next,
             margin: relaid.margin,
-            annotations: relaid.annotations,
-            legend: relaid.legend,
+            annotations: themeColors(relaid.annotations),
+            legend: themeColors(relaid.legend),
           });
         });
       });
@@ -287,7 +290,7 @@ export default function Chart({ figure, title, height: fixedHeight }: { figure: 
       observer?.disconnect();
       if (loaded && mounted) loaded.purge(element);
     };
-  }, [figure, caption, fixedHeight]);
+  }, [figure, caption, fixedHeight, theme]);
   return <figure className="chart">{caption && <figcaption>{caption}</figcaption>}{error ? <Notice tone="negative">Não foi possível renderizar o gráfico.</Notice> : <div className="chart-frame" style={{ position: "relative", minHeight: reserve, height: reserve }}>
     {!ready && <ChartPlaceholder />}
     <div ref={node} className="plotly-chart" data-ready={ready || undefined} style={{ minHeight: reserve, height: reserve, opacity: ready ? 1 : 0, transition: fade ? "opacity 150ms linear" : undefined }} role="img" aria-label={label} />

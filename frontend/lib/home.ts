@@ -148,7 +148,8 @@ export const quickTickersByClass: Record<AssetClass, string[]> = {
   outros: ["BTC-USD", "ETH-USD", "SOL-USD", "GC=F", "SI=F", "BZ=F", "USDBRL=X"],
 };
 /** Series colors from the brand chart palette; mirrors the CHART_* constants in utils/charts.py. */
-export const comparisonColors = ["#949bff","#62caff","#ffbb57","#e879c6","#35dba0","#ff747f","#9ba6b8"];
+/** Theme tokens, so swatches follow the chosen palette; Chart.tsx resolves var() strings before Plotly sees them. */
+export const comparisonColors = ["var(--brand-primary)", "var(--brand-secondary)", "var(--brand-accent)", "var(--brand-info)", "var(--brand-positive)", "var(--brand-danger)", "var(--text-muted)"];
 /** Yahoo adjusted-close changes for the whole list, as fractions; null where a stock missed one of the sessions. */
 export type UniverseChanges = {source:string;unit:"fraction";session:string|null;fetched_at:string;changes:Record<string,{day:number|null;week:number|null}>;
   /** Present for non-B3 classes: average daily traded value per ticker in its own currency, the quote currency, and the synthetic instruments left out. */

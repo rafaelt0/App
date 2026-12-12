@@ -169,7 +169,7 @@ function InstitutionalTargetsTable({ items, single, color }: { items: Institutio
       <th scope="col">Fonte</th>
     </tr></thead>
     <tbody>{items.map((item, idx) => <tr key={`${item.ticker}-${item.institution}-${item.published_at}-${idx}`}>
-      {!single && <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(item.ticker) ?? "#9aa2b4" }} aria-hidden="true" />{item.ticker}</span></th>}
+      {!single && <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(item.ticker) ?? "var(--text-muted)" }} aria-hidden="true" />{item.ticker}</span></th>}
       <th scope={single ? "row" : undefined} title={item.headline ?? undefined}>{item.institution}</th>
       <td className="num" data-label="Preço-alvo">{item.target_price !== null ? <ValueText value={item.target_price} unit="money" currency={item.currency} /> : <span className="muted">—</span>}</td>
       {hasPrior && <td className="num" data-label="Alvo anterior">{item.prior_target !== null ? <ValueText value={item.prior_target} unit="money" currency={item.currency} /> : <span className="muted">—</span>}</td>}
@@ -245,7 +245,7 @@ function ConsensusSummary({ ready, single, color }: { ready: HomeResult; single:
       const top = (byTicker.get(ticker) ?? []).slice(0, 3);
       const quoteSource = sourceDateLabel(typeof row.price_source === "string" ? row.price_source : typeof row.source === "string" ? row.source : null, typeof row.price_as_of === "string" ? row.price_as_of : null);
       return <tr key={ticker}>
-        <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(ticker) ?? "#9aa2b4" }} aria-hidden="true" />{ticker}</span></th>
+        <th scope="row"><span className="tk"><i className="swatch" style={{ background: color(ticker) ?? "var(--text-muted)" }} aria-hidden="true" />{ticker}</span></th>
         <td className="num" data-label="Cotação">{price !== null ? <><ValueText value={price} unit="money" currency={currency} />{quoteSource && <small className="price-source">{quoteSource}</small>}</> : <span className="muted">—</span>}</td>
         <td className="num" data-label="Alvo médio">{mean !== null ? <ValueText value={mean} unit="money" currency={currency} /> : <span className="muted">—</span>}</td>
         <td className="num" data-label="Potencial"><UpsideCell value={upside} base={upside !== null ? potentialBaseLabel(row.potential_base_price, row.potential_base_source, row.potential_base_currency ?? currency) : null} /></td>
@@ -422,17 +422,17 @@ function ComparisonBars({ companies, indicator, color }: { companies: Company[];
         const clipped = outlier && index === 0;
         const left = at(Math.min(0, bar.value)), right = at(Math.max(0, bar.value));
         return <li key={bar.ticker} className={clipped ? "is-clipped" : undefined}>
-          <span className="cmp-tk"><i className="swatch" style={{ background: color(bar.ticker) ?? "#9aa2b4" }} aria-hidden="true" />{bar.ticker}</span>
+          <span className="cmp-tk"><i className="swatch" style={{ background: color(bar.ticker) ?? "var(--text-muted)" }} aria-hidden="true" />{bar.ticker}</span>
           <span className="cmp-track" aria-hidden="true">
             {low < 0 && <span className="cmp-zero" style={{ left: `${at(0)}%` }} />}
-            <span className="cmp-bar" style={{ left: `${left}%`, width: `${Math.max(right - left, .4)}%`, background: color(bar.ticker) ?? "#9aa2b4" }} />
+            <span className="cmp-bar" style={{ left: `${left}%`, width: `${Math.max(right - left, .4)}%`, background: color(bar.ticker) ?? "var(--text-muted)" }} />
             {clipped && <span className="cmp-break" />}
             {mid !== null && <span className="cmp-mid" style={{ left: `${at(mid)}%` }} />}
           </span>
           <span className="cmp-val">{text(bar.value)}{clipped && <small>fora da escala</small>}</span>
         </li>;
       })}
-      {missing.map(bar => <li key={bar.ticker} className="is-missing"><span className="cmp-tk"><i className="swatch" style={{ background: color(bar.ticker) ?? "#9aa2b4" }} aria-hidden="true" />{bar.ticker}</span><span className="cmp-track" aria-hidden="true" /><span className="cmp-val muted">sem dado</span></li>)}
+      {missing.map(bar => <li key={bar.ticker} className="is-missing"><span className="cmp-tk"><i className="swatch" style={{ background: color(bar.ticker) ?? "var(--text-muted)" }} aria-hidden="true" />{bar.ticker}</span><span className="cmp-track" aria-hidden="true" /><span className="cmp-val muted">sem dado</span></li>)}
     </ul>
     <p className="cmp-scale" aria-hidden="true"><span>{low === 0 ? "0" : text(low)}</span><span>{text(high)}</span></p>
     {mid !== null && <p className="tab-foot cmp-median">Mediana da seleção · {text(mid)}</p>}

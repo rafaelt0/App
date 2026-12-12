@@ -82,7 +82,7 @@
 .hm-head { position: absolute; inset: 0 0 auto; display: block; height: 16px; padding: 0 4px; overflow: hidden; border: 0; border-radius: 0; background: transparent; color: var(--text-2); font: 500 11px/16px var(--sans); letter-spacing: 0; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 button.hm-head:hover:not(:disabled) { color: var(--brand-primary); border: 0; }
 button.hm-head:disabled { border: 0; color: var(--text-3); opacity: 1; }
-.pane-sectors { --hm-neg: #BA3048; --hm-pos: #087957; --hm-flat: #292F3A; }
+.pane-sectors { --hm-neg: var(--heat-neg); --hm-pos: var(--heat-pos); --hm-flat: var(--heat-flat); }
 .pane-sectors .pane-body > .pane-foot { padding: 0 10px 6px; }
 .hm-block { position: absolute; display: grid; place-items: center; height: auto; padding: 0; overflow: hidden; border: 1px solid var(--bg); border-radius: 0; background: var(--surface-panel); box-shadow: none; color: var(--text-primary); font: 600 11px/1.15 var(--sans); font-variant-numeric: var(--numeric); letter-spacing: 0; }
 .pane-sectors [data-tone="0"] { background: var(--hm-flat); }

@@ -88,8 +88,8 @@ export default function TutorialCursor({
       <svg className="tut-cursor-arrow" width="22" height="24" viewBox="0 0 22 24" fill="none">
         <path
           d="M2.2 1.8L2.2 18.6L6.9 14.3L10.3 21.8L13.1 20.5L9.7 13.1L16.3 12.6L2.2 1.8Z"
-          fill="#f3f5f9"
-          stroke="#050607"
+          fill="#FAFAFA"
+          stroke="#09090B"
           strokeWidth="1.8"
           strokeLinejoin="miter"
         />

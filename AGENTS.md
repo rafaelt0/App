@@ -31,7 +31,7 @@ B3Lab uses Next.js and React for its five-page interface and a Python 3.11 FastA
 | Change financial orchestration | `backend/home.py`, `portfolio.py`, `simulation.py`, `news.py`, `screener.py` | Python owns financial policy and source units |
 | Change shared calculations or data | `utils/` | Preserve numerical-library behavior and provider distinctions |
 | Change sessions or readiness | `backend/state.py`, `backend/app.py` | Server-issued identity, revisions, generations, in-flight leases |
-| Change visual design | `DESIGN.md`, `brand/B3Lab-brand.md`, `frontend/app/globals.css` | Neutral dark system, one indigo brand, separate financial colors |
+| Change visual design | `DESIGN.md`, `brand/B3Lab-brand.md`, `frontend/app/globals.css` | Dark themes (Clássico default, Ipê, Cédulas), one brand color each, separate financial colors |
 | Add or update tests | `tests/` | Isolated SQLite, deterministic fixtures, network mocks |
 | Prove a UI or API change end to end | `docs/verify.md`, `docs/verify/`, `scripts/verify/` | Isolated live run driven in headless Chromium; real providers |
 | Change CI or dependencies | `.github/workflows/tests.yml`, `requirements*.txt`, `frontend/package*.json` | Python tests and Next production build |
