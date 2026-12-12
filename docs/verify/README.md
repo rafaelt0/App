@@ -1,6 +1,6 @@
 # B3Lab verification map
 
-This directory is the maintained source for verifying B3Lab's user-facing behavior. Read this index before driving the app, then use the matching feature file as the recipe. All commands assume `V=.cursor/skills/verify-b3lab/scripts/b3lab-verify` from the repo root and `B3LAB_VERIFY_RUN` exported (see `../SKILL.md`).
+This directory is the maintained source for verifying B3Lab's user-facing behavior. Read this index before driving the app, then use the matching feature file as the recipe. All commands assume `V=scripts/verify/b3lab-verify` from the repo root and `B3LAB_VERIFY_RUN` exported (see [`../verify.md`](../verify.md)).
 
 ## Baseline preconditions
 

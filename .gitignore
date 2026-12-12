@@ -37,6 +37,7 @@ Thumbs.db
 !.claude/commands/
 !.claude/agents/
 !.claude/agents/*.md
+!.claude/skills/
 
 # Jupyter
 .ipynb_checkpoints/
@@ -53,3 +54,6 @@ node_modules/
 
 # Local dev snapshot cache (run.py hydrates and updates it)
 .cache/
+
+# Pi agent goal ledger (local session state)
+.pi/

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # verify-b3lab lifecycle helper: isolated B3Lab instance + headless Chromium.
-# Usage: b3lab-verify <up|doctor|browser|db|logs|down|list> ...  (see SKILL.md)
+# Usage: b3lab-verify <up|doctor|browser|db|logs|down|list> ...  (see docs/verify.md)
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(cd "$SCRIPT_DIR/../../../.." && pwd)
+ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 VERIFY_HOME=${B3LAB_VERIFY_HOME:-/tmp/b3lab-verify}
 RUNS="$VERIFY_HOME/runs"
 EVIDENCE="$VERIFY_HOME/evidence"

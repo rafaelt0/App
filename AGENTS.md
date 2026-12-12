@@ -16,6 +16,7 @@ B3Lab uses Next.js and React for its five-page interface and a Python 3.11 FastA
 ├── utils/                    # Financial sources, calculations, cache, and SQLite
 ├── tests/                    # Deterministic API and calculation regressions
 ├── scripts/smoke_api.py       # Real-provider HTTP verification
+├── scripts/verify/           # Live browser verification helpers (see docs/verify.md)
 ├── docs/                     # Product briefs and historical implementation notes
 ├── brand/                    # B3Lab visual and accessibility rules
 └── requirements*.txt         # Pinned Python dependencies
@@ -32,6 +33,7 @@ B3Lab uses Next.js and React for its five-page interface and a Python 3.11 FastA
 | Change sessions or readiness | `backend/state.py`, `backend/app.py` | Server-issued identity, revisions, generations, in-flight leases |
 | Change visual design | `DESIGN.md`, `brand/B3Lab-brand.md`, `frontend/app/globals.css` | Neutral dark system, one indigo brand, separate financial colors |
 | Add or update tests | `tests/` | Isolated SQLite, deterministic fixtures, network mocks |
+| Prove a UI or API change end to end | `docs/verify.md`, `docs/verify/`, `scripts/verify/` | Isolated live run driven in headless Chromium; real providers |
 | Change CI or dependencies | `.github/workflows/tests.yml`, `requirements*.txt`, `frontend/package*.json` | Python tests and Next production build |
 
 ## Code map
@@ -82,6 +84,7 @@ PYTHONPATH=. pytest
 npm --prefix frontend run typecheck
 npm --prefix frontend run build
 python scripts/smoke_api.py
+scripts/verify/b3lab-verify up   # then follow docs/verify.md; finish with `down`
 ```
 
 ## Notes
