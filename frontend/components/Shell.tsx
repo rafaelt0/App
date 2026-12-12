@@ -3,7 +3,8 @@
 import { Icon, PageIcon, type PagePath } from "./Icon";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
+import { HomePreview, PreviewContext, type Preview } from "./HomePreview";
+import { Suspense, createContext, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { subscribeActivity } from "../lib/api";
 import { comparisonColors } from "../lib/home";
 import { ASSET_CLASS_FILTERS, assetBadge, clampActiveIndex, type PickerFilter } from "../lib/tickerSearch";
@@ -526,6 +527,8 @@ export default function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { session, setSelection, loading, openTutorial } = useApp();
+  const [design, setDesign] = useState<Preview>();
+  const preview = pathname === "/" ? design : undefined;
   const [market, setMarket] = useState<Market>({ strip: null, failed: false });
   const [busy, setBusy] = useState(false);
   // The 2px top-bar line only shows after 180ms of continuous work and stays 320ms once shown,
@@ -639,7 +642,8 @@ export default function Shell({ children }: { children: ReactNode }) {
     catch (reason) { setFlash({ text: reason instanceof Error ? reason.message : String(reason), tone: "negative" }); }
   }
   return <MarketContext value={market}>
-    <div className="mesa" data-menu={menu ? "open" : undefined} data-busy={lineVisible ? "true" : undefined}>
+    {pathname === "/" && <Suspense fallback={null}><HomePreview onChange={setDesign} /></Suspense>}
+    <div className="mesa" data-preview={preview} data-menu={menu ? "open" : undefined} data-busy={lineVisible ? "true" : undefined}>
       <a className="skip-link" href="#conteudo">Pular para o conteúdo</a>
       <header className="cmd" onKeyDown={event => {
         if (!menu || event.key !== "Escape" || event.defaultPrevented) return;
@@ -650,7 +654,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         menuButton.current?.focus();
       }}>
         <Link href="/" className="cmd-brand" aria-label="B3Lab, Início" onClick={() => setPendingHref(null)}><BrandMark /><span className="cmd-word"><b>B3</b>Lab</span></Link>
-        <CommandSearch onFlash={showFlash} compact={compact} />
+        <CommandSearch onFlash={showFlash} compact={compact || preview === "caderno"} />
         <button ref={menuButton} type="button" className="cmd-menu" aria-expanded={menu} aria-controls="cmd-drawer" onClick={() => setMenu(value => !value)}><Icon name={menu ? "close" : "menu"} />{menu ? "Fechar" : "Menu"}</button>
         <div className="cmd-drawer" id="cmd-drawer">
           <nav className="cmd-views" aria-label="Páginas do B3Lab">{views.map(view => {
@@ -685,7 +689,7 @@ export default function Shell({ children }: { children: ReactNode }) {
           <div><h1><PageIcon href={view.href} />{view.title ?? view.label}</h1><p>{view.description}</p></div>
           {pathname === "/" && session && <button type="button" onClick={openTutorial}><Icon name="tutorial" />Ver tutorial</button>}
         </header>}
-        {children}
+        <PreviewContext value={preview}>{children}</PreviewContext>
       </main>
       <footer className="status">
         <span className={`status-activity${busy ? " is-busy" : ""}`}><span aria-hidden="true">{busy ? "◐" : "●"}</span>{busy ? "Processando" : "Pronto"}</span>
