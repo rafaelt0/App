@@ -39,13 +39,32 @@ CATALOG = tuple(_CURATED.values())
 DEFAULT_ITEMS = ["ibov", "SMAL11", "XFIX11", "usd", "spx", "brent", *STOCKS]
 _TICKER_NOTES = {entry[0]: entry[6] for entry in INDICES if entry[6] and entry[0] not in _CURATED}
 
+# A short lock guards the cache dict; the fetch lock serializes Yahoo I/O so fresh hits never wait on it.
 _lock = threading.Lock()
+_fetch_lock = threading.Lock()
 _cache: dict[str, dict] = {}
+MAX_CACHED_SYMBOLS = 3000
+# Yahoo spells the dollar both ways; the catalog key wins.
+_SYMBOL_ALIASES = {"USDBRL=X": "BRL=X"}
+_CATALOG_BY_SYMBOL = {entry[2]: entry[0] for entry in CATALOG}
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc)
 
 
 def reset_cache():
     with _lock:
         _cache.clear()
+
+
+def cache_size():
+    with _lock:
+        return len(_cache)
+
+
+def _canonical_symbol(symbol):
+    return _SYMBOL_ALIASES.get(symbol, symbol)
 
 
 def resolve_item(item_id):
@@ -56,27 +75,39 @@ def resolve_item(item_id):
         return {"key": key, "label": label, "symbol": symbol, "unit": unit, "currency": currency,
                 "digits": digits, "note": note, "kind": "catalog"}
     ticker = normalize_ticker(item_id)
-    if not ticker or ticker != str(item_id) or not is_valid_asset_ticker(ticker, set(get_listed_stocks()["Ticker"])):
+    universe = set(get_listed_stocks()["Ticker"])
+    if not ticker or ticker != str(item_id) or not is_valid_asset_ticker(ticker, universe):
         return None
     entry = EXTRA_ASSETS_BY_TICKER.get(ticker)
     if is_synthetic_fixed_income(ticker) or (entry is not None and entry["yahoo_symbol"] is None):
         return None
-    return {"key": ticker, "label": ticker, "symbol": provider_symbol(ticker, set(get_listed_stocks()["Ticker"])),
-            "unit": "money", "currency": None, "digits": None, "note": _TICKER_NOTES.get(ticker), "kind": "ticker"}
+    symbol = provider_symbol(ticker, universe)
+    return {"key": ticker, "label": ticker, "symbol": symbol, "unit": "number" if symbol.startswith("^") else "money",
+            "currency": None, "digits": None, "note": _TICKER_NOTES.get(ticker), "kind": "ticker"}
 
 
 def normalize_items(raw_items):
-    """Canonical ids for a submitted list; ValueError carries a pt-BR message."""
+    """Canonical ids for a submitted list; ValueError carries a pt-BR message.
+
+    A raw ticker that is a catalog symbol (USDBRL=X, ^BVSP, BTC-USD) becomes the
+    catalog key, and two ids for the same Yahoo symbol count as duplicates.
+    """
     if len(raw_items) > MAX_ITEMS:
         raise ValueError(f"A faixa aceita no máximo {MAX_ITEMS} itens.")
-    items = []
+    items, symbols = [], set()
     for raw in raw_items:
         text = str(raw or "").strip()
         item_id = text if text in _CURATED else normalize_ticker(text)
-        if resolve_item(item_id) is None:
+        info = resolve_item(item_id)
+        if info is None:
             raise ValueError(f"Ativo indisponível ou código inválido: {text or 'vazio'}.")
-        if item_id in items:
-            raise ValueError(f"Item repetido na faixa: {item_id}.")
+        catalog_key = _CATALOG_BY_SYMBOL.get(_canonical_symbol(info["symbol"]))
+        if catalog_key is not None:
+            item_id, info = catalog_key, resolve_item(catalog_key)
+        symbol = _canonical_symbol(info["symbol"])
+        if symbol in symbols:
+            raise ValueError(f"Item repetido na faixa: {info['label']}.")
+        symbols.add(symbol)
         items.append(item_id)
     return items
 
@@ -96,24 +127,43 @@ def _epoch(now):
     return now.timestamp()
 
 
+def _prune(now_epoch):
+    """Drop entries past the stale window, then the oldest beyond the size cap. Caller holds _lock."""
+    for symbol in [s for s, e in _cache.items() if now_epoch - (e.get("fetched_at") or e.get("attempted_at", 0)) > QUOTE_STALE_SECONDS]:
+        del _cache[symbol]
+    for symbol in sorted(_cache, key=lambda s: _cache[s].get("attempted_at", 0))[:max(0, len(_cache) - MAX_CACHED_SYMBOLS)]:
+        del _cache[symbol]
+
+
+def _expired(symbols, now_epoch):
+    return [symbol for symbol in dict.fromkeys(symbols)
+            if now_epoch - _cache.get(symbol, {}).get("attempted_at", -1e18) >= FRESH_SECONDS]
+
+
 def _refresh(symbols, now):
-    """Fetch the expired symbols in one batch under the single-flight lock."""
+    """Fetch the expired symbols in one batch; concurrent callers share that single flight."""
     with _lock:
-        expired = [symbol for symbol in dict.fromkeys(symbols)
-                   if _epoch(now) - _cache.get(symbol, {}).get("attempted_at", -1e18) >= FRESH_SECONDS]
+        if not _expired(symbols, _epoch(_now() if now is None else now)):
+            return
+    with _fetch_lock:
+        with _lock:
+            expired = _expired(symbols, _epoch(_now() if now is None else now))
         if not expired:
             return
         try:
             fetched = market_data.get_yahoo_spark_entries(tuple(expired))
         except Exception:  # a provider fault must not break the poll; stale values are served instead
             fetched = {}
-        for symbol in expired:
-            entry = _cache.setdefault(symbol, {"entry": None, "fetched_at": None})
-            entry["attempted_at"] = _epoch(now)
-            if symbol in fetched:
-                entry.update(entry=fetched[symbol], fetched_at=_epoch(now), ok=True)
-            else:
-                entry["ok"] = False
+        stamp = _epoch(_now() if now is None else now)  # stamped after the provider returned
+        with _lock:
+            for symbol in expired:
+                entry = _cache.setdefault(symbol, {"entry": None, "fetched_at": None})
+                entry["attempted_at"] = stamp
+                if symbol in fetched:
+                    entry.update(entry=fetched[symbol], fetched_at=stamp, ok=True)
+                else:
+                    entry["ok"] = False
+            _prune(stamp)
 
 
 def _item(info, cached, now):
@@ -140,9 +190,10 @@ def _item(info, cached, now):
 
 def build_tape(item_ids, now=None):
     """The ordered tape payload for an owner's ids, refreshing only expired symbols."""
-    now = now or datetime.datetime.now(datetime.timezone.utc)
+    given = now
+    now = now or _now()
     infos = [info for info in (resolve_item(item_id) for item_id in item_ids) if info is not None]
-    _refresh([info["symbol"] for info in infos], now)
+    _refresh([info["symbol"] for info in infos], given)
     with _lock:
         items = [_item(info, dict(_cache.get(info["symbol"], {})) or None, now) for info in infos]
     available = [item for item in items if item["available"]]

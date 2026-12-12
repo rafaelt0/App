@@ -22,6 +22,8 @@ _EXCHANGES = {
     ".HK": ("Asia/Hong_Kong", _T(9, 30), _T(16)),
 }
 _US_INDICES = {"^GSPC", "^IXIC", "^DJI"}
+# Crypto pairs trade around the clock; other hyphenated symbols (BRK-B) are US share classes.
+_CRYPTO_SUFFIXES = ("-USD", "-USDT", "-BRL", "-EUR", "-GBP", "-BTC", "-ETH")
 
 
 def _zone(name):
@@ -48,7 +50,10 @@ def _from_yahoo(meta, now):
     zone = _zone(meta.get("exchangeTimezoneName")) if isinstance(meta, dict) else None
     if period is None or zone is None:
         return None
-    start, end = (datetime.datetime.fromtimestamp(value, zone) for value in period)
+    try:
+        start, end = (datetime.datetime.fromtimestamp(value, zone) for value in period)
+    except (OverflowError, OSError, ValueError):
+        return None
     if start.date() != now.astimezone(zone).date() or end <= start:
         return None
     return start <= now.astimezone(zone) < end
@@ -82,8 +87,7 @@ def _futures_open(now):
 
 
 def _is_us_symbol(symbol):
-    return symbol in _US_INDICES or ("." not in symbol and "=" not in symbol and not symbol.startswith("^")
-                                      and "-" not in symbol)
+    return symbol in _US_INDICES or ("." not in symbol and "=" not in symbol and not symbol.startswith("^"))
 
 
 def is_open(symbol, meta, now_utc):
@@ -91,9 +95,9 @@ def is_open(symbol, meta, now_utc):
     symbol = str(symbol or "").upper()
     from_yahoo = _from_yahoo(meta, now_utc)
     # Futures and FX run nearly around the clock; Yahoo's "regular" window for them is not the session.
-    if from_yahoo is not None and not symbol.endswith(("=X", "=F", "-USD")):
+    if from_yahoo is not None and not symbol.endswith(("=X", "=F") + _CRYPTO_SUFFIXES):
         return from_yahoo
-    if symbol.endswith("-USD"):
+    if symbol.endswith(_CRYPTO_SUFFIXES):
         return True
     if symbol.endswith("=X"):
         return _fx_open(now_utc)

@@ -94,3 +94,17 @@ def test_other_exchanges_follow_local_hours():
     assert not is_open("VOD.L", None, at(2026, 3, 4, 17))
     assert is_open("7203.T", None, at(2026, 3, 4, 3))
     assert not is_open("7203.T", None, at(2026, 3, 4, 8))
+
+
+def test_hyphenated_us_tickers_follow_the_us_session_and_only_crypto_is_always_open():
+    assert is_open("BRK-B", None, at(2026, 3, 4, 15))
+    assert not is_open("BRK-B", None, SATURDAY)
+    assert is_open("ETH-USD", None, SATURDAY)
+    assert is_open("BTC-BRL", None, SATURDAY)
+
+
+def test_malformed_trading_period_epochs_fall_back_to_the_schedule():
+    meta = {"exchangeTimezoneName": "America/Sao_Paulo",
+            "currentTradingPeriod": {"regular": {"start": 1e20, "end": 2e20}}}
+    assert is_open("PETR4.SA", meta, WED_BRT_11)
+    assert not is_open("PETR4.SA", meta, SATURDAY)

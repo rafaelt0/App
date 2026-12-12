@@ -184,3 +184,42 @@ def test_empty_strip_is_slow_and_not_live(monkeypatch):
     payload = market_tape.build_tape([], now=OPEN_NOW)
     assert payload["items"] == [] and payload["live"] is False and payload["refresh_seconds"] == 300
     assert spark.calls == []
+
+
+def test_catalog_aliases_canonicalize_and_duplicates_by_symbol_are_rejected():
+    assert market_tape.normalize_items(["USDBRL=X", "^BVSP", "BTC-USD", "GC=F", "BZ=F"]) == ["usd", "ibov", "btc", "gold", "brent"]
+    for pair in (["usd", "USDBRL=X"], ["ibov", "^BVSP"], ["btc", "BTC-USD"], ["brent", "BZ=F"]):
+        with pytest.raises(ValueError):
+            market_tape.normalize_items(pair)
+
+
+def test_every_caret_symbol_is_a_plain_number(monkeypatch):
+    FakeSpark(monkeypatch, prices={"^RUT": 2000.0, "AAPL": 200.0})
+    items = market_tape.build_tape(["^RUT", "AAPL"], now=OPEN_NOW)["items"]
+    assert items[0]["unit"] == "number" and items[1]["unit"] == "money"
+
+
+def test_fetched_at_is_stamped_after_the_provider_returns(monkeypatch):
+    spark = FakeSpark(monkeypatch)
+    clock = {"now": OPEN_NOW}
+    real = spark.__call__
+
+    def slow(symbols, label):
+        clock["now"] = OPEN_NOW + datetime.timedelta(seconds=3)
+        yield from real(symbols, label)
+
+    monkeypatch.setattr(market_data, "_spark_batches", slow)
+    monkeypatch.setattr(market_tape, "_now", lambda: clock["now"])
+    payload = market_tape.build_tape(["PETR4"])
+    assert payload["items"][0]["fetched_at"].startswith("2026-03-04T18:00:03")
+
+
+def test_cache_is_bounded_and_drops_entries_beyond_the_stale_window(monkeypatch):
+    prices = {f"T{n}.SA": 1.0 + n for n in range(10)}
+    FakeSpark(monkeypatch, prices=prices)
+    monkeypatch.setattr(market_tape, "MAX_CACHED_SYMBOLS", 4)
+    market_tape.build_tape([f"T{n}" for n in range(10)][:1], now=OPEN_NOW)
+    later = OPEN_NOW + datetime.timedelta(seconds=market_tape.QUOTE_STALE_SECONDS + 60)
+    for start in range(0, 10, 2):
+        market_tape.build_tape([f"T{n}" for n in range(start, start + 2)], now=later)
+    assert market_tape.cache_size() <= 4

@@ -170,6 +170,11 @@ def _delayed_price(value):
     return number if math.isfinite(number) and number >= 0 else None
 
 
+# Yahoo rounds a still-forming daily bar (^BVSP 165174.0 vs a 165174.38 price), so a price this
+# close to the last bar is that bar and the move is measured against the prior close.
+_BAR_PRICE_TOLERANCE = 1e-5
+
+
 def session_change(closes, price):
     """One-session fractional move, or None when no adjacent prior close exists.
 
@@ -191,7 +196,7 @@ def session_change(closes, price):
     if not valid:
         return None
     last_index, last_close = valid[-1]
-    if price is not None and abs(price - last_close) / last_close > 1e-8:
+    if price is not None and abs(price - last_close) / last_close > _BAR_PRICE_TOLERANCE:
         if last_index != len(closes) - 1:
             return None
         return price / last_close - 1

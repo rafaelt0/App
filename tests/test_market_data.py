@@ -473,3 +473,9 @@ def test_monitor_quotes_leave_a_failed_provider_blank(monkeypatch):
     assert result["quotes"]["IPCA+6"]["price"] == 6
     assert result["missing"] == ["CDI", "TESOURO-SELIC", "TESOURO-IPCA-2035", "TESOURO-PRE"]
     assert {15850, 2515, 780, 100, 13.75}.isdisjoint(quote["price"] for quote in result["quotes"].values())
+
+
+def test_session_change_treats_a_rounded_daily_bar_as_the_current_price():
+    # Yahoo rounds today's ^BVSP bar (165174.0) while the live price keeps decimals.
+    closes = [165570.0, 165174.0]
+    assert market_data.session_change(closes, 165174.38) == pytest.approx(165174.0 / 165570.0 - 1)
