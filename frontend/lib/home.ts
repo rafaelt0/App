@@ -127,7 +127,7 @@ export const analyzeHome = (tickers:string[], revision:number, mode:"full"|"core
 /** Completes a core artifact in place: same `id`, history and consensus filled in. */
 export const enrichHome = (id:string, revision:number) => api<HomeResult>(`/api/home/${encodeURIComponent(id)}/enrich`,{revision});
 export const currentAnalysis = () => api<HomeResult|null>("/api/home/current");
-export const suggestions = (sectors:string[]) => api<Suggestions>("/api/universe/suggestions",{sectors});
+export const suggestions = (sectors:string[], assetClass:AssetClass = "acao_br") => api<Suggestions>("/api/universe/suggestions",assetClass === "acao_br" ? {sectors} : {sectors,asset_class:assetClass});
 export const refreshFundamentus = () => api<{removed:number;scope:string}>("/api/fundamentus/refresh",{});
 export const searchUniverse = (q: string, assetClass = "") => api<{ items: Omit<Stock, "liquidity">[]; query: string }>(`/api/universe/search?q=${encodeURIComponent(q)}${assetClass ? `&asset_class=${encodeURIComponent(assetClass)}` : ""}`);
 /** Quote columns resolve their unit per row: indices are points, everything else is money. */
@@ -150,5 +150,7 @@ export const quickTickersByClass: Record<AssetClass, string[]> = {
 /** Series colors from the brand chart palette; mirrors the CHART_* constants in utils/charts.py. */
 export const comparisonColors = ["#949bff","#62caff","#ffbb57","#e879c6","#35dba0","#ff747f","#9ba6b8"];
 /** Yahoo adjusted-close changes for the whole list, as fractions; null where a stock missed one of the sessions. */
-export type UniverseChanges = {source:string;unit:"fraction";session:string;fetched_at:string;changes:Record<string,{day:number|null;week:number|null}>};
-export const universeChanges = () => api<UniverseChanges>("/api/universe/changes");
+export type UniverseChanges = {source:string;unit:"fraction";session:string|null;fetched_at:string;changes:Record<string,{day:number|null;week:number|null}>;
+  /** Present for non-B3 classes: average daily traded value per ticker in its own currency, the quote currency, and the synthetic instruments left out. */
+  asset_class?:AssetClass;liquidity?:Record<string,number|null>;liquidity_source?:string;currency?:Record<string,string>;excluded_synthetic?:number};
+export const universeChanges = (assetClass:AssetClass = "acao_br") => api<UniverseChanges>(assetClass === "acao_br" ? "/api/universe/changes" : `/api/universe/changes?asset_class=${encodeURIComponent(assetClass)}`);
