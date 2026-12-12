@@ -45,7 +45,7 @@ function PortfolioSetup() {
   function calculate() {
     if (selection.length < 2) return;
     void run("analysis", async () => {
-      await api("/api/portfolio/analyze", { tickers: selection, revision });
+      await api("/api/portfolio/analyze", { tickers: selection, revision, save: false });
       await refreshSession();
     });
   }
@@ -87,7 +87,7 @@ function PortfolioSetup() {
       </button>
       <Link className="button-link" href="/portfolio">Personalizar na Carteira <span aria-hidden="true">→</span></Link>
     </div>
-    <p className="param-hint">Cálculo com a estratégia de mínima volatilidade e dois anos de histórico.</p>
+    <p className="param-hint">Cálculo com a estratégia de mínima volatilidade e dois anos de histórico. Este cálculo não altera a carteira salva.</p>
     {pending === "selection" && <Loading>Atualizando a seleção…</Loading>}
     {pending === "analysis" && <ElapsedLoading>Baixando cotações e calculando a carteira…</ElapsedLoading>}
     {error && <Notice tone="negative">{error}</Notice>}

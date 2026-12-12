@@ -24,7 +24,8 @@ export interface NewsSnapshot {
   feeds: {ticker: string; ok: boolean; recent_count: number; modeled?: boolean}[];
   articles: NewsArticle[];
   model: {available: boolean; name: string; engines_used: string[]; jev_count: number; lexicon_count: number; retry_after: number | null};
-  summary: {raw_score: number | null; score100: number | null; label: string; coverage: number;
+  summary: {raw_score: number | null; score100: number | null; label: string;
+    confidence?: "baixa" | "moderada" | "alta"; confidence_reason?: string; coverage: number;
     status: "positive" | "warning" | "negative" | "neutral";
     counts: {positive: number; neutral: number; negative: number}; observation_count: number;
     distribution: {ticker: string; positive: number; neutral: number; negative: number}[];

@@ -315,6 +315,7 @@ def test_home_uses_nasdaq_quote_when_yahoo_is_unavailable(client, monkeypatch):
             "low_52w": 175.0, "high_52w": 260.25, "volume_2m": pytest.approx(2_375_100_000.0),
             "market_cap": 4_000_000_000_000.0, "price_unit": "money", "quote_pair": None,
             "volume_24h": None, "session_volume": None, "volume_window": None, "contract": None,
+            "price_source": "Nasdaq", "price_as_of": "2026-11-20",
         }
         assert company["indicators_available"] is True
         assert company["indicators"]["pl"] == pytest.approx(40.0)

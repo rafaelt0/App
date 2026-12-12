@@ -529,6 +529,155 @@ def test_consensus_mixed_br_us_institutional_targets(monkeypatch):
     assert by_ticker["AAPL"]["currency"] == "USD" and by_ticker["AAPL"]["upside"] == pytest.approx(50.0)
 
 
+def test_consensus_excludes_usd_target_from_brl_range_and_names_potential_bases(monkeypatch):
+    _consensus_mocks(monkeypatch, {
+        "PETR4": {"items": [
+            {"ticker": "PETR4", "institution": "XP Investimentos", "target_price": 44.0, "currency": "BRL", "source": "Money Times"},
+            {"ticker": "PETR4", "institution": "Safra", "target_price": 52.0, "currency": "BRL", "source": "Money Times"},
+            {"ticker": "PETR4", "institution": "BTG Pactual", "target_price": 22.0, "currency": "USD", "source": "Yahoo Finance"},
+        ], "sources": ["Money Times", "Yahoo Finance"], "failed": False},
+    }, markets={"PETR4": {"price": 39.79, "target_low": 44.0, "target_mean": 48.0,
+                          "target_median": 48.0, "target_high": 52.0, "currency": "BRL"}})
+    result = home.consensus(["PETR4"])
+
+    # The BRL consensus list/range contains only the BRL targets: 22 (US$) is out.
+    brl_targets = sorted(item["target_price"] for item in result["institutions"])
+    assert brl_targets == [44.0, 52.0]
+    assert min(brl_targets) == 44.0 and max(brl_targets) == 52.0
+    assert sum(brl_targets) / len(brl_targets) == 48.0
+    assert all(item["excluded_from_consensus"] is False for item in result["institutions"])
+
+    excluded = result["excluded_institutions"]
+    assert len(excluded) == 1
+    assert excluded[0]["institution"] == "BTG Pactual"
+    assert excluded[0]["currency"] == "USD" and excluded[0]["target_price"] == 22.0
+    assert excluded[0]["excluded_from_consensus"] is True
+    assert excluded[0]["upside"] is None
+
+    # Each BRL upside names the Yahoo quote it was measured against.
+    xp = result["institutions"][0]
+    assert xp["potential_base_price"] == 39.79 and xp["potential_base_source"] == "Yahoo Finance"
+    assert xp["potential_base_currency"] == "BRL"
+    assert xp["upside"] == pytest.approx((44.0 / 39.79 - 1) * 100)
+
+    row = result["rows"][0]
+    assert row["price"] == 39.79 and row["price_source"] == "Yahoo Finance"
+    assert row["potential_base_price"] == 39.79 and row["potential_base_source"] == "Yahoo Finance"
+    assert row["potential_base_currency"] == "BRL"
+    assert row["upside"] == pytest.approx((48.0 / 39.79 - 1) * 100)
+
+
+def test_institutional_upside_falls_back_to_reference_quote_and_names_it(monkeypatch):
+    _consensus_mocks(monkeypatch, {
+        "PETR4": {"items": [
+            {"ticker": "PETR4", "institution": "Genial Investimentos", "target_price": 50.0, "currency": "BRL", "source": "Money Times"},
+        ], "sources": ["Money Times"], "failed": False},
+    }, markets={"PETR4": {"target_mean": 50.0, "currency": "BRL"}})
+    result = home.consensus(
+        ["PETR4"],
+        reference_prices={"PETR4": 41.42},
+        reference_sources={"PETR4": "Fundamentus"},
+    )
+
+    item = result["institutions"][0]
+    assert item["potential_base_price"] == 41.42
+    assert item["potential_base_source"] == "Fundamentus"
+    assert item["potential_base_currency"] == "BRL"
+    assert item["upside"] == pytest.approx((50.0 / 41.42 - 1) * 100)
+    assert result["excluded_institutions"] == []
+
+
+def test_nasdaq_fallback_keeps_yahoo_quote_as_potential_base(monkeypatch):
+    # Yahoo supplies the quote (US$ 175) but no targets; Nasdaq supplies the
+    # targets and its own quote (US$ 180). The calculation keeps US$ 175 and
+    # must attribute the potential base to Yahoo, not to Nasdaq.
+    _consensus_mocks(monkeypatch, {
+        "PLTR": {"items": [
+            {"ticker": "PLTR", "institution": "JPMorgan", "target_price": 210.0, "currency": "USD", "source": "Yahoo Finance"},
+        ], "sources": ["Yahoo Finance"], "failed": False},
+    }, markets={"PLTR": {"price": 175.0, "currency": "USD"}})
+    monkeypatch.setattr(home, "get_nasdaq_target_data", lambda ticker: {
+        "company_name": "Palantir Technologies Inc.", "currency": "USD", "price": 180.0, "regular_price": None,
+        "target_low": 80.0, "target_mean": 210.0, "target_median": None, "target_high": 274.0,
+        "analyst_count": 27, "recommendation": "buy", "recommendation_mean": None, "source": "Nasdaq"})
+
+    result = home.consensus(["PLTR"])
+
+    row = result["rows"][0]
+    assert row["price"] == 175.0 and row["target_mean"] == 210.0
+    assert row["source"] == "Nasdaq"  # targets source
+    assert row["price_source"] == "Yahoo Finance"  # quote source, tracked separately
+    assert row["potential_base_price"] == 175.0 and row["potential_base_source"] == "Yahoo Finance"
+    assert row["upside"] == pytest.approx(20.0)
+
+    item = result["institutions"][0]
+    assert item["potential_base_price"] == 175.0 and item["potential_base_source"] == "Yahoo Finance"
+    assert item["potential_base_currency"] == "USD"
+    assert item["upside"] == pytest.approx(20.0)
+    assert result["excluded_institutions"] == []
+
+
+def test_nasdaq_fallback_names_nasdaq_when_its_price_outranks_yahoo_regular_price(monkeypatch):
+    # Yahoo sends only regular_price; Nasdaq fills the higher-precedence `price`,
+    # so the base is Nasdaq's 180 and must be labelled Nasdaq.
+    _consensus_mocks(monkeypatch, {
+        "PLTR": {"items": [
+            {"ticker": "PLTR", "institution": "JPMorgan", "target_price": 210.0, "currency": "USD", "source": "Yahoo Finance"},
+        ], "sources": ["Yahoo Finance"], "failed": False},
+    }, markets={"PLTR": {"regular_price": 175.0, "currency": "USD"}})
+    monkeypatch.setattr(home, "get_nasdaq_target_data", lambda ticker: {
+        "company_name": "Palantir Technologies Inc.", "currency": "USD", "price": 180.0, "regular_price": None,
+        "target_low": 80.0, "target_mean": 210.0, "target_median": None, "target_high": 274.0,
+        "analyst_count": 27, "recommendation": "buy", "recommendation_mean": None, "source": "Nasdaq"})
+
+    row = home.consensus(["PLTR"])["rows"][0]
+
+    assert row["potential_base_price"] == 180.0
+    assert row["price_source"] == "Nasdaq" and row["potential_base_source"] == "Nasdaq"
+
+
+def test_consensus_currency_aliases_match_quote_currency(monkeypatch):
+    _consensus_mocks(monkeypatch, {
+        "PETR4": {"items": [
+            {"ticker": "PETR4", "institution": "XP Investimentos", "target_price": 44.0, "currency": "R$", "source": "Money Times"},
+            {"ticker": "PETR4", "institution": "BTG Pactual", "target_price": 22.0, "currency": "USD", "source": "Yahoo Finance"},
+        ], "sources": ["Money Times", "Yahoo Finance"], "failed": False},
+        "AAPL": {"items": [
+            {"ticker": "AAPL", "institution": "JPMorgan", "target_price": 300.0, "currency": "US$", "source": "Yahoo Finance"},
+        ], "sources": ["Yahoo Finance"], "failed": False},
+    }, markets={"PETR4": {"price": 39.79, "target_mean": 48.0, "currency": " R$ "},
+                "AAPL": {"price": 200.0, "target_mean": 250.0, "currency": "USD"}})
+    result = home.consensus(["PETR4", "AAPL"])
+
+    by_ticker = {}
+    for item in result["institutions"]:
+        by_ticker.setdefault(item["ticker"], []).append(item)
+    # "R$" is BRL: kept in the consensus, normalized to the ISO code.
+    assert [item["currency"] for item in by_ticker["PETR4"]] == ["BRL"]
+    assert by_ticker["PETR4"][0]["upside"] == pytest.approx((44.0 / 39.79 - 1) * 100)
+    # "US$" is USD: kept on a USD quote.
+    assert [item["currency"] for item in by_ticker["AAPL"]] == ["USD"]
+    assert by_ticker["AAPL"][0]["upside"] == pytest.approx(50.0)
+    # A USD target on a BRL quote stays out of the consensus.
+    assert [(item["ticker"], item["institution"], item["currency"]) for item in result["excluded_institutions"]] == [("PETR4", "BTG Pactual", "USD")]
+    assert result["excluded_institutions"][0]["upside"] is None
+    rows = {row["ticker"]: row for row in result["rows"]}
+    assert rows["PETR4"]["currency"] == "BRL" and rows["PETR4"]["potential_base_currency"] == "BRL"
+
+
+def test_build_analysis_exposes_price_provenance_without_changing_price():
+    raw = pd.DataFrame({
+        "Empresa": ["Petrobras"], "Setor": ["Óleo e gás"], "Cotacao": [39.79],
+        "Fonte": ["Fundamentus"], "Data_ult_cot": ["2026-12-10"],
+    }, index=["PETR4"])
+    universe = pd.DataFrame({"Ticker": ["PETR4"], "Setor": ["Óleo e gás"]})
+    company = home.build_analysis(raw, pd.DataFrame(), ["PETR4"], universe)["companies"][0]
+    assert company["market"]["price"] == pytest.approx(39.79)
+    assert company["market"]["price_source"] == "Fundamentus"
+    assert company["market"]["price_as_of"] == "2026-12-10"
+    assert company["market"]["last_quote_date"] == "2026-12-10"
+
+
 def test_consensus_excludes_non_eligible_asset_classes(monkeypatch):
     classes = {"PETR4": "acao_br", "BOVA11": "etf", "HGLG11": "fii", "CDI": "titulo"}
     assert home.consensus_eligible(list(classes), classes) == ["PETR4"]

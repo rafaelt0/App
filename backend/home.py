@@ -82,6 +82,7 @@ def empty_consensus() -> dict:
         "has_targets": False,
         "source": "Yahoo Finance",
         "institutions": [],
+        "excluded_institutions": [],
         "has_institutional_targets": False,
         "institutional_sources": [],
     }
@@ -209,20 +210,39 @@ def _fetch_institutional_one(ticker, asset_classes=None, company_names=None):
         return {"items": [], "sources": [], "failed": True}
 
 
-def finalize_institutional(inst, *, price, currency):
+_CURRENCY_ALIASES = {"R$": "BRL", "US$": "USD", "$": "USD", "€": "EUR", "£": "GBP"}
+
+
+def _normalize_currency(value):
+    """ISO code for equivalent currency spellings ("R$"/"BRL", "US$"/"USD"), else the upper-cased text."""
+    text = "".join(str(value or "").split()).upper()
+    return _CURRENCY_ALIASES.get(text, text)
+
+
+def finalize_institutional(inst, *, price, currency, price_source=None):
     """Apply the resolved quote's currency, plausibility band and upside to evidence.
 
     Raw evidence is fetched without a live price (its cache key is price-free);
     this join is the only place a ticker's final quote decides what is usable.
+    A target quoted in a currency other than the ticker's quote currency (e.g.
+    a US$ ADR target for a BRL stock) is flagged ``excluded_from_consensus`` and
+    never gets an upside over this quote, so it cannot enter a BRL range/mean.
     """
     inst = inst or {}
+    quote_currency = _normalize_currency(currency)
     items = []
     for entry in inst.get("items") or []:
         item = dict(entry)
         target = positive(item.get("target_price"))
         item["target_price"] = target
-        item_currency = str(item.get("currency") or currency or "").upper()
-        if target is not None and item_currency != currency:
+        item_currency = _normalize_currency(item.get("currency") or quote_currency)
+        item["currency"] = item_currency
+        excluded = bool(item_currency and quote_currency and item_currency != quote_currency)
+        item["excluded_from_consensus"] = excluded
+        item["potential_base_price"] = price
+        item["potential_base_source"] = price_source
+        item["potential_base_currency"] = quote_currency or None
+        if target is not None and excluded:
             item["upside"] = None
         elif target is not None and price is not None and (target < price * 0.15 or target > price * 5.0):
             item["target_price"] = None
@@ -232,13 +252,13 @@ def finalize_institutional(inst, *, price, currency):
         else:
             item["upside"] = (
                 compute_target_upside(price, target)
-                if target is not None and price is not None and item_currency == currency
+                if target is not None and price is not None and not excluded
                 else None
             )
         if target is None and item.get("recommendation") is None and item.get("action") is None:
             continue
         items.append(item)
-    sources = list(dict.fromkeys(item["source"] for item in items if item.get("source")))
+    sources = list(dict.fromkeys(item["source"] for item in items if item.get("source") and not item.get("excluded_from_consensus")))
     return {**inst, "items": items, "sources": sources}
 
 
@@ -266,30 +286,52 @@ def _with_nasdaq_targets(ticker, market):
         if merged.get(key) is None:
             merged[key] = value
     merged["source"] = fallback.get("source", "Nasdaq")
+    # The quote and the targets may come from different providers. Mirror the price precedence used downstream (price, then regular_price) and
+    # name the provider of whichever merged field actually supplies the quote.
+    market_source = market.get("price_source") or market.get("source") or "Yahoo Finance"
+    fallback_source = fallback.get("source") or "Nasdaq"
+    quote_source = market_source
+    for key in ("price", "regular_price"):
+        if positive(merged.get(key)) is not None:
+            quote_source = market_source if positive(market.get(key)) is not None else fallback_source
+            break
+    merged["price_source"] = quote_source
+    merged["quote_source"] = quote_source
+    merged["targets_source"] = fallback.get("source", "Nasdaq")
     return merged
 
 
-def _join_consensus_ticker(ticker, market, inst, reference_prices=None, company_names=None):
+def _join_consensus_ticker(ticker, market, inst, reference_prices=None, company_names=None, reference_sources=None):
     meta = asset_metadata(ticker)
     market = _with_nasdaq_targets(ticker, market)
-    price = (positive(market.get("price")) or positive(market.get("regular_price"))
-             or positive((reference_prices or {}).get(ticker)))
-    currency = str(market.get("currency") or meta["currency"]).upper()
-    return ticker, market, finalize_institutional(inst, price=price, currency=currency)
+    market_price = positive(market.get("price")) or positive(market.get("regular_price"))
+    reference_price = positive((reference_prices or {}).get(ticker))
+    price = market_price or reference_price
+    # The upside base is whichever quote actually fed the calculation: the
+    # market block's own price when present, otherwise the core reference
+    # quote (whose source the caller passes in).
+    if market_price is not None:
+        price_source = market.get("price_source") or market.get("quote_source") or market.get("source") or "Yahoo Finance"
+    elif reference_price is not None:
+        price_source = (reference_sources or {}).get(ticker)
+    else:
+        price_source = market.get("price_source") or market.get("quote_source") or market.get("source") or "Yahoo Finance"
+    currency = _normalize_currency(market.get("currency") or meta["currency"])
+    return ticker, market, finalize_institutional(inst, price=price, currency=currency, price_source=price_source)
 
 
-def fetch_institutional_targets(eligible, markets, asset_classes=None, reference_prices=None, company_names=None):
+def fetch_institutional_targets(eligible, markets, asset_classes=None, reference_prices=None, company_names=None, reference_sources=None):
     """Research institutions per ticker; each ticker only waits on its own Yahoo quote."""
     def _fetch_one(ticker):
         market = markets.get(ticker) or {}
         inst = _fetch_institutional_one(ticker, asset_classes, company_names)
-        return _join_consensus_ticker(ticker, market, inst, reference_prices, company_names)
+        return _join_consensus_ticker(ticker, market, inst, reference_prices, company_names, reference_sources)
 
     return _parallel_map(_fetch_one, eligible, "home-institutional")
 
 
 def fetch_consensus_concurrently(eligible, *, refresh=False, skip_yahoo=None, asset_classes=None,
-                                 reference_prices=None, company_names=None):
+                                 reference_prices=None, company_names=None, reference_sources=None):
     """Run Yahoo markets and institutional research at the same time, per ticker."""
     eligible = list(eligible)
     if not eligible:
@@ -317,6 +359,7 @@ def fetch_consensus_concurrently(eligible, *, refresh=False, skip_yahoo=None, as
                 institutional_futures[ticker].result(),
                 reference_prices,
                 company_names,
+                reference_sources,
             )
             for ticker in eligible
         ]
@@ -327,7 +370,7 @@ def fetch_consensus_concurrently(eligible, *, refresh=False, skip_yahoo=None, as
 
 def assemble_consensus(fetched):
     rows, failed, institutional_failed, has_targets = [], [], [], False
-    institutions, institutional_sources = [], []
+    institutions, excluded_institutions, institutional_sources = [], [], []
     for ticker, market, inst in fetched:
         if "_error" in market:
             failed.append(ticker)
@@ -335,17 +378,43 @@ def assemble_consensus(fetched):
         if inst.get("failed") and ticker not in institutional_failed:
             institutional_failed.append(ticker)
         price = positive(market.get("price")) or positive(market.get("regular_price"))
+        # Row upside is always measured over this market-block price; name its
+        # source and date so the UI can state the base without recomputing it.
+        # The quote source is tracked separately from the targets source: with
+        # a Nasdaq target fallback over a Yahoo quote, "source" names Nasdaq
+        # while the price (and the potential base) is Yahoo's.
+        row_source = market.get("source") or "Yahoo Finance"
+        quote_source = market.get("price_source") or market.get("quote_source") or row_source
+        row_currency = _normalize_currency(market.get("currency") or asset_metadata(ticker)["currency"])
         targets = {key: positive(market.get(key)) for key in ("target_low", "target_mean", "target_median", "target_high")}
         has_targets |= any(value is not None for value in targets.values())
         count = positive(market.get("analyst_count"))
-        inst_items = inst.get("items") or []
-        institutions.extend(inst_items)
-        for src in inst.get("sources") or []:
-            if src not in institutional_sources:
-                institutional_sources.append(src)
+        for item in inst.get("items") or []:
+            item_currency = _normalize_currency(item.get("currency"))
+            excluded = bool(item.get("excluded_from_consensus")
+                            or (item_currency and row_currency and item_currency != row_currency))
+            item = {**item, "currency": item_currency or row_currency,
+                    "excluded_from_consensus": excluded}
+            if item.get("potential_base_source") is None and price is not None \
+                    and item.get("potential_base_price") == price:
+                item["potential_base_source"] = quote_source
+            if excluded:
+                # Foreign-currency targets stay visible, but outside the
+                # consensus list that feeds the range/mean/median reading.
+                excluded_institutions.append(item)
+            else:
+                institutions.append(item)
+                if item.get("source") and item["source"] not in institutional_sources:
+                    institutional_sources.append(item["source"])
         rows.append({"ticker": ticker, "company": market.get("company_name") or ticker,
-                     "source": market.get("source") or "Yahoo Finance",
-                     "currency": str(market.get("currency") or asset_metadata(ticker)["currency"]).upper(), "price": price, **targets,
+                     "source": row_source,
+                     "currency": row_currency, "price": price,
+                     "price_source": quote_source,
+                     "price_as_of": market.get("price_as_of") or market.get("as_of") or market.get("last_quote_date"),
+                     **targets,
+                     "potential_base_price": price,
+                     "potential_base_source": quote_source if price is not None else None,
+                     "potential_base_currency": row_currency,
                      "upside": compute_target_upside(price, targets["target_mean"]),
                      "analyst_count": int(count) if count else None,
                      "recommendation": recommendation(market.get("recommendation"), market.get("recommendation_mean"))})
@@ -358,6 +427,7 @@ def assemble_consensus(fetched):
         "has_targets": has_targets,
         "source": " · ".join(consensus_sources),
         "institutions": institutions,
+        "excluded_institutions": excluded_institutions,
         "has_institutional_targets": has_institutional_targets,
         "institutional_sources": institutional_sources,
     }
@@ -374,7 +444,7 @@ def _clear_cached(source, *args):
 
 
 def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None, reference_prices=None,
-              company_names=None, markets=None):
+              company_names=None, markets=None, reference_sources=None):
     eligible = consensus_eligible(tickers, asset_classes)
 
     if refresh:
@@ -397,6 +467,7 @@ def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None, refer
             asset_classes=asset_classes,
             reference_prices=reference_prices,
             company_names=company_names,
+            reference_sources=reference_sources,
         )
     else:
         provided = markets if refresh else _apply_skip_yahoo(markets, eligible, skip_yahoo)
@@ -406,6 +477,7 @@ def consensus(tickers, refresh=False, asset_classes=None, skip_yahoo=None, refer
             asset_classes=asset_classes,
             reference_prices=reference_prices,
             company_names=company_names,
+            reference_sources=reference_sources,
         )
     return assemble_consensus(fetched)
 
@@ -723,6 +795,8 @@ def build_analysis(
                           "fixed_income": row.get("fixed_income"),
                           "identity": {"company": row.get("Empresa", meta["company"]), "sector": sector or None, "subsector": row.get("Subsetor")},
                           "market": {**{key: numeric(row.get(source)) for key, source in MARKET}, "last_quote_date": row.get("Data_ult_cot"),
+                                     "price_source": source_name if isinstance(source_name, str) and source_name else None,
+                                     "price_as_of": row.get("Data_ult_cot"),
                                      "currency": str(row["Moeda"]) if pd.notna(row.get("Moeda")) else meta["currency"],
                                      "price_unit": price_unit if price_unit in {"money", "points"} else "money",
                                      "quote_pair": quote_pair if isinstance(quote_pair, str) else None,
@@ -1040,6 +1114,7 @@ def complete_enrichment(result, *, histories=None, markets=None):
     history_tickers, consensus_tickers = enrichable_tickers(result)
     asset_classes = {company["ticker"]: company["asset_class"] for company in result["companies"]}
     reference_prices = {company["ticker"]: company["market"]["price"] for company in result["companies"]}
+    reference_sources = {company["ticker"]: company.get("source") for company in result["companies"]}
     company_names = {company["ticker"]: company["identity"]["company"] for company in result["companies"]}
     skip_yahoo = consensus_skip_yahoo(result)
 
@@ -1059,6 +1134,7 @@ def complete_enrichment(result, *, histories=None, markets=None):
                 reference_prices=reference_prices,
                 company_names=company_names,
                 markets=markets,
+                reference_sources=reference_sources,
             )
             if consensus_tickers else empty_consensus()
         )
@@ -1074,6 +1150,7 @@ def complete_enrichment(result, *, histories=None, markets=None):
                 skip_yahoo=skip_yahoo,
                 reference_prices=reference_prices,
                 company_names=company_names,
+                reference_sources=reference_sources,
             ) if consensus_tickers else None
             histories = history_future.result() if history_future is not None else {}
             consensus_result = consensus_future.result() if consensus_future is not None else empty_consensus()
@@ -1512,6 +1589,7 @@ def refresh_consensus(body: HomeRequest, request: Request):
         home_generation = current.get("generation")
         asset_classes = {item["ticker"]: item["asset_class"] for item in current["result"]["companies"]}
         reference_prices = {item["ticker"]: item["market"]["price"] for item in current["result"]["companies"]}
+        reference_sources = {item["ticker"]: item.get("source") for item in current["result"]["companies"]}
         company_names = {item["ticker"]: item["identity"]["company"] for item in current["result"]["companies"]}
         # Claim the generation before the I/O: a slower older refresh must never
         # publish over one that started later and already finished.
@@ -1522,6 +1600,7 @@ def refresh_consensus(body: HomeRequest, request: Request):
         asset_classes=asset_classes,
         reference_prices=reference_prices,
         company_names=company_names,
+        reference_sources=reference_sources,
     )
     cleaned = clean_json(result)
     with ctx.lock:

@@ -343,9 +343,48 @@ def summarize(articles, tickers, weights, feed_status):
                     for item in articles if has_scoring_evidence(item) for ticker in item["tickers"]]
     score, coverage = aggregate_ticker_sentiment(observations, weights)
     note = int((score + 1) / 2 * 100) if coverage > 0 else None
+    def _is_jev(item):
+        marker = item.get("is_jev")
+        if marker is not None:
+            return bool(marker)
+        engine = str(item.get("engine", "")).lower()
+        return "jev" in engine or "model" in engine
+    # Confidence counts unique scoring articles, not article×ticker observations:
+    # one article shared across ten tickers is still one piece of evidence.
+    scoring_articles = {}
+    # Only articles about a positive-weight asset can move the note, so only they count as evidence.
+    for item in articles:
+        if has_scoring_evidence(item) and any(float(weights.get(ticker, 0)) > 0 for ticker in item["tickers"]):
+            scoring_articles.setdefault(item.get("id") or id(item), item)
+    scoring_article_count = len(scoring_articles)
+    lexicon_articles = sum(1 for item in scoring_articles.values() if not _is_jev(item))
+    lexicon_share = lexicon_articles / scoring_article_count if scoring_article_count else 0.0
+    # Strong adjectives need a minimum evidence base: fewer than 5 scoring
+    # articles, or a lexicon-majority sample, never reads as "Fortemente ...".
+    if note is None:
+        confidence = "baixa"
+        confidence_reason = ("Sem artigos recentes para pontuar." if not articles else
+                             "Nenhum artigo com evidência pontuável suficiente para a nota.")
+    elif scoring_article_count < 5:
+        confidence = "baixa"
+        confidence_reason = f"Poucas notícias pontuáveis ({scoring_article_count}; mínimo de 5 para confiança maior)."
+    elif lexicon_share > 0.5:
+        confidence = "baixa"
+        confidence_reason = f"Maioria das notícias pontuáveis vem do léxico ({lexicon_articles} de {scoring_article_count})."
+    elif scoring_article_count >= 10 and lexicon_share == 0:
+        confidence = "alta"
+        confidence_reason = f"{scoring_article_count} notícias pontuáveis, todas classificadas pelo modelo."
+    else:
+        confidence = "moderada"
+        confidence_reason = (f"{scoring_article_count} notícias pontuáveis, {lexicon_articles} do léxico."
+                             if lexicon_articles else f"{scoring_article_count} notícias pontuáveis.")
     label = (("Sem dados recentes" if not articles else "Evidência limitada") if note is None else
              "Fortemente otimista" if note >= 80 else "Otimista" if note >= 60 else
              "Neutro / equilibrado" if note >= 40 else "Pessimista" if note >= 20 else "Fortemente pessimista")
+    if confidence == "baixa" and label == "Fortemente otimista":
+        label = "Otimista"
+    elif confidence == "baixa" and label == "Fortemente pessimista":
+        label = "Pessimista"
     tone = ticker_tone_rows(articles, tickers, weights, feed_status)
     distribution = [{key: row[key] for key in ("ticker", "positive", "neutral", "negative")} for row in tone]
     chart = go.Figure()
@@ -364,6 +403,7 @@ def summarize(articles, tickers, weights, feed_status):
     # Neutral sentiment uses the cyan neutral token; amber is kept for real warnings only.
     status = "neutral" if note is None or 40 <= note < 60 else "positive" if note >= 60 else "negative"
     return {"raw_score": score if coverage > 0 else None, "score100": note, "label": label,
+            "confidence": confidence, "confidence_reason": confidence_reason,
             "coverage": coverage, "status": status,
             "counts": {key: sum(item["sentiment"] == sentiment for item in articles)
                        for key, sentiment in (("positive", "Otimista"), ("neutral", "Neutro"), ("negative", "Pessimista"))},

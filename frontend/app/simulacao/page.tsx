@@ -346,7 +346,7 @@ export default function SimulationPage() {
             {individualFigure && <Chart figure={individualFigure} height={280} />}
             <p className="pane-foot" id="sim-help-display">De 5 a {trajectoryMax}. Só muda a exibição das primeiras trajetórias; não roda de novo nem altera estatísticas.</p>
           </Pane>
-          <Pane id="sim-sintese" title="Síntese do analista" className="span-4" meta={`${yearsLabel(visible.inputs.years)} · ${number.format(visible.inputs.simulations)} simulações`}>
+          <Pane id="sim-sintese" title="Resumo" className="span-4" meta={`${yearsLabel(visible.inputs.years)} · ${number.format(visible.inputs.simulations)} simulações`}>
             <ul className="plain-list">
               <li>{percent.format(visible.stats.gain_probability)} dos cenários do modelo normal terminaram acima do capital inicial.</li>
               <li>CAGR implícito no valor final médio: {percent.format(visible.stats.mean_implied_cagr)} a.a. ao longo de {yearsLabel(visible.inputs.years)}.</li>

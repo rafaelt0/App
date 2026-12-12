@@ -54,7 +54,7 @@
 .tone-mid { position: absolute; top: -4px; bottom: -4px; left: 50%; border-left: 1px dashed var(--text-3); }
 .tone-mark { position: absolute; top: -6px; bottom: -6px; width: 3px; margin-left: -1px; background: var(--brand-primary); }
 .tone-mark b { position: absolute; bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); color: var(--brand-primary); font: 600 11.5px var(--mono); font-variant-numeric: var(--numeric); }
-.tone-ticks { display: flex; justify-content: space-between; color: var(--text-3); font: 10.5px var(--sans); }
+.tone-ticks { display: flex; justify-content: space-between; color: var(--text-3); font: 11px var(--sans); }
 .tone-mix { display: flex; gap: 1px; height: 10px; }
 .tone-mix span, .tone-legend i { background: var(--line-3); }
 .tone-mix .is-opt, .tone-legend .is-opt { background: var(--text-2); }

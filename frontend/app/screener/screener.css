@@ -32,10 +32,10 @@
 .scr-grid .ell { max-width: 200px; }
 .scr-stock { display: flex; align-items: center; gap: 5px; }
 .scr-row-select { gap: 4px; }
-.scr-analyze { height: 26px; min-height: 26px; padding-inline: 6px; border-color: transparent; background: transparent; box-shadow: none; color: var(--brand-primary); opacity: 0; transition: opacity 120ms, background-color 120ms; }
-.scr-grid tbody tr:hover .scr-analyze, .scr-grid tbody tr.selected-row .scr-analyze, .scr-analyze:focus-visible { opacity: 1; }
+/* The row action stays visible at rest; hover, selection or keyboard focus only strengthen it. */
+.scr-analyze { height: 26px; min-height: 26px; padding-inline: 6px; border-color: transparent; background: transparent; box-shadow: none; color: var(--brand-primary); opacity: 1; transition: background-color 120ms; }
+.scr-grid tbody tr:hover .scr-analyze, .scr-grid tbody tr.selected-row .scr-analyze, .scr-analyze:focus-visible { background: var(--brand-tint); }
 .scr-analyze:hover:not(:disabled) { background: var(--brand-tint); border-color: transparent; color: var(--brand-primary-hover); }
-@media (max-width: 900px), (pointer: coarse) { .scr-analyze { opacity: 1; } }
 .scr-mark { display: inline-block; width: 10px; color: var(--brand-primary); }
 .scr-grid th[aria-sort]:not([aria-sort="none"]), .scr-grid td[data-sorted] { color: var(--brand-primary-hover); background-color: var(--accent-dim); }
 .scr-grid tr.selected-row td[data-sorted] { background-color: var(--brand-primary-surface); }
@@ -46,6 +46,9 @@
 }
 @media (pointer: coarse) {
   .scr-analyze { height: 44px; min-height: 44px; }
+  .scr-quick-amounts button { min-height: 44px; }
+  .criteria li > label { min-height: 44px; }
+  .column-picker label { min-height: 44px; }
 }
 /* Phones: each result becomes a scannable card instead of a horizontally scrolling row. */
 @media (max-width: 640px) {

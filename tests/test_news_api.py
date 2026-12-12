@@ -390,6 +390,91 @@ def test_summary_status_keeps_neutral_out_of_the_warning_color(context):
     assert summary_for(-.3)["score100"] == 35
 
 
+def _scoring_article(score, is_jev):
+    return {"tickers": ["PETR4"], "score": score,
+            "sentiment": "Otimista" if score > 0 else "Pessimista" if score < 0 else "Neutro",
+            "intensity": "Alto", "is_jev": is_jev,
+            "engine": "Jev" if is_jev else "PLN Léxico (fallback)"}
+
+
+def _summary(articles):
+    return news.summarize(articles, ["PETR4"], {"PETR4": 1}, {"PETR4": True})
+
+
+def test_summary_small_evidence_caps_strong_label_at_low_confidence():
+    strong = _summary([_scoring_article(1.0, True)])
+    assert strong["score100"] == 100 and strong["status"] == "positive"
+    assert strong["label"] == "Otimista"
+    assert strong["confidence"] == "baixa"
+    assert "1" in strong["confidence_reason"]
+    weak = _summary([_scoring_article(-1.0, True)])
+    assert weak["score100"] == 0 and weak["status"] == "negative"
+    assert weak["label"] == "Pessimista"
+    assert weak["confidence"] == "baixa"
+
+
+def test_summary_lexicon_majority_caps_strong_label_at_low_confidence():
+    result = _summary([_scoring_article(1.0, False) for _ in range(12)])
+    assert result["score100"] == 100
+    assert result["label"] == "Otimista"
+    assert result["confidence"] == "baixa"
+    assert "léxico" in result["confidence_reason"]
+
+
+def test_summary_plentiful_model_evidence_keeps_strong_label_at_high_confidence():
+    positive = _summary([_scoring_article(1.0, True) for _ in range(12)])
+    assert positive["label"] == "Fortemente otimista"
+    assert positive["confidence"] == "alta"
+    negative = _summary([_scoring_article(-1.0, True) for _ in range(12)])
+    assert negative["label"] == "Fortemente pessimista"
+    assert negative["confidence"] == "alta"
+
+
+def test_summary_shared_article_across_tickers_does_not_inflate_confidence():
+    tickers = [f"TICK{i}" for i in range(10)]
+    article = _scoring_article(1.0, True)
+    article["tickers"] = tickers
+    result = news.summarize([article], tickers, {ticker: .1 for ticker in tickers},
+                            {ticker: True for ticker in tickers})
+    assert result["score100"] == 100
+    assert result["confidence"] == "baixa"
+    assert "Fortemente" not in result["label"]
+    assert result["label"] == "Otimista"
+    assert "1" in result["confidence_reason"]
+
+
+def test_summary_zero_weight_articles_do_not_raise_confidence():
+    positive = _scoring_article(1.0, True)
+    positive["tickers"] = ["PETR4"]
+    unweighted = []
+    for _ in range(9):
+        item = _scoring_article(-1.0, True)
+        item["tickers"] = ["VALE3"]
+        unweighted.append(item)
+    result = news.summarize([positive, *unweighted], ["PETR4", "VALE3"], {"PETR4": 1.0, "VALE3": 0.0},
+                            {"PETR4": True, "VALE3": True})
+    assert result["score100"] == 100
+    assert result["confidence"] == "baixa"
+    assert result["label"] == "Otimista"
+
+
+def test_summary_unknown_model_marker_does_not_support_high_confidence():
+    unknown = _scoring_article(1.0, True)
+    del unknown["is_jev"]
+    unknown["engine"] = ""
+    result = _summary([{**unknown} for _ in range(12)])
+    assert result["confidence"] == "baixa"
+    assert result["label"] == "Otimista"
+
+
+def test_summary_moderate_evidence_reports_moderate_confidence():
+    result = _summary([_scoring_article(1.0, True) for _ in range(6)])
+    assert result["confidence"] == "moderada"
+    assert result["confidence_reason"]
+    empty = _summary([])
+    assert empty["confidence"] == "baixa" and empty["confidence_reason"]
+
+
 def test_e2e_us_and_br_mixed_portfolio_duplicates_ambiguous_and_sentiment_modes(client, context, monkeypatch):
     import email.utils
     import urllib.parse

@@ -41,8 +41,8 @@ def test_presets_exclusive_boundaries_and_stable_ties():
     body = screener.Query(criteria=screener.Criteria(**screener.PRESET_FILTERS["Lucro a preço moderado"]))
     result, exported = screener.screen(raw, body)
     assert [row["ticker"] for row in result["rows"]] == ["BBB4", "AAA3"]
-    assert result["metrics"]["mean_dy"] == pytest.approx(5)
-    assert result["metrics"]["mean_roe"] == pytest.approx(19)
+    assert result["metrics"]["median_dy"] == pytest.approx(5)
+    assert result["metrics"]["median_roe"] == pytest.approx(19)
     assert result["active_filters"] == ["Liquidez 2m ≥ R$ 1.000.000", "P/L > 0 e ≤ 15", "ROE ≥ 12%"]
     assert result["rows"][0]["pl"] == 15  # no detail scraper /100 correction
     assert exported["Div. Yield (%)"].tolist() == [8, 2]
@@ -54,7 +54,7 @@ def test_disabled_missing_fields_do_not_filter_and_active_missing_fields_fail():
     raw = market_frame().drop(columns=["ROE", "P/L"])
     result, _ = screener.screen(raw, screener.Query(criteria=screener.Criteria(liq2m_min=1_000_000)))
     assert result["matched_count"] == 4
-    assert result["metrics"]["mean_roe"] is None
+    assert result["metrics"]["median_roe"] is None
     assert [row["ticker"] for row in result["rows"]] == ["NULL3", "BBB4", "AAA3", "ZERO3"]
     with pytest.raises(Exception) as exc:
         screener.screen(raw, screener.Query(criteria=screener.Criteria(roe_min=.12)))
@@ -67,11 +67,25 @@ def test_disabled_missing_fields_do_not_filter_and_active_missing_fields_fail():
 def test_valid_zero_matches_are_not_source_failure():
     result, exported = screener.screen(market_frame(), screener.Query(criteria=screener.Criteria(liq2m_min=99_000_000)))
     assert result["matched_count"] == 0 and result["total_count"] == 4
-    assert result["metrics"] == {"mean_dy": None, "mean_roe": None}
+    assert result["metrics"] == {"median_dy": None, "median_roe": None}
     assert exported.empty
     with pytest.raises(Exception) as exc:
         screener.screen(pd.DataFrame(), screener.Query())
     assert exc.value.status_code == 503
+
+
+def test_summary_metrics_report_median_not_mean_under_outliers():
+    frame = pd.DataFrame({"Cotação": ["10,00", "10,00", "10,00", "10,00", "10,00", "10,00"],
+                          "Div.Yield": [.02, .04, .06, .08, 5.0, None],
+                          "ROE": [.10, .12, .15, .18, -10.0, None],
+                          "Liq.2meses": [2_000_000, 2_000_000, 2_000_000, 2_000_000, 2_000_000, 2_000_000]},
+                         index=["AAA3", "BBB4", "CCC3", "DDD4", "OUT3", "NULL3"])
+    frame.attrs["fetched_at"] = "2025-01-01T12:00:00+00:00"
+    result, _ = screener.screen(frame, screener.Query())
+    # Means would be 104% DY and -189% ROE; medians (NaN skipped) stay representative.
+    assert result["metrics"]["median_dy"] == pytest.approx(6)
+    assert result["metrics"]["median_roe"] == pytest.approx(12)
+    assert "mean_dy" not in result["metrics"] and "mean_roe" not in result["metrics"]
 
 
 def test_unknown_filters_ranges_and_invalid_sort_rejected(screener_api):
@@ -107,7 +121,7 @@ def test_csv_retains_all_matches_columns_and_units_independent_of_display(screen
     assert response.status_code == 200
     result = response.json()
     assert [row["ticker"] for row in result["rows"]] == ["NULL3", "BBB4", "AAA3", "ZERO3"]
-    assert result["metrics"]["mean_dy"] == pytest.approx(5)
+    assert result["metrics"]["median_dy"] == pytest.approx(5)
     csv_response = client.get(f"/api/screener/{result['id']}/results.csv")
     assert csv_response.content.startswith(b"\xef\xbb\xbf")
     exported = pd.read_csv(io.BytesIO(csv_response.content), index_col=0)
@@ -198,7 +212,7 @@ def test_negative_equity_drops_roe_and_pvp_so_roe_filters_exclude_it():
     everything, _ = screener.screen(fundamentus_frame(), screener.Query())
     oibr = next(row for row in everything["rows"] if row["ticker"] == "OIBR3")
     assert oibr["roe"] is None and oibr["pvp"] is None
-    assert everything["metrics"]["mean_roe"] == pytest.approx(19)
+    assert everything["metrics"]["median_roe"] == pytest.approx(19)
 
 
 def test_dividend_preset_is_labelled_as_trailing_twelve_month_yield():
