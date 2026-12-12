@@ -998,11 +998,16 @@ def download_daily_bars(
     period: str,
     max_workers: int = DEFAULT_WORKERS,
     timeout: float = DEFAULT_TIMEOUT,
+    fallback_fn: _Fallback | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Download adjusted close, raw close and volume frames in one chart pass.
 
-    There is no yfinance fallback: a symbol that fails (or has no volume) is a
-    NaN column, so callers report an honest null instead of a made-up value.
+    Symbols the direct chart client cannot fetch (Yahoo throttles it with 429 and
+    a cooldown) are retried through ``fallback_fn`` (default: ``yf.download``
+    under ``YFINANCE_REQUEST_LOCK``), called as ``fallback_fn(symbols, *, period,
+    timeout)`` and returning a yfinance-style frame with Close, Adj Close and
+    Volume. A symbol that still fails is a NaN column, so callers report an
+    honest null instead of a made-up value.
     """
     symbols, _ = _normalize_symbols(symbols)
     if not symbols:
@@ -1019,10 +1024,42 @@ def download_daily_bars(
     )
     for symbol, exc in failed.items():
         logger.debug("Direct Yahoo chart fetch failed for %s: %s", symbol, exc)
-    adj = _build_frame({k: c.adj_close for k, c in fetched.items()}, symbols)
-    close = _build_frame({k: c.close for k, c in fetched.items()}, symbols)
-    volume = _build_frame({k: c.volume for k, c in fetched.items() if c.volume is not None}, symbols)
-    return adj, close, volume.reindex(close.index)
+    adj_map = {k: c.adj_close for k, c in fetched.items()}
+    close_map = {k: c.close for k, c in fetched.items()}
+    volume_map = {k: c.volume for k, c in fetched.items() if c.volume is not None}
+    missing = [symbol for symbol in symbols if symbol not in close_map]
+    if missing:
+        try:
+            downloaded = (fallback_fn or _default_bars_fallback)(missing, period=period, timeout=timeout)
+        except Exception:
+            if not close_map:
+                raise
+            logger.warning("Yahoo Finance fallback failed for %s; keeping direct results", ", ".join(missing), exc_info=True)
+        else:
+            fallback_close = _series_map(downloaded, missing, "Close")
+            fallback_adj = _series_map(downloaded, missing, "Adj Close")
+            close_map.update(fallback_close)
+            adj_map.update({symbol: fallback_adj.get(symbol, series) for symbol, series in fallback_close.items()})
+            volume_map.update(_series_map(downloaded, missing, "Volume"))
+    if not close_map:
+        raise YahooChartError("Yahoo Finance não retornou cotações.")
+    adj = _build_frame(adj_map, symbols)
+    close = _build_frame(close_map, symbols)
+    volume = _build_frame(volume_map, symbols)
+    return adj.reindex(close.index), close, volume.reindex(close.index)
+
+
+def _default_bars_fallback(symbols: Sequence[str], *, period: str, timeout: float) -> pd.DataFrame:
+    """Raw close, adjusted close and volume through ``yfinance`` under the process-wide lock."""
+    from utils.market_data import YFINANCE_REQUEST_LOCK
+    import yfinance as yf
+
+    with YFINANCE_REQUEST_LOCK:
+        downloaded = yf.download(list(symbols), period=period, interval="1d", auto_adjust=False,
+                                 progress=False, timeout=timeout)
+    if downloaded is None or getattr(downloaded, "empty", True):
+        raise YahooChartError("Yahoo Finance fallback returned no data")
+    return downloaded
 
 
 def download_ohlcv_with_events(
