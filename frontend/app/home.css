@@ -67,6 +67,10 @@
 .fav-list .icon-btn { grid-column: 4; }
 .fav-list .muted { font: 11.5px var(--mono); }
 
+@container pane (max-width: 520px) {
+  .pane-sectors .pane-bar { flex-wrap: wrap; row-gap: 0; }
+  .pane-sectors .pane-meta { order: 1; flex-basis: 100%; padding-bottom: 6px; white-space: normal; }
+}
 .pane-sectors .pane-body { padding: 0; gap: 0; }
 .pane-sectors .pane-body > .note, .pane-sectors .pane-body > .load { margin: 0 10px 8px; }
 .hm-controls { display: flex; flex-wrap: wrap; gap: 6px 10px; padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); }
@@ -129,11 +133,11 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 .sector-row-action { display: flex; justify-content: flex-end; }
 .sector-row-action button { min-height: 44px; padding: 0 12px; border-color: var(--border-default); background: transparent; box-shadow: none; color: var(--brand-primary); font: 500 12.5px var(--sans); }
 .sector-row-action button:hover:not(:disabled) { border-color: var(--brand-line); background: var(--brand-tint); color: var(--brand-primary-hover); }
-.sector-detail { display: grid; gap: 8px; padding: 8px 10px 12px; }
+.sector-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 10px 12px; }
 .sector-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.sector-detail-head .pane-sub { padding: 0; }
+.sector-detail-head .pane-sub { padding: 0; overflow-wrap: anywhere; }
 .sector-clear { color: var(--brand-primary); border-color: var(--border-default); background: transparent; box-shadow: none; font-size: 12.5px; }
-.sector-stocks { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.sector-stocks { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 0; list-style: none; }
 .sector-stock { display: flex; align-items: center; gap: 8px; width: 100%; height: auto; min-height: 44px; padding: 4px 8px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-panel); box-shadow: none; color: var(--text-primary); text-align: left; }
 .sector-stock:hover:not(:disabled) { border-color: var(--border-hover); background: var(--surface-muted); color: var(--text-primary); }
 .sector-stock.is-selected { border-color: var(--brand-line); background: var(--brand-tint); }
