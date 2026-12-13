@@ -220,7 +220,8 @@ export function Table<T extends object>({ columns, rows, rowKey = "ticker", capt
     return null;
   });
   const sortableColumns = useMemo(() => sortable ? columns.filter(column => column.sortable !== false) : [], [columns, sortable]);
-  return <>{sortableColumns.length > 0 && <div className="table-mobile-sort">
+  // Tables under four columns keep their rows on phones (see globals.css), so their headers stay the sort control.
+  return <>{sortableColumns.length > 0 && columns.length >= 4 && <div className="table-mobile-sort">
     <label>Ordenar
       <select aria-label={`Ordenar ${caption ?? "tabela"}`} value={sort?.key ?? ""} onChange={event => {
         const key = event.target.value;

@@ -752,8 +752,8 @@ export default function Shell({ children }: { children: ReactNode }) {
               {!ready && <small className="cmd-req">{view.requirement}</small>}
             </Link>;
           })}</nav>
-          <button type="button" className="cmd-tutorial" onClick={() => { setMenu(false); openTutorial(); }}><Icon name="tutorial" />Ver tutorial</button>
           <SelectionChips onFlash={showFlash} />
+          <button type="button" className="cmd-tutorial" onClick={() => { setMenu(false); openTutorial(); }}><Icon name="tutorial" />Ver tutorial</button>
           <Clock />
         </div>
       </header>

@@ -218,8 +218,9 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 
 /* Shell */
 .mesa { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--cmd-h) var(--tape-h) minmax(0, 1fr) var(--status-h); min-height: 100dvh; }
-.cmd { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 8px; height: var(--cmd-h); padding: 0 14px; border-bottom: 1px solid var(--border-default); background: var(--shell-bg); }
-/* 2px activity line along the bottom edge; the Shell times it in JS (180ms delay, 320ms minimum). */
+.cmd { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 8px; height: var(--cmd-h); padding: 0 14px; border-bottom: 1px solid var(--border-default); background: var(--shell-bg); overflow-x: clip; }
+/* 2px activity line along the bottom edge; the Shell times it in JS (180ms delay, 320ms minimum).
+   The bar's overflow-x: clip keeps the line's travel past the right edge from widening the page. */
 .cmd::after { content: ""; position: absolute; left: 0; bottom: -1px; width: 28%; height: 2px; background: var(--brand-primary); opacity: 0; transform: translateX(-100%); pointer-events: none; transition: opacity 120ms; }
 .mesa[data-busy="true"] .cmd::after { opacity: 1; animation: activity 1.1s cubic-bezier(.45, 0, .2, 1) infinite; }
 .cmd-brand { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 4px; border-right: 0; border-radius: var(--radius-md); color: var(--text); font: 600 19px/1 var(--sans); letter-spacing: -.018em; text-decoration: none; transition: background-color 150ms; }
@@ -616,6 +617,11 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .kv-help-rest:not([hidden]) { display: block; margin-top: 2px; }
 /* Quiet text toggle: the full help is one keyboard or touch activation away, never hover-only. */
 .kv-help-toggle { height: auto; padding: 2px 4px 2px 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--brand-primary); font: 500 11.5px/1.35 var(--sans); }
+@media (max-width: 900px), (pointer: coarse) {
+  /* Stays inline text: a 44px box would stretch its line. The hit area grows through ::after instead. */
+  .kv-help-toggle { position: relative; display: inline; height: auto; min-height: 0; padding: 0; }
+  .kv-help-toggle::after { content: ""; position: absolute; inset: -14px -10px -14px -6px; }
+}
 .kv-help-toggle:hover:not(:disabled) { background: none; border-color: transparent; color: var(--brand-primary-hover); text-decoration: underline; }
 .kv-spark { height: 24px; margin-top: 6px; }
 .spark { display: block; width: 100%; height: 24px; }
@@ -839,21 +845,30 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   .cmd-pager .picker-pager-nav button { height: 44px; min-height: 44px !important; padding: 0 14px; }
   .cmd-menu { display: inline-flex; align-self: stretch; height: var(--cmd-h); min-height: 44px; min-width: 44px; margin: 0 8px; }
   .cmd-drawer { position: fixed; top: var(--cmd-h); left: 0; right: 0; z-index: 35; display: none; flex-direction: column; max-height: calc(100dvh - var(--cmd-h)); padding-bottom: env(safe-area-inset-bottom); overflow-y: auto; overscroll-behavior: contain; border-bottom: 1px solid var(--border-default); background: var(--surface-app); }
-  .mesa[data-menu="open"] .cmd-drawer { display: flex; }
-  .cmd-tutorial { display: flex; align-items: center; justify-content: center; min-height: 44px; margin: 8px 14px; border-color: var(--border-default); background: var(--surface-muted); }
-  .cmd-views { flex-direction: column; align-items: stretch; gap: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
-  .cmd-views a { height: auto; min-height: 44px; padding: 0 14px; border: 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0; font-size: 14px; }
-  .cmd-views kbd { display: inline-block; }
-  .cmd-selection { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border-subtle); }
-  .cmd-chips { display: flex; flex-wrap: wrap; height: auto; overflow: visible; }
-  .cmd-count { justify-content: flex-start; height: 44px; min-height: 44px; }
+  /* Drawer, two rows like the desktop strip: the five pages as tabs (brand underline on the current one),
+     then selection count, tutorial and market clock. The count opens the tray, which lists and removes assets. */
+  .mesa[data-menu="open"] .cmd-drawer { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 0 12px env(safe-area-inset-bottom); }
+  .cmd-views { flex: 1 0 100%; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; margin: 0 -12px; padding: 0; border: 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0; background: transparent; }
+  .cmd-views a { position: relative; flex-direction: column; justify-content: center; gap: 5px; min-width: 0; height: 56px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: 11.5px; }
+  .cmd-views a .cmd-ready { position: absolute; top: 11px; left: calc(50% + 11px); width: 6px; height: 6px; }
+  .cmd-selection { display: contents; }
+  .cmd-chips, .cmd-more { display: none; }
+  .cmd-count { height: 44px; min-height: 44px; margin: 8px 0; padding: 0 12px; }
+  .cmd-tutorial { display: inline-flex; height: 44px; min-height: 44px; margin: 8px 0; padding: 0 12px; border-color: var(--border-default); background: var(--surface-muted); }
+  .cmd-tutorial .ui-icon { display: none; }
+  .tray { position: static; order: 1; flex: 1 0 100%; width: 100%; margin: 0 0 8px; }
+  .cmd-clock { height: 44px; margin: 0 0 0 auto; padding: 0; border: 0; border-radius: 0; background: transparent; }
+  .cmd-clock small { display: none; }
   .chip { height: 28px; }
   .chip button { width: 24px; height: 24px; }
-  .tray { position: static; width: 100%; margin-top: 8px; }
-  .cmd-clock { height: auto; margin: 0; padding: 10px 14px; border: 0; border-radius: 0; background: transparent; }
   .cmd-market { display: inline-flex; }
   .tape-source { display: none; }
   .status-note { display: none !important; }
+  :root { --status-h: 44px; }
+  /* 44px row so its links are touch targets; it scrolls inside itself on narrow phones, never the page. */
+  .status { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+  .status > span:has(> a, > .status-link) { padding: 0; }
+  .status :is(a, .status-link) { display: inline-flex; align-items: center; height: 100%; padding: 0 10px; }
   .desk, .desk-split, .board { display: flex; flex-direction: column; min-height: 0; }
   .tabs { flex-wrap: wrap; }
   .tabs [role="tab"] { flex: 1 0 auto; height: 44px; }
@@ -871,8 +886,6 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   .grid thead th:first-child { left: 0; z-index: 2; }
   .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kv-grid.is-lg .kv-value { font-size: 22px; }
-  .cmd-ready { width: 9px; height: 9px; }
-  .cmd-req { position: static; width: auto; height: auto; margin-left: auto; overflow: visible; clip-path: none; white-space: normal; text-align: right; color: var(--text-3); font: 11.5px var(--sans); }
   .preview-list > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .pane-bar { flex-wrap: wrap; }
   .pane-meta { flex: 1 1 0; min-width: 0; }
@@ -891,6 +904,9 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   .icon-btn { width: 44px; height: 44px; }
   .cmd-star { width: 44px; height: 44px !important; min-height: 44px !important; }
   .picker-clear { width: 44px; height: 44px; min-height: 44px !important; right: 0; }
+  /* .icon-btn is 44px here, so the asset rows give its column the same width. */
+  .mesa .asset-list li { grid-template-columns: 8px 54px minmax(0, 1fr) 44px; height: 44px; min-height: 44px; }
+  .mesa .asset-list li[data-market="TD"] { grid-template-columns: 8px 132px minmax(0, 1fr) 44px; }
   .stock-picker input { padding-right: 52px; height: 44px; font-size: 16px; }
   .picker-kbd { display: none; }
   .pane-bar { min-height: 44px; }
@@ -1058,24 +1074,27 @@ button.primary kbd, .button-link.primary kbd { border-color: color-mix(in srgb, 
 }
 
 .table-mobile-sort { display: none; }
-/* Phones: dense key-value tables stack into one card per row. True matrices keep their scroll container. */
+/* Phones: dense key-value tables (four or more columns) stack into one card per row. Narrow tables and
+   true matrices keep their rows; the label sits above the value so a ▲/▼ glyph stays beside its number. */
 @media (max-width: 640px) {
+  /* Section metadata reads in full on its own line instead of truncating beside the title. */
+  .pane-meta { order: 1; flex-basis: 100%; padding-bottom: 8px; white-space: normal; }
   .table-mobile-sort { display: flex; align-items: end; gap: 8px; padding: 6px 0 8px; }
   .table-mobile-sort label { flex: 1 1 auto; min-width: 0; }
   .table-mobile-sort button { flex: none; height: 44px; min-height: 44px; padding: 0 12px; }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) { display: block; width: 100%; }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) thead { display: none; }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody { display: grid; gap: 8px; }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--pane); }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody th { position: static; left: auto; z-index: auto; grid-column: 1 / -1; height: auto; padding: 0 0 6px; border-right: 0; border-bottom: 1px solid var(--border-subtle); background: transparent; white-space: normal; font: 600 13px/1.3 var(--sans); }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody td { display: grid; gap: 2px; height: auto; padding: 0; border: 0; background: transparent; text-align: left; white-space: normal; }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody td::before { content: attr(data-label); color: var(--text-3); font: 500 11px/1.3 var(--sans); letter-spacing: 0; }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody td.num { text-align: left; }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody td.ell { max-width: none; white-space: normal; }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody td.row-tools { display: flex; grid-column: 1 / -1; gap: 8px; width: auto; justify-content: flex-start; }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody tr:hover > * { background: transparent; }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody tr[aria-selected="true"] { background: var(--brand-tint); }
-  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]) tbody tr[aria-selected="true"] > * { background: transparent; }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) { display: block; width: 100%; }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) thead { display: none; }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody { display: grid; gap: 8px; }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--pane); }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody th { position: static; left: auto; z-index: auto; grid-column: 1 / -1; height: auto; padding: 0 0 6px; border-right: 0; border-bottom: 1px solid var(--border-subtle); background: transparent; white-space: normal; font: 600 13px/1.3 var(--sans); }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody td { display: block; height: auto; padding: 0; border: 0; background: transparent; text-align: left; white-space: normal; }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody td::before { content: attr(data-label); display: block; margin-bottom: 2px; color: var(--text-3); font: 500 11px/1.3 var(--sans); letter-spacing: 0; }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody td.num { text-align: left; }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody td.ell { max-width: none; white-space: normal; }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody td.row-tools { display: flex; grid-column: 1 / -1; gap: 8px; width: auto; justify-content: flex-start; }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody tr:hover > * { background: transparent; }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody tr[aria-selected="true"] { background: var(--brand-tint); }
+  .grid:not(.heat):not(.is-matrix):not(.is-quick):not(.macro):not(.scr-grid):has(tbody td[data-label]):has(tbody tr > :nth-child(4)) tbody tr[aria-selected="true"] > * { background: transparent; }
 }
 
 /* Keep command keys visible wherever the navigation has space. */

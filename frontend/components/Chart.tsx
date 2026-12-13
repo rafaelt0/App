@@ -195,6 +195,8 @@ export default function Chart({ figure, title, height: fixedHeight }: { figure: 
       const family = getComputedStyle(element).fontFamily;
       const plotConfig: Partial<Plotly.Config> = {
         responsive: false, displaylogo: false, scrollZoom: false,
+        // Touch drags scroll the page (dragmode is off), and a tap-revealed toolbar would sit on the legend.
+        ...(coarse ? { displayModeBar: false } : {}),
         locale: "pt-BR",
         locales: {
           "pt-BR": {

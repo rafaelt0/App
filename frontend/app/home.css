@@ -285,6 +285,8 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
   .monitor.is-quick .tk { min-width: 0; overflow-wrap: anywhere; }
   .quick-identity { display: block; color: var(--text-3); font: 400 11.5px/1.35 var(--sans); white-space: normal; overflow-wrap: anywhere; }
   .monitor.is-quick td.num { white-space: normal; overflow-wrap: anywhere; }
+  /* The pane foot already says "Cotações com atraso · Yahoo Finance"; each row keeps its date, and the name stays for screen readers. */
+  .price-source-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 
 @media (min-width: 1800px) {
