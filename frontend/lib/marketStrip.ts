@@ -18,8 +18,9 @@ export function createStripLoader(fetchStrip: (manual: boolean) => Promise<Strip
     try {
       const strip = await fetchStrip(isManual);
       if (id !== latest) return;
-      const sameSnapshot = !isManual && state.strip && strip.updated_at === state.strip.updated_at;
-      set({ strip, error: sameSnapshot ? state.error : null });
+      const sameSnapshot = state.strip && strip.updated_at === state.strip.updated_at;
+      const keepWarning = !isManual && (strip.stale || sameSnapshot);
+      set({ strip, error: keepWarning ? state.error : null });
     } catch (reason) {
       if (id !== latest) return;
       const networkError = reason instanceof TypeError || reason instanceof SyntaxError;

@@ -101,3 +101,13 @@ test("a cached automatic response does not dismiss a manual failure", async () =
   const next = loader.load(); calls[3].resolve(strip("10:05")); await next;
   assert.equal(last().error, null);
 });
+
+test("a stale first snapshot keeps the warning after an early manual failure", async () => {
+  const { calls, loader, last } = harness();
+  const initial = loader.load();
+  const manual = loader.refresh(); calls[1].reject(new Error("Falha.")); await manual;
+  calls[0].resolve(strip("10:00")); await initial;
+  const cached = loader.load(); calls[2].resolve(strip("10:00", { stale: true })); await cached;
+  assert.equal(last().error, "Falha.");
+  assert.equal(last().strip?.updated_at, "10:00");
+});

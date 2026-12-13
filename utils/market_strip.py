@@ -346,12 +346,10 @@ class StripUnavailable(RuntimeError):
 
 
 class _Sources:
-    """Calls the strip's cached providers. With ``fetched_after`` set, only data
-    fetched after that instant answers, and ``fresh`` records whether any did."""
+    """Collect provider metadata for a single group of displayed rows."""
 
     def __init__(self, fetched_after=None):
         self.fetched_after = fetched_after
-        self.fresh = False
         self.macro_meta = []
 
     def call_with_meta(self, function, *args):
@@ -362,8 +360,6 @@ class _Sources:
                            else reader(*args, fetched_after=self.fetched_after))
         else:
             value, meta = function(*args), _snapshot_metadata(function, *args)
-        if not meta["error"]:
-            self.fresh = True
         return value, meta
 
     def __call__(self, function, *args):
@@ -424,14 +420,16 @@ MACRO = (
 )
 
 
-def _macro(entry, today, sources):
+def _macro(entry, today, fetched_after):
+    sources = _Sources(fetched_after)
     builder, labels = entry
     try:
         items = builder(today, sources)
     except Exception:
         logger.warning("%s unavailable for the market strip", ", ".join(labels), exc_info=True)
         items = [None] * len(labels)
-    return items, [label for label, item in zip(labels, items) if item is None]
+    missing = [label for label, item in zip(labels, items) if item is None]
+    return items, missing, sources.macro_meta if any(items) else []
 
 
 def _snapshot_metadata(function, *args):
@@ -482,19 +480,22 @@ def market_strip(refresh=False):
     when every source fails, ``StripUnavailable`` is raised.
     """
     today = datetime.date.today()
-    sources = _Sources(time.monotonic() if refresh else None)
+    fetched_after = time.monotonic() if refresh else None
     with ThreadPoolExecutor(max_workers=len(MACRO) + 1) as pool:
-        quotes = pool.submit(_quotes, sources)
-        macro = list(pool.map(lambda entry: _macro(entry, today, sources), MACRO))
+        quotes = pool.submit(_quotes, _Sources(fetched_after))
+        macro = list(pool.map(lambda entry: _macro(entry, today, fetched_after), MACRO))
         raw_quotes = quotes.result()
         if len(raw_quotes) == 3:
             quote_items, missing, quote_meta = raw_quotes
         else:
             quote_items, missing = raw_quotes
             quote_meta = None
-    items = quote_items + [item for built, _ in macro for item in built if item is not None]
-    missing = missing + [label for _, labels in macro for label in labels]
-    if refresh and (not sources.fresh or not items):
-        raise StripUnavailable("Nenhuma fonte do painel respondeu.")
-    updated_at, stale = _freshness(sources.macro_meta, quote_meta=quote_meta)
+    items = quote_items + [item for built, _, _ in macro for item in built if item is not None]
+    missing = missing + [label for _, labels, _ in macro for label in labels]
+    macro_meta = [meta for _, _, group in macro for meta in group]
+    if refresh:
+        displayed = macro_meta + ([quote_meta] if quote_items and quote_meta else [])
+        if not any(not meta["error"] and not meta["stale"] for meta in displayed):
+            raise StripUnavailable("Nenhum indicador pôde ser atualizado.")
+    updated_at, stale = _freshness(macro_meta, quote_meta=quote_meta)
     return {"items": items, "missing": missing, "updated_at": updated_at, "stale": stale}

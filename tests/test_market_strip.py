@@ -496,3 +496,13 @@ def test_strip_uses_metadata_from_returned_rows_even_if_cache_changes(monkeypatc
     series.freshness = lambda *args: meta(11)
     _strip_providers(monkeypatch, offline, macro=series)
     assert market_strip.market_strip()["updated_at"] == meta(10)["fetched_at"]
+
+
+def test_unusable_focus_input_alone_cannot_make_refresh_successful(monkeypatch):
+    calls = []
+    _cached_providers(monkeypatch, calls, failing=SOURCES - {"focus12"})
+    market_strip.market_strip()
+    market_strip.get_macro_series.clear()
+    with pytest.raises(market_strip.StripUnavailable):
+        market_strip.market_strip(refresh=True)
+    assert calls.count("focus12") == 2
