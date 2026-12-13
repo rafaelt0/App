@@ -1,0 +1,58 @@
+"use client";
+
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { jumpByLetter, moveIndex } from "../lib/listSelect";
+
+type Option = { value: string; label: string };
+
+/** Self-drawn single-select list: the native popup does not show long lists in some Chromium/Wayland setups. */
+export default function ListSelect({ label, value, options, onChange }: { label: string; value: string; options: Option[]; onChange: (value: string) => void }) {
+  const id = useId();
+  const root = useRef<HTMLSpanElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const selected = Math.max(0, options.findIndex(option => option.value === value));
+  const [active, setActive] = useState(selected);
+  const optionId = (index: number) => `${id}-${index}`;
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+
+  const signature = options.map(option => option.value).join("\n");
+  useEffect(() => { setOpen(false); }, [signature]);
+  useEffect(() => { if (open) document.getElementById(optionId(active))?.scrollIntoView({ block: "nearest" }); });
+
+  const show = () => { setActive(selected); setOpen(true); };
+  const pick = (index: number) => { setOpen(false); button.current?.focus(); if (options[index] && options[index].value !== value) onChange(options[index].value); };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const { key } = event;
+    if (!open) {
+      if (key === "Enter" || key === " " || key === "ArrowDown" || key === "ArrowUp") { event.preventDefault(); show(); }
+      return;
+    }
+    if (key === "Escape") { event.preventDefault(); setOpen(false); }
+    else if (key === "Tab") setOpen(false);
+    else if (key === "Enter" || key === " ") { event.preventDefault(); pick(active); }
+    else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) { event.preventDefault(); setActive(moveIndex(active, key, options.length)); }
+    else if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); setActive(jumpByLetter(options.map(option => option.label), active, key)); }
+  };
+
+  return <span className="list-select" ref={root}>
+    <span className="list-select-label">{label}</span>
+    <button ref={button} type="button" role="combobox" aria-haspopup="listbox" aria-expanded={open} aria-label={label} aria-controls={open ? `${id}-list` : undefined}
+      aria-activedescendant={open ? optionId(active) : undefined} onClick={() => (open ? setOpen(false) : show())} onKeyDown={onKeyDown}>
+      <span>{options[selected]?.label}</span>
+    </button>
+    {open && <ul id={`${id}-list`} role="listbox" aria-label={label}>
+      {options.map((option, index) => <li key={option.value} id={optionId(index)} role="option" aria-selected={index === selected}
+        data-active={index === active || undefined} onPointerEnter={() => setActive(index)} onClick={() => pick(index)}>
+        <span className="list-select-check" aria-hidden="true">{index === selected ? "✓" : ""}</span>{option.label}
+      </li>)}
+    </ul>}
+  </span>;
+}
