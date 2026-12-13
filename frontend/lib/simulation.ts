@@ -30,10 +30,10 @@ export interface CalibrationPeriod {
 }
 export interface SimulationResult {
   id: string;
-  portfolio_id: string;
+  portfolio_id: string | null;
   revision: number;
   mode: string;
-  inputs: SimulationInputs & { revision: number; portfolio_id: string };
+  inputs: SimulationInputs & { revision: number; portfolio_id: string | null };
   allocation: { ticker: string; weight: number }[];
   calibration: CalibrationPeriod & { window: CalibrationWindow; sensitivity: (CalibrationPeriod & { years: number })[] };
   stats: {

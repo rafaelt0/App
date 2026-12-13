@@ -19,7 +19,7 @@ export interface NewsTone {
   mean: number | null; covered_share: number | null; contribution: number | null;
 }
 export interface NewsSnapshot {
-  id: string; revision: number; portfolio_id: string; tickers: string[]; weights: Record<string, number>;
+  id: string; revision: number; portfolio_id: string | null; tickers: string[]; weights: Record<string, number>;
   as_of: string; window_days: number; max_per_ticker: number;
   feeds: {ticker: string; ok: boolean; recent_count: number; modeled?: boolean}[];
   articles: NewsArticle[];

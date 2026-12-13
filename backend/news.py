@@ -1,4 +1,4 @@
-"""Market headlines and portfolio-bound analysis; provider work is POST-only."""
+"""Market headlines and selection-based analysis; provider work is POST-only."""
 import datetime as dt
 import hashlib
 import logging
@@ -16,7 +16,8 @@ import requests
 from fastapi import APIRouter, HTTPException, Request
 
 from backend.serialization import StrictModel, clean_json, figure
-from backend.state import begin, publish, require_portfolio, session
+from backend.portfolio import analysis_selection
+from backend.state import begin, publish, session
 from utils import http_client
 from utils.assets import is_synthetic_fixed_income
 from utils.cache import cache_data
@@ -456,10 +457,11 @@ def analyze_portfolio(ctx, portfolio):
 
 def _command(request, body, refresh):
     ctx = session(request)
-    portfolio = require_portfolio(ctx, returns=False)
-    if body.portfolio_id is not None and body.portfolio_id != portfolio.id:
-        raise HTTPException(409, "O portfólio mudou; carregue novamente as notícias.")
-    generation = begin(ctx, "news", body.revision)
+    with ctx.lock:
+        portfolio = analysis_selection(ctx, "news")
+        if ("portfolio_id" in body.model_fields_set and body.portfolio_id != portfolio.id):
+            raise HTTPException(409, "A seleção mudou. Carregue novamente as notícias.")
+        generation = begin(ctx, "news", body.revision)
     if refresh:
         # Preserve existing process-shared refresh scope and one-hour sentiment cache.
         _fetch_brazilian_news.clear()

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useApp } from "../../components/AppProvider";
 import Chart from "../../components/Chart";
 import { CapitalInput } from "../../components/CapitalInput";
-import { ElapsedLoading, PortfolioRequired } from "../../components/PortfolioParts";
+import { AnalysisAssets, ElapsedLoading } from "../../components/PortfolioParts";
 import { ExportButton, formatValue, Idle, Loading, Metrics, Notice, Pane, StaleBar, Table, useMedia } from "../../components/ui";
 import { SimulationPreview } from "../../components/Examples";
 import { tickerColor } from "../../components/Shell";
@@ -36,7 +36,7 @@ const number = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
 const yearsLabel = (years: number) => `${number.format(years)} ${years === 1 ? "ano" : "anos"}`;
 
 export default function SimulationPage() {
-  const { session, loading, error: sessionError, refreshSession } = useApp();
+  const { session, loading, selectionPending, error: sessionError, refreshSession } = useApp();
   // The provider keeps `session` across routes, so a return visit rehydrates the last run synchronously.
   const [cachedSnapshot] = useState(() => session ? getRevisionCache<SimulationSnapshot>(SIMULATION_CACHE_KEY, session.revision) : undefined);
   const [portfolio, setPortfolio] = useState<SimulationPortfolio | null>(cachedSnapshot?.portfolio ?? null);
@@ -47,7 +47,6 @@ export default function SimulationPage() {
   const [preparing, setPreparing] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [restoreFailed, setRestoreFailed] = useState(false);
   const [restoredNotice, setRestoredNotice] = useState(cachedSnapshot?.restoredNotice ?? false);
   const [sample, setSample] = useState<Sample | null>(cachedSnapshot?.sample ?? null);
   const [canReloadPortfolio, setCanReloadPortfolio] = useState(false);
@@ -56,26 +55,23 @@ export default function SimulationPage() {
   const [foldParams, setFoldParams] = useState(cachedSnapshot?.foldParams ?? false);
   const narrow = useMedia("(max-width: 900px)");
   const generation = useRef(0);
-  const restoreRequest = useRef<{ revision: number; promise: Promise<unknown> } | null>(null);
   const activeRevision = useRef(session?.revision);
   activeRevision.current = session?.revision;
   const contextRevision = session?.revision;
   const contextPortfolioId = session?.portfolio_id ?? null;
-  const returnReady = session?.simulation_ready ?? false;
+  const hasSelection = !!session?.selection.length;
   const restoredContext = session?.restored ?? false;
-  const portfolioReady = session?.portfolio_ready ?? false;
-  const hasPortfolioContext = returnReady || portfolioReady || restoredContext;
   const refreshSessionRef = useRef(refreshSession);
   refreshSessionRef.current = refreshSession;
 
   useEffect(() => {
-    if (loading || contextRevision === undefined) return;
+    if (loading || selectionPending || contextRevision === undefined) return;
     const token = ++generation.current;
     const revision = contextRevision;
     let cancelled = false;
     // Same session revision means the server owns the same portfolio and last run: keep the cached screen.
     const cached = reloadKey === 0 ? getRevisionCache<SimulationSnapshot>(SIMULATION_CACHE_KEY, revision) : undefined;
-    if (hasPortfolioContext && cached && cached.portfolio.id === contextPortfolioId && cached.portfolio.revision === revision) {
+    if (hasSelection && cached && cached.portfolio.id === contextPortfolioId && cached.portfolio.revision === revision) {
       setPreparing(false);
       setRunning(false);
       setError(null);
@@ -85,10 +81,8 @@ export default function SimulationPage() {
     setResult(null);
     setError(null);
     setCanReloadPortfolio(false);
-    setRestoreFailed(false);
     setRunning(false);
-    if (!hasPortfolioContext) {
-      restoreRequest.current = null;
+    if (!hasSelection) {
       setPreparing(false);
       setRestoredNotice(false);
       setSample(null);
@@ -97,37 +91,34 @@ export default function SimulationPage() {
     setPreparing(true);
     async function prepare() {
       try {
-        if (!returnReady && (restoredContext || portfolioReady)) {
-          if (restoreRequest.current?.revision !== revision) {
-            restoreRequest.current = { revision, promise: api("/api/portfolio/restore", { target: "simulation", revision }) };
-          }
-          await restoreRequest.current.promise;
-          if (cancelled || activeRevision.current !== revision || token !== generation.current) return;
-          await refreshSessionRef.current();
-          return;
-        }
         // Reads only: the owned analysis and last run for this selection are shown, never recalculated.
         const [snapshot, analysis, run] = await Promise.all([
-          api<SimulationPortfolio>("/api/portfolio"),
-          api<PortfolioResult | null>("/api/portfolio/current"),
+          api<SimulationPortfolio>("/api/simulation/context"),
+          contextPortfolioId ? api<PortfolioResult | null>("/api/portfolio/current") : null,
           api<SimulationResult | null>("/api/simulation/current"),
         ]);
         if (cancelled || activeRevision.current !== revision || token !== generation.current) return;
         if (snapshot.revision !== revision || snapshot.id !== contextPortfolioId) {
           await refreshSessionRef.current();
           if (!cancelled && token === generation.current) {
-            setError("O contexto da carteira mudou. Atualize a carteira para continuar.");
+            setError("A seleção mudou. Atualize os ativos para continuar.");
             setCanReloadPortfolio(true);
           }
           return;
         }
-        const restoredInputs = run ? { calibration: run.inputs.calibration, simulations: run.inputs.simulations, initial_capital: run.inputs.initial_capital, years: run.inputs.years } : inputs;
+        const restoredInputs: SimulationInputs = run ? {
+          calibration: run.inputs.calibration, simulations: run.inputs.simulations,
+          initial_capital: run.inputs.initial_capital, years: run.inputs.years,
+        } : { ...inputs };
+        if (!snapshot.simulation_ready && restoredInputs.calibration === "portfolio") {
+          restoredInputs.calibration = 2;
+        }
         const shownCount = run ? Math.min(10, run.inputs.simulations) : displayCount;
         setPortfolio(snapshot);
         setSample(analysis?.sample ?? null);
-        setRestoredNotice(analysis?.restored === true);
+        setRestoredNotice(restoredContext || analysis?.restored === true);
+        if (reloadKey === 0 || !run) setInputs(restoredInputs);
         if (run) {
-          if (reloadKey === 0) setInputs(restoredInputs);
           setResult(run);
           setFoldParams(true);
           setDisplayCount(shownCount);
@@ -135,14 +126,13 @@ export default function SimulationPage() {
         }
         if (reloadKey === 0) {
           setRevisionCache(SIMULATION_CACHE_KEY, revision, {
-            portfolio: snapshot, sample: analysis?.sample ?? null, restoredNotice: analysis?.restored === true,
+            portfolio: snapshot, sample: analysis?.sample ?? null, restoredNotice: restoredContext || analysis?.restored === true,
             result: run, inputs: restoredInputs, displayCount: shownCount, displayDraft: String(shownCount), foldParams: !!run,
           });
         }
       } catch (cause) {
         if (!cancelled && activeRevision.current === revision && token === generation.current) {
           setError(cause instanceof Error ? cause.message : String(cause));
-          setRestoreFailed(!returnReady && (restoredContext || portfolioReady));
           setCanReloadPortfolio(true);
         }
       } finally {
@@ -151,14 +141,12 @@ export default function SimulationPage() {
     }
     void prepare();
     return () => { cancelled = true; };
-    // Session readiness, not result or form state, controls portfolio restoration.
-  }, [loading, contextRevision, contextPortfolioId, hasPortfolioContext, returnReady, portfolioReady, restoredContext, reloadKey]);
+  }, [loading, contextRevision, contextPortfolioId, hasSelection, selectionPending, restoredContext, reloadKey]);
 
   async function reloadPortfolio() {
     setReloadingPortfolio(true);
     try {
       await refreshSession();
-      restoreRequest.current = null;
       setReloadKey(key => key + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -168,7 +156,7 @@ export default function SimulationPage() {
   }
 
   async function runSimulation() {
-    if (!session || !portfolio?.id || !ready || !inputsValid || reloadingPortfolio) return;
+    if (!session || !portfolio || !ready || !inputsValid || reloadingPortfolio) return;
     const token = ++generation.current;
     const revision = session.revision;
     const portfolioId = portfolio.id;
@@ -207,7 +195,7 @@ export default function SimulationPage() {
 
   // The last run stays visible for the same portfolio; changed parameters mark it as outdated instead of hiding it.
   const sameContext = !!result && !!session && result.revision === session.revision && result.portfolio_id === portfolio?.id;
-  const visible = sameContext ? result : null;
+  const visible = sameContext && !selectionPending && portfolio?.id === contextPortfolioId ? result : null;
   const stale = !!visible && !sameInputs(inputs, visible.inputs);
   const simulationsValid = Number.isInteger(inputs.simulations) && inputs.simulations >= 10 && inputs.simulations <= 3000;
   const capitalValid = Number.isFinite(inputs.initial_capital) && inputs.initial_capital >= 100;
@@ -216,7 +204,7 @@ export default function SimulationPage() {
   const calibrationText = inputs.calibration === "portfolio" ? "histórico do portfólio" : `últimos ${inputs.calibration} anos até hoje`;
   // Memoized like the fan and histogram: typing elsewhere never hands Plotly a new figure object and remounts the chart.
   const individualFigure = useMemo(() => visible ? polishFigure(displayedTrajectories(visible.charts.individual, displayCount), "individual") : null, [visible, displayCount]);
-  const ready = hasPortfolioContext && !!portfolio?.id && portfolio.simulation_ready && portfolio.id === contextPortfolioId && portfolio.revision === contextRevision;
+  const ready = hasSelection && !selectionPending && !!portfolio && portfolio.id === contextPortfolioId && portfolio.revision === contextRevision;
   const rawWeights = portfolio ? portfolio.tickers.map(ticker => ({ ticker, weight: portfolio.weights[ticker] })) : [];
   const total = rawWeights.reduce((sum, row) => sum + row.weight, 0);
   const allocation = visible?.allocation ?? rawWeights.map(row => ({ ticker: row.ticker, weight: row.weight / total }));
@@ -230,38 +218,31 @@ export default function SimulationPage() {
     <span className="param-hint" id={`sim-help-${id}`}>{help}</span>
     {!valid && <span className="field-error" id={`sim-error-${id}`}>{error}</span>}
   </label>;
-  const allocationList = <ul className="weights" aria-label="Pesos da carteira na simulação">{allocation.map(row => <li key={row.ticker}>
+  const allocationList = <ul className="weights" aria-label="Pesos dos ativos na simulação">{allocation.map(row => <li key={row.ticker}>
     <i className="swatch" style={{ background: tickerColor(Math.max(0, session?.selection.indexOf(row.ticker) ?? 0)) }} aria-hidden="true" /><b>{row.ticker}</b>
     <span className="weights-track" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(1, row.weight)) * 100}%` }} /></span>
     <span className="weights-value">{percent.format(row.weight)}</span>
   </li>)}</ul>;
-  const canRetryRestore = hasPortfolioContext && restoreFailed;
   const notes = <>
     {sessionError && <Notice tone="negative">{sessionError}</Notice>}
     {error && <Notice tone="negative">{error}{canReloadPortfolio && <button type="button" disabled={reloadingPortfolio} onClick={() => void reloadPortfolio()}>
-      {reloadingPortfolio ? "Atualizando carteira…" : canRetryRestore ? "Tentar carregar novamente" : "Atualizar carteira"}
+      {reloadingPortfolio ? "Atualizando seleção…" : "Atualizar seleção"}
     </button>}</Notice>}
   </>;
 
-  if (loading || (hasPortfolioContext && preparing)) return <div className="desk">{notes}<Loading>Restaurando contexto da carteira…</Loading></div>;
+  if (loading) return <div className="desk">{notes}<Loading>Carregando ativos…</Loading></div>;
   const preview = <details className="disclosure" open><summary>Prévia da simulação</summary>
     <div className="board is-preview"><SimulationPreview /></div>
   </details>;
-  if (!ready) return <>
-    {notes}
-    <PortfolioRequired count={session?.selection.length ?? 0} feature="simular cenários"
-      allowSetup={contextRevision !== undefined && !hasPortfolioContext}
-      title={canRetryRestore ? "Não foi possível carregar o histórico da carteira" : undefined}>
-      {preview}
-    </PortfolioRequired>
-  </>;
-
   // Keep the compact setup header above results.
   const folded = foldParams && (!!visible || running);
   const recap = `${yearsLabel(inputs.years)} · ${number.format(inputs.simulations)} trajetórias · ${formatValue(inputs.initial_capital, "money", 2)}`;
   return <div className="desk desk-split">
     <Pane icon="settings" title="Cenário da simulação" className="pane-params" meta={folded && narrow ? recap : portfolio?.mode ?? undefined} narrowCollapsed={folded}>
-      {restoredNotice && <Notice>Carteira salva restaurada. Confira ativos e pesos antes de rodar.</Notice>}
+      <AnalysisAssets disabled={running} />
+      {!hasSelection && <p className="param-hint">Escolha um ou mais ativos para simular cenários.</p>}
+      {preparing && <Loading>Carregando pesos…</Loading>}
+      {ready && restoredNotice && <Notice>Carteira salva restaurada. Confira ativos e pesos antes de rodar.</Notice>}
       <form className="param-group param-fields" onSubmit={submit} aria-busy={running} noValidate>
         <h3 className="pane-sub">Escolha um cenário</h3>
         <div className="presets" role="group" aria-label="Cenários prontos">
@@ -275,19 +256,19 @@ export default function SimulationPage() {
         <CapitalInput label="Capital inicial" value={inputs.initial_capital} disabled={running} help="Mínimo de R$ 100." error={capitalValid ? undefined : "Informe um valor de pelo menos R$ 100."} onChange={value => setInputs(current => ({ ...current, initial_capital: value }))} />
         {field("y", "Horizonte (anos)", yearsValid, "Entre 1 e 10 anos.", "Use um número inteiro entre 1 e 10 anos.", inputs.years, value => setInputs(current => ({ ...current, years: value })), { min: 1, max: 10 })}
         <label>Histórico de referência
-          <select disabled={running} aria-describedby="sim-help-w" value={String(inputs.calibration)} onChange={event => setInputs(current => ({ ...current, calibration: (event.target.value === "portfolio" ? "portfolio" : Number(event.target.value)) as CalibrationWindow }))}>
-            <option value="portfolio">Histórico do Portfólio</option><option value="2">2 Anos</option><option value="3">3 Anos</option><option value="5">5 Anos</option>
+          <select disabled={running} aria-describedby="sim-help-w" value={String(!portfolio?.simulation_ready && inputs.calibration === "portfolio" ? 2 : inputs.calibration)} onChange={event => setInputs(current => ({ ...current, calibration: (event.target.value === "portfolio" ? "portfolio" : Number(event.target.value)) as CalibrationWindow }))}>
+            {portfolio?.simulation_ready && <option value="portfolio">Histórico do Portfólio</option>}<option value="2">2 Anos</option><option value="3">3 Anos</option><option value="5">5 Anos</option>
           </select>
           <span className="param-hint" id="sim-help-w">Histórico usado para estimar retornos e risco.</span>
         </label>
-        <div className="param-run"><button type="submit" className="primary" disabled={running || reloadingPortfolio || !inputsValid}>{running ? "Simulando…" : "Simular carteira"}</button></div>
+        <div className="param-run"><button type="submit" className="primary" disabled={!ready || running || reloadingPortfolio || !inputsValid}>{running ? "Simulando…" : "Simular"}</button></div>
       </form>
-      <details className="disclosure"><summary>Carteira usada · {allocation.length} ativos</summary><div>
+      {ready && <details className="disclosure"><summary>Ativos e pesos · {allocation.length}</summary><div>
         {sample && <p className="param-hint">Calibração: {calibrationText}. Histórico: {periodLabel(sample)} ({number.format(sample.count)} retornos diários).</p>}
         {allocationList}
-        <p className="param-hint">Pesos normalizados da carteira carregada; peso zero permanece zerado.</p>
-        <Link href="/portfolio">Editar carteira →</Link>
-      </div></details>
+        {portfolio.id && <><p className="param-hint">Pesos normalizados da carteira carregada; peso zero permanece zerado.</p>
+        <Link href="/portfolio">Editar carteira →</Link></>}
+      </div></details>}
       <details className="disclosure"><summary>Premissas e calibração</summary><div><p>A janela de calibração não altera os pesos. Janelas maiores podem reduzir o erro-padrão estimado, mas incluem regimes mais antigos.</p><p>O horizonte é independente da janela: 252 dias úteis por ano, até 10 anos. As datas simuladas incluem dias de semana, não o calendário de feriados da B3.</p></div></details>
     </Pane>
     <div className={`board${visible ? "" : " is-preview"}`}>
@@ -297,7 +278,7 @@ export default function SimulationPage() {
         {visible?.warnings.map(warning => <Notice key={warning} tone="warning"><strong>Atenção: </strong>{warning}</Notice>)}
       </div>}
       {!visible && <Pane icon="results" title="Resultado da simulação" className="span-12">
-        {running ? <ElapsedLoading>Calculando os cenários da carteira…</ElapsedLoading> : <>
+        {running ? <ElapsedLoading>Calculando os cenários…</ElapsedLoading> : <>
           <Idle>Veja aqui os possíveis valores futuros e a probabilidade de ganho depois de simular.</Idle>
           {preview}
         </>}
@@ -366,7 +347,7 @@ export default function SimulationPage() {
             <Table caption="Comparação de modelos" rowKey="model" columns={[{ key: "model", label: "Modelo" }, { key: "p5", label: "Final P5", unit: "money" }, { key: "p95", label: "Final P95", unit: "money" }, { key: "gain_probability", label: "Ganho s/ capital", unit: "fraction", digits: 1 }]} rows={visible.comparison} />
             <p className="pane-foot">O modelo normal usa retornos log diários correlacionados. A reamostragem sorteia dias históricos inteiros (preserva choques simultâneos), mas não cria crises ausentes nem preserva sequências de volatilidade. A diferença indica sensibilidade às hipóteses, não incerteza coberta pelas faixas.</p>
           </Pane>
-          <div className="span-12 board-foot"><p>Próximo <Link href="/noticias"><kbd>F4</kbd> Notícias</Link> lê o tom das notícias dos ativos da carteira.</p></div>
+          <div className="span-12 board-foot"><p>Próximo <Link href="/noticias"><kbd>F4</kbd> Notícias</Link> lê o tom das notícias dos ativos selecionados.</p></div>
         </div>
       </div>}
     </div>

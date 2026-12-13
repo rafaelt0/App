@@ -1,60 +1,37 @@
 import { Icon } from "./Icon";
-import Link from "next/link";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { MAX_SELECTION, SELECTION_FULL_MESSAGE, useApp, type SelectionUpdate } from "./AppProvider";
 import StockPicker from "./StockPicker";
 import { formatValue, Loading, Notice, ScrollX } from "./ui";
 import { tickerColor } from "./Shell";
-import { api } from "../lib/api";
 import type { PortfolioResult } from "../lib/portfolio";
 import { period } from "../lib/portfolio";
 
 const months = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
 
-function PortfolioSetup() {
-  const { session, stocks, setSelection, refreshSession } = useApp();
-  const [pending, setPending] = useState<"selection" | "analysis" | null>(null);
+export function AnalysisAssets({ disabled = false }: { disabled?: boolean }) {
+  const { session, stocks, setSelection, selectionPending } = useApp();
   const [error, setError] = useState<string | null>(null);
-  const inFlight = useRef(false);
   if (!session) return null;
-  const { selection, revision } = session;
+  const { selection } = session;
+  const pending = disabled || selectionPending;
   const full = selection.length >= MAX_SELECTION;
   const stockByTicker = new Map(stocks.map(stock => [stock.ticker, stock]));
 
-  async function run(kind: "selection" | "analysis", action: () => Promise<unknown>) {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setPending(kind);
+  async function changeSelection(update: SelectionUpdate) {
     setError(null);
     try {
-      await action();
+      await setSelection(update);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-      // Resync if another page changed the selection or the calculation already published.
-      await refreshSession().catch(() => {});
-    } finally {
-      inFlight.current = false;
-      setPending(null);
     }
-  }
-
-  function changeSelection(update: SelectionUpdate) {
-    void run("selection", () => setSelection(update));
-  }
-
-  function calculate() {
-    if (selection.length < 2) return;
-    void run("analysis", async () => {
-      await api("/api/portfolio/analyze", { tickers: selection, revision, save: false });
-      await refreshSession();
-    });
   }
 
   return <div className="portfolio-setup">
     <StockPicker
       selection={selection}
       action="Adicionar"
-      disabled={!!pending}
+      disabled={pending}
       onChoose={ticker => changeSelection(current => {
         if (current.includes(ticker)) return [...current];
         if (current.length >= MAX_SELECTION) throw new Error(SELECTION_FULL_MESSAGE);
@@ -69,44 +46,21 @@ function PortfolioSetup() {
         return next;
       })}
     />
-    {selection.length > 0 && <ul className="asset-list" aria-label="Ativos da carteira">
+    {selection.length > 0 && <ul className="asset-list" aria-label="Ativos selecionados">
       {selection.map((ticker, index) => {
         const stock = stockByTicker.get(ticker);
         return <li key={ticker}>
           <i className="swatch" style={{ background: tickerColor(index) }} aria-hidden="true" />
           <b>{ticker}</b><span>{stock?.company ?? "Nome indisponível"}</span>
-          <button type="button" className="icon-btn" disabled={!!pending} aria-label={`Remover ${ticker}`}
+          <button type="button" className="icon-btn" disabled={pending} aria-label={`Remover ${ticker}`}
             onClick={() => changeSelection(current => current.filter(item => item !== ticker))}><Icon name="close" size={14} /></button>
         </li>;
       })}
     </ul>}
     {full && <p className="param-hint">Remova um ativo para adicionar outro.</p>}
-    <div className="flow-links">
-      <button type="button" className="primary" disabled={!!pending || selection.length < 2} onClick={calculate}>
-        {pending === "analysis" ? "Calculando…" : "Calcular carteira"}
-      </button>
-      <Link className="button-link" href="/portfolio">Personalizar na Carteira <span aria-hidden="true">→</span></Link>
-    </div>
-    <p className="param-hint">Cálculo com a estratégia de mínima volatilidade e dois anos de histórico. Este cálculo não altera a carteira salva.</p>
-    {pending === "selection" && <Loading>Atualizando a seleção…</Loading>}
-    {pending === "analysis" && <ElapsedLoading>Baixando cotações e calculando a carteira…</ElapsedLoading>}
+    {selectionPending && <Loading>Atualizando a seleção…</Loading>}
     {error && <Notice tone="negative">{error}</Notice>}
   </div>;
-}
-
-export function PortfolioRequired({ count, feature, title = "Calcule uma carteira primeiro", allowSetup = false, children }: { count: number; feature: string; title?: string; allowSetup?: boolean; children?: ReactNode }) {
-  return <section className="workspace-start">
-    <div className="workspace-start-card">
-      <div className="workspace-start-head">
-        <h2>{title}</h2>
-        <p>{count === 0 ? `Adicione pelo menos dois ativos e calcule a carteira para ${feature}.`
-          : count === 1 ? `Adicione mais um ativo e calcule a carteira para ${feature}.`
-          : `Calcule a carteira com os ativos já selecionados para ${feature}.`}</p>
-      </div>
-      {allowSetup ? <PortfolioSetup /> : <Link className="button-link primary" href="/portfolio">{count >= 2 ? "Configurar carteira" : "Escolher ativos da carteira"} <span aria-hidden="true">→</span></Link>}
-    </div>
-    <div className="workspace-evidence">{children}</div>
-  </section>;
 }
 
 /** Weights sorted largest first, with a stacked composition bar; colors follow the selection order. */

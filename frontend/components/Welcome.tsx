@@ -8,8 +8,8 @@ import { views } from "./Shell";
 const overview = [
   { href: "/screener", title: "Screener", detail: "Encontre ações por dividendos, rentabilidade, preço ou liquidez." },
   { href: "/portfolio", title: "Carteira", detail: "Escolha ações, calcule a distribuição dos pesos e avalie o desempenho histórico." },
-  { href: "/simulacao", title: "Simulação", detail: "Explore cenários futuros para uma carteira calculada." },
-  { href: "/noticias", title: "Notícias", detail: "Leia as matérias recentes sobre os ativos da carteira e veja o tom da cobertura." },
+  { href: "/simulacao", title: "Simulação", detail: "Explore cenários futuros para um ou mais ativos." },
+  { href: "/noticias", title: "Notícias", detail: "Leia as matérias recentes sobre os ativos selecionados e veja o tom da cobertura." },
 ] as const;
 
 const shortcut = (href: string) => views.find(view => view.href === href)?.key;

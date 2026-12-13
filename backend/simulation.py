@@ -1,4 +1,4 @@
-"""Owned, portfolio-bound Monte Carlo analysis and its two CSV exports."""
+"""Owned, selection-based Monte Carlo analysis and its two CSV exports."""
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -13,7 +13,8 @@ from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from backend.serialization import StrictModel, clean_json, csv_response, figure
-from backend.state import artifact, begin, publish, require_portfolio, session
+from backend.portfolio import analysis_selection
+from backend.state import artifact, begin, publish, session
 from utils.assets import modeled_history_notice, provider_symbol
 from utils.charts import (
     CHART_MUTED, CHART_PRIMARY, CHART_PRIMARY_FILL, CHART_PRIMARY_FILL_STRONG,
@@ -29,7 +30,7 @@ router = APIRouter(prefix="/api/simulation", tags=["simulation"])
 
 class SimulationRequest(StrictModel):
     revision: int = Field(ge=0, strict=True)
-    portfolio_id: str = Field(min_length=1)
+    portfolio_id: str | None = Field(default=None, min_length=1)
     calibration: Literal["portfolio", 2, 3, 5] = "portfolio"
     simulations: int = Field(default=2000, ge=10, le=3000, strict=True)
     initial_capital: float = Field(default=10000, ge=100)
@@ -40,7 +41,7 @@ class SimulationRequest(StrictModel):
 class SimulationArtifact:
     id: str
     revision: int
-    portfolio_id: str
+    portfolio_id: str | None
     result: dict
     summary: pd.DataFrame
     percentiles: pd.DataFrame
@@ -80,6 +81,8 @@ def calibration_sample(portfolio, calibration, today):
             raise HTTPException(status_code=502, detail=f"Não foi possível carregar o histórico de calibração: {exc}") from exc
         if prices is None or prices.empty:
             raise HTTPException(status_code=502, detail="A fonte não retornou preços para a janela de calibração escolhida.")
+        if isinstance(prices, pd.Series) and len(columns) == 1:
+            prices = prices.to_frame(name=columns[0])
         if isinstance(prices.columns, pd.MultiIndex):
             prices = prices.copy()
             prices.columns = ["_".join(map(str, column)).strip() for column in prices.columns]
@@ -247,13 +250,24 @@ def compute_simulation(portfolio, params: SimulationRequest, today=None):
                               pd.DataFrame(summary_values, columns=["Métrica", "Valor"]), fan, today)
 
 
+@router.get("/context")
+def simulation_context(request: Request):
+    selection = analysis_selection(session(request), "simulation")
+    return {"id": selection.id, "revision": selection.revision, "tickers": selection.tickers,
+            "weights": selection.weights, "mode": selection.mode, "simulation_ready": not selection.returns.empty}
+
+
 @router.post("/run")
 def run_simulation(params: SimulationRequest, request: Request):
     ctx = session(request)
     with ctx.lock:
-        portfolio = require_portfolio(ctx, returns=True)
+        portfolio = analysis_selection(ctx, "simulation")
         if portfolio.id != params.portfolio_id:
             raise HTTPException(status_code=409, detail="A carteira mudou. Carregue a análise atual antes de simular.")
+        if portfolio.returns.empty and params.calibration == "portfolio":
+            if portfolio.id is not None:
+                raise HTTPException(409, "Escolha uma janela de calibração em anos.")
+            params = params.model_copy(update={"calibration": 2})
         generation = begin(ctx, "simulation", params.revision)
     calculated = compute_simulation(portfolio, params)
     publish(ctx, "simulation", params.revision, generation, calculated, portfolio_id=portfolio.id)
@@ -268,7 +282,7 @@ def current_simulation(request: Request):
     with ctx.lock:
         saved = ctx.artifacts.get("simulation")
         portfolio = ctx.portfolio
-        if saved is None or portfolio is None or saved.portfolio_id != portfolio.id or saved.revision != ctx.revision:
+        if saved is None or saved.portfolio_id != (portfolio.id if portfolio else None) or saved.revision != ctx.revision:
             return None
     return JSONResponse(saved.result)
 

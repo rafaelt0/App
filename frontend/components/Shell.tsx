@@ -35,8 +35,8 @@ type View = { key: string; href: PagePath; label: string; title?: string; descri
 export const views: View[] = [
   { key: "F1", href: "/", label: "Início", title: "Análise de ativos", description: "Cotações, fundamentos e comparação setorial" },
   { key: "F2", href: "/portfolio", label: "Carteira", description: "Otimização, alocação em cotas e desempenho histórico em reais.", ready: session => session.portfolio_ready, requirement: "Aguardando cálculo" },
-  { key: "F3", href: "/simulacao", label: "Simulação", description: "Trajetórias de Monte Carlo e reamostragem histórica da carteira atual.", ready: session => session.simulation_ready, requirement: "Requer histórico da carteira" },
-  { key: "F4", href: "/noticias", label: "Notícias", description: "Mercado e cobertura da carteira nos últimos 7 dias.", ready: session => session.portfolio_ready, requirement: "Requer carteira calculada" },
+  { key: "F3", href: "/simulacao", label: "Simulação", description: "Trajetórias de Monte Carlo e reamostragem histórica dos ativos selecionados." },
+  { key: "F4", href: "/noticias", label: "Notícias", description: "Mercado e notícias dos ativos selecionados nos últimos 7 dias." },
   { key: "F5", href: "/screener", label: "Screener", title: "Screener de ativos", description: "Filtre ações B3, EUA, FIIs, REITs, títulos e ETFs por critérios objetivos." },
 ];
 

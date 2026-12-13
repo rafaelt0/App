@@ -7,7 +7,7 @@ import Chart, { type PlotFigure } from "../../components/Chart";
 import { useApp } from "../../components/AppProvider";
 import { formatBrasilia, formatPercent, formatValue, Loading, Metrics, Notice, Pane, relativeAge, Table } from "../../components/ui";
 import { tickerColor } from "../../components/Shell";
-import { ElapsedLoading, PortfolioRequired } from "../../components/PortfolioParts";
+import { AnalysisAssets, ElapsedLoading } from "../../components/PortfolioParts";
 import { Headlines } from "../HomeBoard";
 import "../home.css";
 import "./news.css";
@@ -101,29 +101,28 @@ function Article({article}: {article: NewsArticle}) {
 }
 
 export default function NewsPage() {
-  const {session, loading: bootstrapLoading, refreshSession} = useApp();
-  const [snapshot, setSnapshot] = useState<NewsSnapshot | null>(null);
+  const {session, loading: bootstrapLoading, selectionPending, error: sessionError} = useApp();
+  const [lastSnapshot, setSnapshot] = useState<NewsSnapshot | null>(null);
+  const snapshot = !selectionPending && lastSnapshot && lastSnapshot.revision === session?.revision
+    && lastSnapshot.portfolio_id === (session.portfolio_id ?? null) ? lastSnapshot : null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filters, setFilters] = useState<NewsFilters>(initialFilters);
   const [limit, setLimit] = useState(15);
-  const [restoreKey, setRestoreKey] = useState(0);
   /** Clock read by the sample age and the 15-minute notice; a 60s tick keeps it right on idle tabs. */
   const [now, setNow] = useState(() => Date.now());
   const generation = useRef(0);
   const current = useRef(session);
-  const refresh = useRef(refreshSession);
   current.current = session;
-  refresh.current = refreshSession;
   const execute = useCallback(async (refresh = false) => {
     const context = current.current;
-    if (!context?.portfolio_ready || !context.portfolio_id) return;
+    if (!context?.selection.length) return;
     const cacheKey = `${newsSnapshotKey}:${context.portfolio_id}`;
     const request = ++generation.current;
     setBusy(true); setError(null);
     try {
-      const result = await api<NewsSnapshot>(`/api/news/${refresh ? "refresh" : "analyze"}`, {revision: context.revision});
-      if (request === generation.current && current.current?.revision === context.revision && current.current.portfolio_id === context.portfolio_id && current.current.portfolio_ready) {
+      const result = await api<NewsSnapshot>(`/api/news/${refresh ? "refresh" : "analyze"}`, {revision: context.revision, portfolio_id: context.portfolio_id ?? null});
+      if (request === generation.current && current.current?.revision === context.revision && current.current.portfolio_id === context.portfolio_id && result.portfolio_id === (context.portfolio_id ?? null)) {
         setSnapshot(result);
         setNow(Date.now());
         setRevisionCache(cacheKey, context.revision, result);
@@ -139,14 +138,14 @@ export default function NewsPage() {
     return () => window.clearInterval(timer);
   }, []);
   useEffect(() => {
-    if (bootstrapLoading || !session) return;
+    if (bootstrapLoading || !session || selectionPending) return;
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
       setError(null);
       setFilters(initialFilters); setLimit(15);
-      const cacheKey = session.portfolio_id ? `${newsSnapshotKey}:${session.portfolio_id}` : null;
-      const cached = session.portfolio_ready && cacheKey ? getRevisionCache<NewsSnapshot>(cacheKey, session.revision) : undefined;
+      const cacheKey = `${newsSnapshotKey}:${session.portfolio_id}`;
+      const cached = getRevisionCache<NewsSnapshot>(cacheKey, session.revision);
       if (cached) {
         /* Same session revision and portfolio_id as the last visit: paint the cached sample at once; only “Atualizar notícias” asks the backend again. */
         setSnapshot(cached);
@@ -155,19 +154,11 @@ export default function NewsPage() {
         return;
       }
       setSnapshot(null);
-      if (session.portfolio_ready) { void execute(); }
-      else if (session.restored) {
-        const request = ++generation.current;
-        setBusy(true);
-        void api("/api/portfolio/restore", {target: "news", revision: session.revision}).then(async () => {
-          if (request === generation.current) await refresh.current();
-        }).catch(cause => {
-          if (request === generation.current) setError(cause instanceof Error ? cause.message : String(cause));
-        }).finally(() => { if (request === generation.current) setBusy(false); });
-      } else setBusy(false);
+      if (session.selection.length) void execute();
+      else setBusy(false);
     });
     return () => { active = false; generation.current += 1; };
-  }, [bootstrapLoading, session?.revision, session?.portfolio_id, session?.portfolio_ready, session?.restored, execute, restoreKey]);
+  }, [bootstrapLoading, selectionPending, session?.revision, session?.portfolio_id, execute]);
 
   const changeFilter = (key: keyof NewsFilters, value: string) => {
     setFilters(previous => ({...previous, [key]: value})); setLimit(15);
@@ -186,49 +177,44 @@ export default function NewsPage() {
   const jevPaused = !!snapshot && snapshot.model.lexicon_count > 0 && retryAt > now;
   const stale = !!snapshot && now - Date.parse(snapshot.as_of) > staleAfterMs;
   const activeFilters = (["ticker", "sentiment", "intensity"] as const).filter(key => filters[key] !== initialFilters[key]);
-  const examples = [["10:42", "Exemplo: manchete otimista sobre resultado trimestral", "positive"], ["09:15", "Exemplo: manchete neutra sobre agenda da empresa", "neutral"], ["08:03", "Exemplo: manchete pessimista sobre revisão de guidance", "negative"]] as const;
-  if (bootstrapLoading || (busy && !session?.portfolio_ready)) return <div className="desk"><Loading>Recuperando a carteira…</Loading></div>;
-  if (!session?.portfolio_ready) return <>
-    {error && <Notice tone="negative">{error}</Notice>}
-    <PortfolioRequired count={session?.selection.length ?? 0} feature="acompanhar as notícias dos ativos" allowSetup={!!session && !session.restored}>
-      {error && session?.restored && <button type="button" onClick={() => setRestoreKey(key => key + 1)}>Tentar carregar novamente</button>}
-      <Headlines />
-      <details className="disclosure"><summary>Ver exemplo de lista de notícias</summary>
-        <div className="example">{examples.map(([time, title, tone]) => <div className="feed-row is-example" key={time}><time>{time}</time><span className="feed-tickers">ABCD3</span><span className={`feed-tone is-${tone}`}>{tone === "positive" ? "Otimista" : tone === "negative" ? "Pessimista" : "Neutro"}</span><span className="feed-score">—</span><div className="feed-body"><h3>{title}</h3></div></div>)}
-          <p>Cada notícia traz horário, ativos citados, avaliação do tom e link para a fonte.</p></div>
-      </details>
-    </PortfolioRequired>
-  </>;
+  if (bootstrapLoading) return <Loading>Carregando ativos…</Loading>;
+  const selected = !!session?.selection.length;
   return <div className="desk desk-split">
-    <Pane icon="settings" title="Carteira acompanhada" className="pane-params" meta={snapshot ? `${snapshot.tickers.length} ativos` : undefined}>
-      <div className="param-run"><button className="primary" onClick={() => void execute(true)} disabled={busy}><Icon name="refresh" />{busy ? "Atualizando…" : "Atualizar notícias"}</button></div>
-      {snapshot && <>
-        <div className="news-context-links">
-          <a href="#feed-noticias">Ler notícias ↓</a>
-          <Link href="/portfolio">Editar carteira →</Link>
-        </div>
-        <p className="param-hint">Amostra de {formatBrasilia(snapshot.as_of)} · {relativeAge(snapshot.as_of, now)}</p>
-        <p className={`engine ${!snapshot.articles.length ? "is-none" : snapshot.model.lexicon_count ? "is-fallback" : ""}`}><span aria-hidden="true">●</span>{snapshot.articles.length ? engineSplit(snapshot.model, snapshot.articles.length) : "Sem notícias classificadas"}</p>
-        <details className="disclosure"><summary>Ativos e pesos</summary><div>
-          <ul className="weights" aria-label="Carteira e pesos">{snapshot.tickers.map((ticker, index) => <li key={ticker}><i className="swatch" style={{ background: tickerColor(index) }} aria-hidden="true" /><b>{ticker}</b><span className="weights-track" aria-hidden="true"><span style={{ width: `${Math.min(1, snapshot.weights[ticker]) * 100}%` }} /></span><span className="weights-value">{formatPercent(snapshot.weights[ticker], 1)}</span></li>)}</ul>
-        </div></details>
-        <details className="disclosure"><summary>Fontes e metodologia</summary><div>
-          <p>Até {snapshot.max_per_ticker} notícias únicas mais recentes por ativo nos últimos {snapshot.window_days} dias, antes dos filtros: {snapshot.articles.length} artigos únicos · {snapshot.summary.observation_count} observações artigo-ativo. Feeds indisponíveis: {failed.join(", ") || "nenhum"}.</p>
-          <p>A cobertura usa somente veículos financeiros curados via Google News. No Brasil: Valor Econômico, Brazil Journal, Bloomberg Línea, Estadão, Folha de S.Paulo, O Globo, Exame, NeoFeed e InfoMoney. Para ativos dos EUA/internacionais, publicadores financeiros globais em inglês: Reuters, Bloomberg, Financial Times, The Wall Street Journal, CNBC, MarketWatch e Barron&apos;s. Menções sem relação com as ações ou a atividade econômica da companhia são filtradas. Sem texto acessível usamos descrição RSS ou título. Importância é triagem por palavras-chave, não materialidade. Sem Jev, o léxico em português exige ao menos dois termos e notícias em inglês ficam marcadas como evidência limitada, fora da nota agregada.</p>
-        </div></details>
+    <Pane icon="settings" title="Ativos acompanhados" className="pane-params">
+      <AnalysisAssets />
+      {sessionError && <Notice tone="negative">{sessionError}</Notice>}
+      {!selected ? <p className="param-hint">Escolha um ou mais ativos para acompanhar as notícias e o tom da cobertura.</p> : <>
+        {!session?.portfolio_id && !session?.restored && <p className="param-hint">A nota da seleção usa pesos iguais.</p>}
+        <div className="param-run"><button className="primary" onClick={() => void execute(true)} disabled={busy || selectionPending}><Icon name="refresh" />{busy ? "Atualizando…" : "Atualizar notícias"}</button></div>
+        {snapshot && <>
+          <div className="news-context-links">
+            <a href="#feed-noticias">Ler notícias ↓</a>
+            {session?.portfolio_id && <Link href="/portfolio">Editar carteira →</Link>}
+          </div>
+          <p className="param-hint">Amostra de {formatBrasilia(snapshot.as_of)} · {relativeAge(snapshot.as_of, now)}</p>
+          <p className={`engine ${!snapshot.articles.length ? "is-none" : snapshot.model.lexicon_count ? "is-fallback" : ""}`}><span aria-hidden="true">●</span>{snapshot.articles.length ? engineSplit(snapshot.model, snapshot.articles.length) : "Sem notícias classificadas"}</p>
+          <details className="disclosure"><summary>Ativos e pesos</summary><div>
+            <ul className="weights" aria-label="Ativos e pesos">{snapshot.tickers.map((ticker, index) => <li key={ticker}><i className="swatch" style={{ background: tickerColor(index) }} aria-hidden="true" /><b>{ticker}</b><span className="weights-track" aria-hidden="true"><span style={{ width: `${Math.min(1, snapshot.weights[ticker]) * 100}%` }} /></span><span className="weights-value">{formatPercent(snapshot.weights[ticker], 1)}</span></li>)}</ul>
+          </div></details>
+          <details className="disclosure"><summary>Fontes e metodologia</summary><div>
+            <p>Até {snapshot.max_per_ticker} notícias únicas mais recentes por ativo nos últimos {snapshot.window_days} dias, antes dos filtros: {snapshot.articles.length} artigos únicos · {snapshot.summary.observation_count} observações artigo-ativo. Feeds indisponíveis: {failed.join(", ") || "nenhum"}.</p>
+            <p>A cobertura usa somente veículos financeiros curados via Google News. No Brasil: Valor Econômico, Brazil Journal, Bloomberg Línea, Estadão, Folha de S.Paulo, O Globo, Exame, NeoFeed e InfoMoney. Para ativos dos EUA/internacionais, publicadores financeiros globais em inglês: Reuters, Bloomberg, Financial Times, The Wall Street Journal, CNBC, MarketWatch e Barron&apos;s. Menções sem relação com as ações ou a atividade econômica da companhia são filtradas. Sem texto acessível usamos descrição RSS ou título. Importância é triagem por palavras-chave, não materialidade. Sem Jev, o léxico em português exige ao menos dois termos e notícias em inglês ficam marcadas como evidência limitada, fora da nota agregada.</p>
+          </div></details>
+        </>}
       </>}
     </Pane>
     <div className="board">
-      {error && <div className="span-12"><Notice tone="negative">{error} <button type="button" disabled={busy} onClick={() => void execute(true)}>Tentar novamente</button></Notice></div>}
+      {!selected && <Headlines />}
+      {error && <div className="span-12"><Notice tone="negative">{error} <button type="button" disabled={busy || selectionPending} onClick={() => void execute(true)}>Tentar novamente</button></Notice></div>}
       {snapshot && (failed.length > 0 || jevPaused || stale || snapshot.feeds.some(feed => feed.ok && !feed.recent_count)) && <div className="span-12 board-notes">
         {snapshot.feeds.map(feed => feed.modeled ? <Notice key={feed.ticker}>{feed.ticker}: exposição modelada, sem feed de notícias próprio.</Notice> : !feed.ok ? <Notice key={feed.ticker} tone="warning">Feed indisponível para {feed.ticker}; nenhum item foi usado na análise.</Notice> : !feed.recent_count ? <Notice key={feed.ticker}>Nenhuma notícia recente (7 dias) para {feed.ticker}.</Notice> : null)}
         {jevPaused && <Notice>Análise avançada indisponível; nova tentativa após {formatBrasilia(new Date(retryAt).toISOString(), false)}.</Notice>}
         {stale && <Notice tone="warning">Amostra com mais de 15 minutos. Use “Atualizar notícias” para buscar os feeds de novo.</Notice>}
-        {failed.length > 0 && <Notice tone="warning">Alguns feeds falharam. <button onClick={() => void execute(true)} disabled={busy}>Tentar feeds novamente</button></Notice>}
+        {failed.length > 0 && <Notice tone="warning">Alguns feeds falharam. <button onClick={() => void execute(true)} disabled={busy || selectionPending}>Tentar feeds novamente</button></Notice>}
       </div>}
-      {busy && <Pane icon="headlines" title="Notícias da carteira" className="span-12"><ElapsedLoading>Buscando as notícias dos seus ativos e avaliando o tom de cada uma. Pode levar até um minuto.</ElapsedLoading></Pane>}
+      {busy && <Pane icon="headlines" title="Notícias dos ativos" className="span-12"><ElapsedLoading>Buscando as notícias dos seus ativos e avaliando o tom de cada uma. Pode levar até um minuto.</ElapsedLoading></Pane>}
       {snapshot && <>
-        <Pane icon="results" title="Tom da carteira" className="span-8" meta={snapshot.summary.label}>
+        <Pane icon="results" title="Tom da seleção" className="span-8" meta={snapshot.summary.label}>
           <Metrics size="lg" items={[
             {label: "Nota do tom (/100)", value: snapshot.summary.score100, status: snapshot.summary.status, unit: "integer", classification: snapshot.summary.label},
             {label: "Cobertura do peso", value: snapshot.summary.coverage, unit: "fraction", digits: 1},
@@ -262,12 +248,12 @@ export default function NewsPage() {
             </div>}
             <p className="param-hint">A nota e os gráficos usam a amostra completa. Os filtros se aplicam à lista de notícias.</p>
           </div>
-          {!articles.length && <Notice>{snapshot.articles.length ? <>Nenhuma notícia corresponde aos filtros atuais. <button type="button" onClick={clearFilters}>Limpar filtros</button></> : !coveredFeeds ? "A carteira contém apenas exposições modeladas, sem feed próprio." : allFailed ? "Feeds indisponíveis; não foi possível verificar notícias recentes." : "Nenhuma notícia recente encontrada nos feeds disponíveis."}</Notice>}
+          {!articles.length && <Notice>{snapshot.articles.length ? <>Nenhuma notícia corresponde aos filtros atuais. <button type="button" onClick={clearFilters}>Limpar filtros</button></> : !coveredFeeds ? "A seleção contém apenas exposições modeladas, sem feed próprio." : allFailed ? "Feeds indisponíveis; não foi possível verificar notícias recentes." : "Nenhuma notícia recente encontrada nos feeds disponíveis."}</Notice>}
           {visible.length > 0 && <ul className="feed">{visible.map(article => <li key={article.id}><Article article={article} /></li>)}</ul>}
           {articles.length > limit ? <div className="feed-more"><button onClick={() => setLimit(previous => previous + 15)}>Ver mais {Math.min(15, articles.length - limit)} notícias ({articles.length - limit} restantes)</button></div> : articles.length > 15 ? <p className="pane-foot">Todas as {articles.length} notícias carregadas.</p> : null}
         </Pane>
-        <Pane title="Tom por ativo" className="span-12" meta={`nota da carteira ${snapshot.summary.score100 === null ? "— (sem peso coberto)" : `${snapshot.summary.score100}/100`} · cobertura ${formatPercent(snapshot.summary.coverage, 1)} do peso`} flush>
-          {!snapshot.articles.length && <Notice>{!coveredFeeds ? "A carteira contém apenas exposições modeladas, sem feed próprio." : allFailed ? "Feeds indisponíveis; não foi possível verificar notícias recentes." : failed.length ? "Nenhuma notícia recente nos feeds acessíveis; alguns feeds falharam." : "Nenhuma notícia recente retornada pelos feeds consultados."}</Notice>}
+        <Pane title="Tom por ativo" className="span-12" meta={`nota da seleção ${snapshot.summary.score100 === null ? "— (sem peso coberto)" : `${snapshot.summary.score100}/100`} · cobertura ${formatPercent(snapshot.summary.coverage, 1)} do peso`} flush>
+          {!snapshot.articles.length && <Notice>{!coveredFeeds ? "A seleção contém apenas exposições modeladas, sem feed próprio." : allFailed ? "Feeds indisponíveis; não foi possível verificar notícias recentes." : failed.length ? "Nenhuma notícia recente nos feeds acessíveis; alguns feeds falharam." : "Nenhuma notícia recente retornada pelos feeds consultados."}</Notice>}
           <Table caption="Tom por ativo" sortable columns={[{key: "ticker", label: "Ativo"}, {key: "state", label: "Feed"}, {key: "count", label: "Artigos", unit: "integer"}, {key: "positive", label: "Otim. (+)", unit: "integer"}, {key: "neutral", label: "Neutr. (0)", unit: "integer"}, {key: "negative", label: "Pessim. (−)", unit: "integer"}, {key: "mean", label: "Média −1 a +1", unit: "number", digits: 2, plus: true}, {key: "covered_share", label: "% do peso coberto", unit: "fraction", digits: 1}, {key: "contribution", label: "Contribuição vs 50", unit: "number", digits: 2, plus: true}]}
             rows={snapshot.summary.tone} />
           <details className="disclosure flush-disclosure"><summary>Como são calculadas a nota e a cobertura</summary><div>
