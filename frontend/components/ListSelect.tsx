@@ -13,15 +13,18 @@ export default function ListSelect({ label, value, options, onChange }: { label:
   const [open, setOpen] = useState(false);
   const selected = Math.max(0, options.findIndex(option => option.value === value));
   const [active, setActive] = useState(selected);
-  const [place, setPlace] = useState({ up: false, right: false, left: 0, maxWidth: 320 });
+  const [place, setPlace] = useState({ up: false, right: false, left: 0, maxWidth: 320, maxHeight: 320 });
   const list = useRef<HTMLUListElement>(null);
   const optionId = (index: number) => `${id}-${index}`;
 
   useEffect(() => {
     if (!open) return;
     const close = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
+    // Placement is measured on open, so a viewport change (resize, rotation) closes the list.
+    const dismiss = () => setOpen(false);
     document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
+    window.addEventListener("resize", dismiss);
+    return () => { document.removeEventListener("pointerdown", close); window.removeEventListener("resize", dismiss); };
   }, [open]);
 
   const signature = options.map(option => option.value).join("\n");
@@ -35,11 +38,15 @@ export default function ListSelect({ label, value, options, onChange }: { label:
   }, [open, active]);
 
   const show = () => {
-    // Open upward only when the space below is too short for the list and above is roomier.
     const rect = button.current?.getBoundingClientRect();
-    // Align to the control's left edge when a full-width list fits; otherwise to its right edge, capped to the room on the left.
-    const right = !!rect && window.innerWidth - rect.left - 8 < 320;
-    if (rect) setPlace({ up: window.innerHeight - rect.bottom < 240 && rect.top > window.innerHeight - rect.bottom, right, left: button.current?.offsetLeft ?? 0, maxWidth: right ? Math.max(rect.width, Math.min(320, rect.right - 8)) : 320 });
+    if (rect) {
+      // Open downward when the full list fits below, else toward the roomier side, capped to that side's room
+      // (4px gap + 8px margin). Align to the control's left edge when 320px fits; otherwise to its right edge.
+      const full = Math.min(320, window.innerHeight * 0.6), below = window.innerHeight - rect.bottom - 12, above = rect.top - 12;
+      const up = below < full && above > below;
+      const right = window.innerWidth - rect.left - 8 < 320;
+      setPlace({ up, right, left: button.current?.offsetLeft ?? 0, maxWidth: right ? Math.max(rect.width, Math.min(320, rect.right - 8)) : 320, maxHeight: Math.max(120, Math.min(full, up ? above : below)) });
+    }
     setActive(selected); setOpen(true);
   };
   const pick = (index: number) => { setOpen(false); button.current?.focus(); if (options[index] && options[index].value !== value) onChange(options[index].value); };
@@ -63,7 +70,7 @@ export default function ListSelect({ label, value, options, onChange }: { label:
       aria-activedescendant={open ? optionId(active) : undefined} onClick={() => (open ? setOpen(false) : show())} onKeyDown={onKeyDown}>
       <span>{options[selected]?.label}</span>
     </button>
-    {open && <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} data-up={place.up || undefined} data-right={place.right || undefined} style={{ maxWidth: place.maxWidth, left: place.right ? undefined : place.left }} onMouseDown={event => event.preventDefault()}>
+    {open && <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} data-up={place.up || undefined} data-right={place.right || undefined} style={{ maxWidth: place.maxWidth, maxHeight: place.maxHeight, left: place.right ? undefined : place.left }} onMouseDown={event => event.preventDefault()}>
       {options.map((option, index) => <li key={option.value} id={optionId(index)} role="option" aria-selected={index === selected}
         data-active={index === active || undefined} onPointerEnter={() => setActive(index)} onClick={() => pick(index)}>
         <span className="list-select-check" aria-hidden="true">{index === selected ? "✓" : ""}</span>{option.label}
