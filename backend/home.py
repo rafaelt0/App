@@ -9,7 +9,7 @@ import uuid
 from typing import Literal
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import Field, StrictInt, field_validator
 
 from backend.hot_cache import HotJsonCache
@@ -30,6 +30,7 @@ from utils.market_data import (clean_numeric_column, compute_target_upside, get_
                                get_sorted_tickers_by_liquidity, get_us_market_data, get_yahoo_info, get_yahoo_quotes)
 from utils.treasury_data import TREASURY_TITLES
 from utils.equity_history import get_equity_history
+from utils.home_candles import CANDLE_MONTHS, get_home_candles
 from utils.institutional_targets import get_institutional_targets
 
 logger = logging.getLogger(__name__)
@@ -1623,6 +1624,27 @@ def enrich_home(id: str, body: EnrichRequest, request: Request):
         with ctx.lock:
             if ctx.enrichment_runs.get(id) is run:
                 del ctx.enrichment_runs[id]
+
+
+@router.get("/{id}/candles")
+def home_candles(id: str, request: Request, ticker: str = Query(min_length=1, max_length=32), months: int = 3):
+    """Daily OHLC candles for one equity or REIT of this session's current Home analysis."""
+    if months not in CANDLE_MONTHS:
+        raise HTTPException(422, "Período inválido para o gráfico.")
+    ctx = session(request)
+    with ctx.lock:
+        saved = ctx.artifacts.get("home")
+        if not saved or saved.get("id") != id:
+            raise HTTPException(404, "Resultado indisponível nesta sessão. Execute a análise novamente.")
+        company = next((item for item in saved["result"]["companies"] if item["ticker"] == ticker), None)
+        if company is None or company.get("asset_class") not in ENRICH_CLASSES:
+            raise HTTPException(404, "Este ativo não tem gráfico de cotações nesta análise.")
+        quote_currency = (company.get("market") or {}).get("currency")
+    # Network outside the owner lock: a slow provider never blocks the session.
+    result = get_home_candles(ticker, provider_symbol(ticker), months)
+    if result.get("currency") is None:
+        result["currency"] = quote_currency
+    return clean_json(result)
 
 
 @router.post("/consensus/refresh")

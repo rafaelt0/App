@@ -4,6 +4,7 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { Diagnostics, ExportButton, formatBrasilia, formatValue, Metrics, Notice, Pane, ScrollX, Table, ValueText } from "./ui";
 import { formatSynthesisPercentile } from "../lib/formatting";
 import { tickerColor } from "./Shell";
+import HomeCandles from "./HomeCandles";
 import type { Column, Metric } from "./ui";
 import { fundColumns, globalColumns, marketColumns, SYNTHESIS_CLASSES, treasuryColumns } from "../lib/home";
 import type { Company, HomeFreshness, HomeResult, InstitutionalTarget, SynthesisCategory } from "../lib/home";
@@ -15,6 +16,8 @@ type ResultTab = { id: string; label: string; available: (context: Availability)
 
 const always = () => true;
 const isEquity = (company: Company) => company.asset_class === "acao_br" || company.asset_class === "acao_us";
+/** Equities and REITs get the daily candle chart; the backend applies the same eligibility. */
+const isCharted = (company: Company) => isEquity(company) || company.asset_class === "reit";
 const historyTickers = (ready: HomeResult) => ready.enrichment?.history_tickers ?? [];
 const consensusTickers = (ready: HomeResult) => ready.enrichment?.consensus_tickers ?? [];
 const isAwaiting = (ready: HomeResult) => ready.enrichment?.state === "pending";
@@ -34,7 +37,7 @@ const hasTargetCoverage = (ready: HomeResult) => Boolean(ready.consensus.has_tar
   }));
 /** Keep a section visible while its tickers are still being looked up, even before any data arrives. */
 const historyApplicable = ({ ready }: Availability) =>
-  ready.companies.some(company => company.history?.available || historyNote(company))
+  ready.companies.some(company => isCharted(company) || company.history?.available || historyNote(company))
   || (ready.enrichment !== undefined && historyTickers(ready).length > 0);
 const consensusApplicable = ({ ready }: Availability) =>
   ready.consensus.rows.length > 0
@@ -386,7 +389,7 @@ function HistoryPanel({ companies }: { companies: Company[] }) {
       <h4 className="tab-sub">{company.ticker} <small>{company.identity.company}</small></h4>
       <Metrics items={summary} />
       {annual.length > 0 && <Table caption={`Proventos anuais de ${company.ticker}`} rowKey="year"
-        columns={[{key:"year",label:"Ano",unit:"integer"},{key:"total",label:"Total por ação",unit:"money",currency}]} rows={annual} />}
+        columns={[{key:"year",label:"Ano",unit:"text"},{key:"total",label:"Total por ação",unit:"money",currency}]} rows={annual} />}
       {periods.length > 0 && <Table caption={`Demonstrações anuais de ${company.ticker}`} rowKey="period_end"
         columns={visibleColumns(statementColumns, periods)} rows={periods} />}
       <p className="tab-foot">{history.source === "Nasdaq"
@@ -461,13 +464,17 @@ const resultTabs: ResultTab[] = [
       {company.health.metrics.length ? <><Metrics items={company.health.metrics} /><Diagnostics items={company.health.diagnostics} /></> : <Notice>Dados de saúde financeira indisponíveis para este ativo.</Notice>}
     </section>)}</div>
   </> },
-  { id: "historico", label: "Histórico", available: historyApplicable, render: ({ ready, companies, enriching, enrichmentError, onRetryEnrichment }) => {
+  { id: "historico", label: "Histórico", available: historyApplicable, render: ({ ready, companies, color, enriching, enrichmentError, onRetryEnrichment }) => {
+    const charted = companies.filter(isCharted);
     const tickers = historyTickers(ready);
     const phase = tickers.length > 0 ? enrichmentPhase(ready, enriching) : null;
     const awaiting = isAwaiting(ready);
     const hasHistory = companies.some(company => company.history?.available);
     const notes = companies.flatMap(company => { const note = historyNote(company); return note ? [`${company.ticker}: ${note}`] : []; });
     return <>
+      {charted.length > 0 && <HomeCandles key={ready.id} id={ready.id} tickers={charted.map(company => company.ticker)}
+        currencies={Object.fromEntries(charted.map(company => [company.ticker, company.market.currency]))} color={color} />}
+      {charted.length > 0 && <h4 className="tab-sub">Proventos e demonstrações</h4>}
       <FreshnessNote freshness={ready.freshness} section="historico" />
       <EnrichmentNotice phase={phase} message={enrichmentError ?? null} onRetry={onRetryEnrichment} retrying={enriching} />
       <HistoryPanel companies={companies} />
