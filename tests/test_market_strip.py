@@ -450,3 +450,49 @@ def test_older_get_cannot_repopulate_strip_cache_after_refresh(monkeypatch):
             release.set()
         assert first.result().json()["items"][0]["value"] == 1
         assert client.get("/api/market/strip").json()["items"][0]["value"] == 2
+
+
+def test_failed_refresh_remains_stale_until_recovery(monkeypatch):
+    failing = {"tesouro"}
+    _cached_providers(monkeypatch, [], failing)
+    market_strip.market_strip()
+    assert market_strip.market_strip(refresh=True)["stale"]
+    assert market_strip.market_strip()["stale"]
+    failing.clear()
+    assert not market_strip.market_strip(refresh=True)["stale"]
+
+
+def test_focus_is_requested_even_if_selic_is_down(monkeypatch):
+    calls = []
+    _cached_providers(monkeypatch, calls)
+    def offline(*args):
+        raise TimeoutError("offline")
+    monkeypatch.setattr(market_strip, "get_macro_series", offline)
+    result = market_strip.market_strip(refresh=True)
+    assert "Juro real ex-ante" in result["missing"]
+    assert "focus12" in calls
+
+
+def test_empty_observations_cannot_replace_cached_tesouro(monkeypatch):
+    responses = iter([TESOURO_CSV, TESOURO_CSV.splitlines()[0] + "\n"])
+    monkeypatch.setattr(market_strip.requests, "get", lambda *a, **kw: Response(content=next(responses).encode()))
+    previous = market_strip.get_tesouro_rates()
+    lines, meta = market_strip.get_tesouro_rates.call_with_freshness(fetched_after=market_strip.time.monotonic())
+    assert lines == previous and meta["stale"]
+
+
+def test_strip_uses_metadata_from_returned_rows_even_if_cache_changes(monkeypatch):
+    def offline():
+        raise TimeoutError("no quotes")
+
+    def series(*args):
+        return SELIC_ROWS
+
+    def meta(hour):
+        return {"fetched_at": f"2026-10-12T{hour}:00:00+00:00", "age_seconds": 1,
+                "stale": False, "error": None}
+
+    series.call_with_freshness = lambda *args: (SELIC_ROWS, meta(10))
+    series.freshness = lambda *args: meta(11)
+    _strip_providers(monkeypatch, offline, macro=series)
+    assert market_strip.market_strip()["updated_at"] == meta(10)["fetched_at"]

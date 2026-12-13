@@ -70,11 +70,12 @@ async def refresh_market_strip():
     """Fetch every strip source again, even within its TTL. GET then serves the result."""
     try:
         result = await asyncio.to_thread(market_strip, refresh=True)
-        # A GET begun before this refresh must not repopulate the serialized cache.
-        _STRIP_HOT_CACHE.clear()
         return clean_json(result)
     except strip_module.StripUnavailable as exc:
         raise HTTPException(503, "Não foi possível atualizar Macro e índices. Tente novamente.") from exc
+    finally:
+        # A pending GET must not cache older values or hide a failed collection.
+        _STRIP_HOT_CACHE.clear()
 
 
 class TapeConfigRequest(StrictModel):

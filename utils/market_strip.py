@@ -140,6 +140,8 @@ def get_market_quotes():
             missing.append(label)
         else:
             items.append(item)
+    if not items:
+        raise ValueError("Yahoo Finance não retornou cotações válidas.")
     return items, missing
 
 
@@ -212,7 +214,7 @@ def get_macro_series(series, today, window_days):
                          timeout=_BCB_TIMEOUT_SECONDS)
     response.raise_for_status()
     rows = response.json()
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or not sgs_points(rows, today):
         raise ValueError(f"BCB retornou formato inesperado para a série {series}.")
     return rows
 
@@ -249,7 +251,7 @@ def _focus_get(resource, filters, top):
     response = _http_get(f"{_FOCUS_URL}/{resource}?{query}", timeout=_BCB_TIMEOUT_SECONDS)
     response.raise_for_status()
     rows = response.json().get("value")
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or not focus_medians(rows):
         raise ValueError(f"Focus retornou formato inesperado para {resource}.")
     return rows
 
@@ -304,6 +306,8 @@ def get_tesouro_rates():
         lines = lines[:-1]
     if not lines or not lines[0].startswith("Tipo Titulo;"):
         raise ValueError("Tesouro Transparente retornou formato inesperado.")
+    if not any(tesouro_item(*bond, lines) for bond in TESOURO):
+        raise ValueError("Tesouro Transparente não retornou taxas válidas.")
     return lines
 
 
@@ -348,6 +352,7 @@ class _Sources:
     def __init__(self, fetched_after=None):
         self.fetched_after = fetched_after
         self.fresh = False
+        self.macro_meta = []
 
     def call_with_meta(self, function, *args):
         """Invoke a cached provider and capture its exact freshness atomically."""
@@ -362,7 +367,14 @@ class _Sources:
         return value, meta
 
     def __call__(self, function, *args):
-        return self.call_with_meta(function, *args)[0]
+        try:
+            value, meta = self.call_with_meta(function, *args)
+        except Exception:
+            # One unavailable input must not skip the other inputs of a derived rate.
+            logger.warning("%s unavailable for the market strip", function.__name__, exc_info=True)
+            return []
+        self.macro_meta.append(meta)
+        return value
 
 
 def _quotes(sources):
@@ -442,7 +454,7 @@ def _macro_snapshots(today):
     )
 
 
-def _freshness(today, quote_meta=None):
+def _freshness(macro, quote_meta=None):
     """Real fetch time of the quotes on the tape plus whether any source was served stale.
 
     The strip used to stamp ``now()``, which claimed fresh data even when a
@@ -452,7 +464,6 @@ def _freshness(today, quote_meta=None):
     ``updated_at`` is ``None`` rather than a fabricated current timestamp.
     """
     quote = quote_meta if quote_meta is not None else _snapshot_metadata(get_market_quotes)
-    macro = [_snapshot_metadata(function, *args) for function, args in _macro_snapshots(today)]
     stale = bool(quote["stale"] or quote["error"]) or any(source["stale"] or source["error"] for source in macro)
     if quote["fetched_at"]:
         return quote["fetched_at"], stale
@@ -483,7 +494,7 @@ def market_strip(refresh=False):
             quote_meta = None
     items = quote_items + [item for built, _ in macro for item in built if item is not None]
     missing = missing + [label for _, labels in macro for label in labels]
-    if refresh and not sources.fresh:
+    if refresh and (not sources.fresh or not items):
         raise StripUnavailable("Nenhuma fonte do painel respondeu.")
-    updated_at, stale = _freshness(today, quote_meta=quote_meta)
+    updated_at, stale = _freshness(sources.macro_meta, quote_meta=quote_meta)
     return {"items": items, "missing": missing, "updated_at": updated_at, "stale": stale}

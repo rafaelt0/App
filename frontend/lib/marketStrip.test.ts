@@ -91,3 +91,13 @@ test("network failures show a Portuguese message instead of the browser error", 
   await request;
   assert.equal(last().error, "Não foi possível atualizar os indicadores.");
 });
+
+test("a cached automatic response does not dismiss a manual failure", async () => {
+  const { calls, loader, last } = harness();
+  const first = loader.load(); calls[0].resolve(strip("10:00")); await first;
+  const manual = loader.refresh(); calls[1].reject(new Error("Falha.")); await manual;
+  const cached = loader.load(); calls[2].resolve(strip("10:00")); await cached;
+  assert.equal(last().error, "Falha.");
+  const next = loader.load(); calls[3].resolve(strip("10:05")); await next;
+  assert.equal(last().error, null);
+});

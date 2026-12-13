@@ -407,15 +407,25 @@ def test_failed_refresh_without_a_previous_entry_raises(clock):
 
 def test_refresh_waits_for_an_older_refresh_and_then_fetches_again(clock):
     gate = threading.Event()
-    value, calls = counter(ttl=10, stale=100, gate=gate)
-    gate.set()
+    entered = threading.Event()
+    calls = []
+
+    @cache.cache_data(ttl=10, stale=100)
+    def value():
+        calls.append(None)
+        if len(calls) == 2:
+            entered.set()
+            assert gate.wait(5)
+        return len(calls)
+
     value()
-    gate.clear()
     clock[0] += 20
     value()  # starts a background refresh that blocks on the gate
+    assert entered.wait(5)
     clock[0] += 1
+    cutoff = clock[0]
     result = []
-    manual = threading.Thread(target=lambda: result.append(value.call_with_freshness(fetched_after=clock[0])))
+    manual = threading.Thread(target=lambda: result.append(value.call_with_freshness(fetched_after=cutoff)))
     manual.start()
     clock[0] += 1
     gate.set()
