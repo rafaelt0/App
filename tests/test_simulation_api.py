@@ -325,3 +325,30 @@ def test_long_horizon_api_preserves_all_chart_points_and_exported_percentiles(ye
     for trace, name in zip(result["charts"]["fan"]["data"], ["P95", "P5", "P75", "P25", "P50"]):
         np.testing.assert_allclose(trace["y"], fan[name])
     assert fan.iloc[-1]["P5"] == pytest.approx(result["stats"]["p5_terminal"])
+
+
+@pytest.mark.parametrize("tickers", [["PETR4"], ["PETR4", "VALE3"]])
+def test_simulate_selection_without_portfolio(tickers, monkeypatch):
+    ctx = SessionState(uid="selection", selection=tickers)
+    client = client_for(ctx)
+
+    def prices(symbols, start):
+        assert list(symbols) == [ticker + ".SA" for ticker in tickers]
+        return pd.DataFrame({s: 100 + np.sin(np.arange(80) + i) for i, s in enumerate(symbols)},
+                            index=pd.bdate_range("2025-01-01", periods=80))
+
+    monkeypatch.setattr(simulation, "get_portfolio_prices", prices)
+    context = client.get("/api/simulation/context").json()
+    assert context["weights"] == dict.fromkeys(tickers, 1 / len(tickers))
+    response = client.post("/api/simulation/run", json={"revision": 0, "simulations": 10})
+    assert response.status_code == 200
+    result = response.json()
+    assert ctx.portfolio is None and result["portfolio_id"] is None
+    assert result["calibration"]["window"] == 2
+    assert client.get("/api/simulation/current").json()["id"] == result["id"]
+    url = f"/api/simulation/{result['id']}/summary.csv"
+    assert client.get(url).status_code == 200
+    replace_selection(ctx, [], 0)
+    assert client.get("/api/simulation/current").json() is None
+    assert client.get(url).status_code == 404
+    assert client.post("/api/simulation/run", json={"revision": 1}).status_code == 422

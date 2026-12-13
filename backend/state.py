@@ -215,8 +215,8 @@ def publish(ctx: SessionState, domain: str, revision: int, generation: int, valu
             if value.revision != revision or (ctx.selection and list(value.tickers) != list(ctx.selection)):
                 raise HTTPException(409, "O portfólio publicado não corresponde à seleção atual. Execute a análise novamente.")
         if domain == "portfolio":
-            if ctx.portfolio is not None:
-                _invalidate_portfolio(ctx)
+            # Selection-only runs can start while the first portfolio is being calculated.
+            _invalidate_portfolio(ctx)
             ctx.portfolio = value
             ctx.restored = False
         ctx.artifacts[domain] = value

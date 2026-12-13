@@ -1,5 +1,6 @@
 """Portfolio orchestration; optimizer and historical-return conventions are unchanged."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 import logging
@@ -17,7 +18,7 @@ from pypfopt.hierarchical_portfolio import HRPOpt
 from scipy.stats import linregress, norm
 
 from backend.serialization import StrictModel, clean_json, csv_response, figure
-from backend.state import PortfolioSnapshot, artifact, begin, publish, session
+from backend.state import PortfolioSnapshot, artifact, begin, publish, require_portfolio, session
 from utils import db, l2_cache
 from utils.assets import (
     asset_currency, is_synthetic_fixed_income, is_valid_asset_ticker, modeled_history_notice,
@@ -642,6 +643,32 @@ def restored_mode(tickers, saved, target):
     if len(covered) == len(tickers):
         return "Pesos salvos (restaurados)"
     return "Pesos salvos com complemento igual (restaurados)"
+
+
+@dataclass
+class SelectionSnapshot:
+    revision: int
+    tickers: list[str]
+    weights: dict[str, float]
+    mode: str
+    id: None = None
+    returns: pd.DataFrame = field(default_factory=pd.DataFrame)
+
+
+def analysis_selection(ctx, target: Literal["simulation", "news"]) -> PortfolioSnapshot | SelectionSnapshot:
+    """Read the current allocation without calculating or publishing a portfolio."""
+    with ctx.lock:
+        if ctx.portfolio is not None:
+            return require_portfolio(ctx)
+        tickers = list(ctx.selection)
+        if not tickers:
+            raise HTTPException(422, "Selecione pelo menos um ativo.")
+        if ctx.restored:
+            saved_tickers, saved = db.portfolio_get(ctx.uid)
+            if [normalize_ticker(ticker) for ticker in saved_tickers] == tickers:
+                return SelectionSnapshot(ctx.revision, tickers, restored_weights(tickers, saved, target),
+                                         restored_mode(tickers, saved, target))
+        return SelectionSnapshot(ctx.revision, tickers, dict.fromkeys(tickers, 1 / len(tickers)), "Pesos iguais")
 
 
 def restore_portfolio(ctx, target, revision):

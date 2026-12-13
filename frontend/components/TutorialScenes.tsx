@@ -992,7 +992,7 @@ export function PortfolioScene({
           setStrategy("markowitz");
         }, 560))) break;
 
-        // Beat 1: Click Calcular carteira -> unlocks F3 & F4
+        // Beat 1: Click Calcular carteira
         onBeatChange(1);
         if (!(await runner.moveTo("btn-load-pf", "Calcular carteira", { offsetX: 0.52, offsetY: 0.54, settleMs: 640 }))) break;
         if (!(await runner.click(() => {
@@ -1040,26 +1040,22 @@ export function PortfolioScene({
           type="button"
           role="tab"
           aria-selected={view === "simulacao"}
-          disabled={!ready}
           {...demoProps("nav-simulacao", hoverTarget, pressTarget)}
-          onClick={() => { onUserInteract(); if (ready) setView("simulacao"); }}
+          onClick={() => { onUserInteract(); setView("simulacao"); }}
         >
           <kbd>F3</kbd> Simulação
-          <span className={`cmd-ready${ready ? " is-ready" : ""}`} aria-hidden="true" />
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={view === "noticias"}
-          disabled={!ready}
           {...demoProps("nav-noticias", hoverTarget, pressTarget)}
-          onClick={() => { onUserInteract(); if (ready) setView("noticias"); }}
+          onClick={() => { onUserInteract(); setView("noticias"); }}
         >
           <kbd>F4</kbd> Notícias
-          <span className={`cmd-ready${ready ? " is-ready" : ""}`} aria-hidden="true" />
         </button>
         <span className="tut-mini-nav-hint">
-          {ready ? "■ liberadas" : "□ carregue a carteira"}
+          {ready ? "Pesos da carteira" : "Pesos iguais"}
         </span>
       </div>
 
@@ -1153,13 +1149,13 @@ export function PortfolioScene({
       {view === "noticias" && (
         <div className="tut-news-pane">
           <div className="tut-mini-bar">
-            <span>Notícias da carteira · F4</span>
+            <span>Notícias dos ativos · F4</span>
             <span className="tut-mini-meta">filtradas pelos 3 ativos</span>
           </div>
           <ul className="tut-news-list">
             <li>
               <span className="tut-tk"><i style={{ background: demoColor(0) }} aria-hidden="true" />PETR4</span>
-              <span>Cobertura recente agrupada por ativo da carteira</span>
+              <span>Cobertura recente agrupada por ativo selecionado</span>
               <span className="tut-pill is-pos">+ positiva</span>
             </li>
             <li>

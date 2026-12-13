@@ -1,11 +1,11 @@
 # Notícias
 
-Notícias fetches Google News RSS for each ticker in the loaded portfolio (last 7 days, up to 10 unique items per ticker). It classifies each article with Jev, or with a clearly labelled lexical fallback, and shows a weight-based tone score (0–100), coverage, per-ticker tone, and a filterable, paginated article feed.
+Notícias fetches Google News RSS for each ticker in the selection (last 7 days, up to 10 unique items per ticker). It classifies each article with Jev, or with a clearly labelled lexical fallback, and shows a weight-based tone score (0–100), coverage, per-ticker tone, and a filterable, paginated article feed.
 
 ## Sub-features
 
-- `news-gate` shows the empty state `Portfólio não configurado` (no selection) or `Atualize o portfólio` (selection without a current load).
-- `news-analyze` runs automatically when the page opens with a loaded portfolio and shows `Tom da amostra disponível`.
+- `news-selection` shows market headlines and the asset picker with an empty selection.
+- `news-analyze` runs automatically when the page opens with selected assets and shows `Tom da seleção`.
 - `news-engine` shows the badge `Jev disponível` or `PLN Léxico (fallback)`. Each article's `Detalhes do algoritmo PLN (…)` names its engine.
 - `news-filters` covers `Filtrar por ativo`, `Ordenar por`, `Filtrar por sentimento`, and `Filtrar por intensidade`. They do not change the score.
 - `news-paging` uses `Ver mais N notícias (M restantes)`.
@@ -20,11 +20,11 @@ Notícias fetches Google News RSS for each ticker in the loaded portfolio (last 
 
 Preconditions:
 
-- Baseline from `README.md`, plus a **loaded** portfolio from the Portfólio recipe in this run.
+- Start from the baseline in `README.md` with an empty selection.
 - Google News reachable. `TYPESAFE_API_KEY` must be set for Jev; without it the lexical fallback is used.
 
-- **Gate.** With a selection but no load, run `$V browser click "Notícias" --role link` and `$V browser wait-text "Atualize o portfólio"`.
-- **Analyze.** After a Portfólio load, run `$V browser click "Notícias" --role link` and `$V browser wait-text "Tom da amostra disponível" --timeout 600`. The text shows `Carteira: PETR4 …% · VALE3 …%`, `Nota do tom da carteira (/100)`, and an engine badge. Capture to `$EV/noticias/`.
+- **Selection.** Open `/noticias` and choose PETR4 in `Adicionar ativos` without visiting Carteira.
+- **Analyze.** Run `$V browser wait-text "Tom da seleção" --timeout 600`. Check for PETR4 with 100% weight under `Ativos e pesos`.
 - **Filter.** Run `$V browser select "Filtrar por sentimento" Otimista`. The line `X de Y notícias após filtros` changes, while `Nota do tom da carteira: …` stays identical.
 - **Paging.** If more than 15 articles match, run `$V browser click "Ver mais" --contains`. The visible count grows by up to 15.
 - **Refresh.** Run `$V browser click "Atualizar notícias"`, then `$V browser wait-text "Buscando feeds" --timeout 30` and `$V browser wait-text "Buscando feeds" --gone --timeout 600`. A new `Amostra em <timestamp>` shows.

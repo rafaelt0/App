@@ -60,7 +60,7 @@ const steps: StepDef[] = [
     id: "portfolio",
     shortLabel: "Carteira",
     title: "Monte a carteira e simule cenários",
-    body: <>Com dois ou mais ativos, escolha a estratégia na <strong>Carteira</strong> e clique em <strong>Calcular carteira</strong>. Isso libera <strong>Simulação</strong> (Monte Carlo) e <strong>Notícias</strong> para acompanhar os papéis.</>,
+    body: <>Escolha um ou mais ativos em <strong>Simulação</strong> ou <strong>Notícias</strong>. Para usar pesos otimizados, calcule uma <strong>Carteira</strong> com pelo menos dois ativos.</>,
     hint: "Telas: F2 · F3 · F4",
     beats: ["Escolher estratégia", "Calcular carteira", "Abrir Simulação", "Ajustar horizonte"],
     tryAction: { label: "Abrir Carteira", href: "/portfolio" },

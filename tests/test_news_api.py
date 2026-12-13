@@ -994,3 +994,16 @@ def test_english_event_across_two_outlets_collapses_cleanly(client, context, mon
     assert data["articles"][0]["tickers"] == ["AAPL"]
     assert data["summary"]["observation_count"] == 1
     assert data["feeds"][0]["recent_count"] == 1
+
+
+def test_news_uses_selection_without_portfolio(client, context, monkeypatch):
+    monkeypatch.setattr(news, "get_portfolio_news", lambda ticker: {"ok": True, "items": []})
+    replace_selection(context, ["PETR4"], 0)
+    for endpoint in ("analyze", "refresh"):
+        response = client.post(f"/api/news/{endpoint}", json={"revision": 1, "portfolio_id": None})
+        assert response.status_code == 200
+        assert response.json()["weights"] == {"PETR4": 1.0}
+        assert response.json()["portfolio_id"] is None
+        assert context.portfolio is None
+    replace_selection(context, [], 1)
+    assert client.post("/api/news/analyze", json={"revision": 2}).status_code == 422

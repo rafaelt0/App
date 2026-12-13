@@ -104,7 +104,7 @@ O SQLite guarda favoritos, sessões anônimas (`browser_sessions`, expirando ap�
 
 Resultados pesados são temporários. O processo mantém até 32 contextos ativos e descarta contextos ociosos após duas horas ou sob pressão de capacidade. Uma solicitação em andamento protege seu contexto contra descarte. Após perda de resultados, a carteira salva pode ser restaurada; mudar a seleção exige uma nova análise.
 
-A API admite duas análises pesadas simultâneas. Uma terceira recebe uma resposta explícita de indisponibilidade. Simulação e notícias usam a carteira atual da sessão, não pesos enviados livremente pelo navegador.
+A API admite duas análises pesadas simultâneas. Uma terceira recebe uma resposta explícita de indisponibilidade. Simulação e Notícias aceitam um ou mais ativos da seleção da sessão. A API usa os pesos da carteira calculada ou restaurada quando disponíveis e pesos iguais para uma seleção nova. Sem histórico de carteira, a simulação usa dois anos por padrão.
 
 ## Verificar alterações
 
