@@ -34,13 +34,16 @@
 .pane-monitor .pane-body > .pane-sub { padding-inline: 12px; }
 .quick-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 12px 16px; border-bottom: 1px solid var(--border-subtle); }
 .quick-bar .pane-sub { padding: 0; }
-.quick-cats { flex: 1 1 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 3px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-input); }
-.quick-cats button { display: inline-flex; align-items: center; justify-content: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 26px; min-height: 26px; padding: 0 2px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); font-size: 12px; }
-.quick-cats button:hover:not(:disabled) { background: var(--surface-panel); border-color: transparent; color: var(--text); }
-.quick-cats button[aria-pressed="true"] { border-color: var(--border-default); background: var(--surface-muted); color: var(--text-primary); font-weight: 600; }
-/* Labels sit centred in equal cells; seven columns only once the widest bold label fits. */
-@container pane (min-width: 620px) { .quick-cats { grid-template-columns: repeat(7, minmax(0, 1fr)); } }
-@container pane (max-width: 340px) { .pane .quick-cats { gap: 2px; padding: 1px; } .quick-cats button { padding-inline: 0; } }
+/* Quick-list tabs in one row: an R$/US$ market switch (Brasil/Exterior), then that market's classes, scrolling sideways if they overflow. */
+.quick-cats { flex: 1 1 100%; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.quick-market { display: inline-flex; flex: none; padding: 1px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-input); }
+.quick-cats button { flex: 0 0 auto; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.quick-market button { height: 24px; min-height: 24px; padding: 0 7px; font: 500 11.5px var(--mono); font-variant-numeric: var(--numeric); }
+.quick-classes { display: flex; flex: 1 1 auto; min-width: 0; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.quick-classes button { height: 26px; min-height: 26px; padding: 0 7px; }
+.quick-cats button:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--surface-panel); border-color: transparent; color: var(--text); }
+.quick-market button[aria-pressed="true"] { border-color: var(--border-default); background: var(--surface-muted); color: var(--text-primary); font-weight: 600; }
+.quick-classes button[aria-pressed="true"] { border-color: var(--brand-line); background: var(--brand-tint); color: var(--text-primary); font-weight: 600; }
 .monitor-start { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 20px; padding: 12px 16px; border-bottom: 1px solid var(--border-subtle); background: var(--surface-canvas); }
 .monitor-start .stock-picker { flex: 1 1 440px; max-width: 580px; min-width: min(100%, 240px); }
 .monitor-start .stock-picker > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
@@ -73,10 +76,21 @@
 }
 .pane-sectors .pane-body { padding: 0; gap: 0; }
 .pane-sectors .pane-body > .note, .pane-sectors .pane-body > .load { margin: 0 10px 8px; }
-.hm-controls { display: flex; flex-wrap: wrap; gap: 6px 10px; padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); }
+.hm-controls { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--border-subtle); }
 .map-help { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 6px 10px; color: var(--text-2); font: 12.5px var(--sans); }
-.hm-controls label { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px; }
-.hm-controls select { width: auto; max-width: 220px; height: 26px; font-size: 12px; }
+.hm-controls label { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
+.hm-controls select { width: auto; min-width: 0; max-width: 200px; height: 26px; padding: 0 24px 0 8px; font-size: 12px; background-position: right 7px center; text-overflow: ellipsis; }
+/* Classe and Setor stay in the bar; Tamanho and Cor fold into the Exibição disclosure. */
+.hmc-more { position: relative; flex: none; margin-left: auto; }
+.hmc-more > summary { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 1px solid var(--border-default); border-radius: var(--radius-md); color: var(--text-2); font: 500 12px var(--sans); list-style: none; cursor: pointer; }
+.hmc-more > summary::-webkit-details-marker { display: none; }
+.hmc-more > summary::after { content: ""; width: 6px; height: 6px; margin-top: -3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); transition: transform 150ms; }
+.hmc-more[open] > summary::after { margin-top: 3px; transform: rotate(-135deg); }
+.hmc-more > summary:hover { border-color: var(--border-hover); color: var(--text); }
+.hmc-more > summary:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 1px; }
+.hmc-panel { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; display: grid; gap: 8px; width: 220px; padding: 10px; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-panel); }
+.hm-controls .hmc-panel label { display: grid; gap: 4px; }
+.hm-controls .hmc-panel select { width: 100%; max-width: none; }
 .hmap { position: relative; flex: 1; min-height: 420px; margin: 1px; overflow: hidden; background: var(--bg); }
 /* Skip link straight past the treemap: one Tab stop instead of hundreds. */
 .hm-skip-link { display: inline-flex; align-items: center; min-height: 32px; padding: 0 10px; color: var(--brand-primary); font: 500 12.5px var(--sans); text-decoration: none; }
@@ -261,7 +275,6 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 @media (max-width: 640px) {
   .heads li { contain-intrinsic-size: auto 44px; }
   .quick-bar { padding-inline: 12px; }
-  .quick-cats { gap: 4px; }
   .quick-cats button { height: 34px; }
   .monitor.is-quick { table-layout: fixed; }
   .monitor.is-quick .quick-detail { display: none; }
@@ -304,13 +317,9 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
   .quick-identity { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font: 11px/1.2 var(--sans); padding-bottom: 3px; }
   .home-main[data-overview="true"] .monitor-start { padding: 10px; }
   .quick-bar { padding: 0 6px 7px; }
-  .quick-cats { border: 0; background: transparent; padding: 0; }
   .pane-monitor .pane-body.is-flush > .pane-foot { margin-top: auto; border-top: 1px solid var(--line); }
 }
-.hm-controls label { min-width: 0; flex: 1 1 138px; }
-.hm-controls select { width: 100%; min-width: 0; padding-inline: 6px; }
-@media (max-width: 900px) { .hm-controls select { height: 44px; } }
-.hm-controls label:last-child { flex-grow: 1.4; }
+@media (max-width: 900px) { .hm-controls select, .hmc-more > summary { height: 44px; } }
 
 .pane-sectors .hm-head { background: var(--surface-muted); }
 .hm-body b { font-family: var(--mono); letter-spacing: -.035em; }
@@ -327,7 +336,7 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 /* Coarse pointers: home controls that pin a smaller height keep a 44px hit area. */
 @media (pointer: coarse) {
   .quick-cats button { min-height: 44px; }
-  .hm-controls select { min-height: 44px; }
+  .hm-controls select, .hmc-more > summary { min-height: 44px; }
   .hm-skip-link { min-height: 44px; }
   .link-btn { min-height: 44px; padding-inline: 6px; }
   .monitor .quick-action { padding-inline: 10px; }
