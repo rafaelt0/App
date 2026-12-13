@@ -764,7 +764,7 @@ export default function Shell({ children }: { children: ReactNode }) {
       <main id="conteudo" className="mesa-main" tabIndex={-1}>
         {!loading && view && <header className="workspace-intro">
           <div><h1><PageIcon href={view.href} />{view.title ?? view.label}</h1><p>{view.description}</p></div>
-          {pathname === "/" && session && <button type="button" onClick={openTutorial}><Icon name="tutorial" />Ver tutorial</button>}
+          {pathname === "/" && session && <button type="button" className="intro-link" onClick={openTutorial}><Icon name="tutorial" />Ver tutorial</button>}
         </header>}
         {children}
       </main>

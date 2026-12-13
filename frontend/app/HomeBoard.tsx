@@ -503,7 +503,6 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
         </li>)}
       </ul>
       : laid.length > 0 && <>
-    <a className="hm-skip-link" href="#mapa-de-calor-depois">Pular mapa de calor</a>
     <div className="hmap" ref={setMap} role="group" onKeyDown={onHeatKeyDown} aria-label={`Mapa de calor: área por ${sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}, cor por ${color.label.toLocaleLowerCase("pt-BR")}. Use as setas do teclado para navegar entre ${classInfo.many.replace(" B3", "")} e Enter para analisar.`}>
       {laid.map(sector => {
         const known = sector.key !== UNKNOWN_SECTOR;
