@@ -47,6 +47,10 @@ type MonitorProps = {
 };
 
 const starterTabs: { key: AssetClass; label: string }[] = HOME_CLASSES.map(item => ({ key: item.key, label: item.tab }));
+// Quick-list tabs split by market: BRL classes under Brasil, USD classes under Exterior.
+const DOMESTIC_CLASSES: ReadonlySet<AssetClass> = new Set<AssetClass>(["acao_br", "fii", "titulo", "etf"]);
+const domesticTabs = starterTabs.filter(tab => DOMESTIC_CLASSES.has(tab.key));
+const foreignTabs = starterTabs.filter(tab => !DOMESTIC_CLASSES.has(tab.key));
 
 type MonitorQuote = {
   price: number; change: number | null; currency?: string | null; digits?: number; as_of?: string | null;
@@ -140,6 +144,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
   const [showAll, setShowAll] = useState(false);
   const [seenClass, setSeenClass] = useState(assetClass);
   if (seenClass !== assetClass) { setSeenClass(assetClass); setShowAll(false); }
+  const domestic = DOMESTIC_CLASSES.has(assetClass);
   const wide = useMedia("(min-width: 901px)");
   const initialRows = wide ? 14 : 6;
   const shownStarters = showAll ? starters : starters.slice(0, initialRows);
@@ -196,7 +201,13 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
       <div className="quick-bar">
         <h3 className="visually-hidden">Ativos para análise rápida</h3>
         <div className="quick-cats" role="group" aria-label="Classes de ativos em destaque">
-          {starterTabs.map(tab => <button type="button" key={tab.key} aria-pressed={assetClass === tab.key} onClick={() => onAssetClass(tab.key)}>{tab.label}</button>)}
+          <div className="quick-market" role="group" aria-label="Mercado">
+            <button type="button" aria-pressed={domestic} aria-label="Brasil, em reais" title="Brasil" onClick={() => { if (!domestic) onAssetClass("acao_br"); }}>R$</button>
+            <button type="button" aria-pressed={!domestic} aria-label="Exterior, em dólares" title="Exterior" onClick={() => { if (domestic) onAssetClass("acao_us"); }}>US$</button>
+          </div>
+          <div className="quick-classes" role="group" aria-label={domestic ? "Classes do Brasil" : "Classes do exterior"}>
+            {(domestic ? domesticTabs : foreignTabs).map(tab => <button type="button" key={tab.key} aria-pressed={assetClass === tab.key} onClick={() => onAssetClass(tab.key)}>{tab.label}</button>)}
+          </div>
         </div>
       </div>
       <ScrollX label="Ativos para análise rápida"><table className="grid monitor is-quick"><caption className="visually-hidden">Ativos para análise rápida</caption>
@@ -459,9 +470,14 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
     actions={isB3 ? <button type="button" disabled={busy} onClick={onRefresh} title="Limpa o cache compartilhado da Fundamentus e busca novos dados">Atualizar Fundamentus</button> : undefined}>
     <div className="hm-controls">
       <label>Classe<select aria-label="Classe" value={assetClass} onChange={event => onAssetClass(event.target.value as AssetClass)}>{heatClasses.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
-      <label>Tamanho<select aria-label="Tamanho" value={sizeBy} onChange={event => setSizeBy(event.target.value as SizeBy)}>{Object.entries(sizeOptions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-      {!phone && <label>Cor<select aria-label="Cor" value={colorBy} onChange={event => setColorBy(event.target.value as ColorBy)}>{Object.entries(colorOptions).map(([key, option]) => <option key={key} value={key}>{option.label}</option>)}</select></label>}
       <label>Setor<select aria-label="Setor" value={only} onChange={event => openSector(event.target.value)}><option value="">Todos os setores</option>{names.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
+      <details className="hmc-more">
+        <summary>Exibição</summary>
+        <div className="hmc-panel">
+          <label>Tamanho<select aria-label="Tamanho" value={sizeBy} onChange={event => setSizeBy(event.target.value as SizeBy)}>{Object.entries(sizeOptions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+          {!phone && <label>Cor<select aria-label="Cor" value={colorBy} onChange={event => setColorBy(event.target.value as ColorBy)}>{Object.entries(colorOptions).map(([key, option]) => <option key={key} value={key}>{option.label}</option>)}</select></label>}
+        </div>
+      </details>
     </div>
     <div className="map-help">
       <span>{phone ? (selection.length ? `Toque em ${classInfo.art} ${classInfo.one} para adicioná-${classInfo.pron} à seleção.` : `Toque em ${classInfo.art} ${classInfo.one} para analisar.`) : selection.length ? `Escolha ${classInfo.art} ${classInfo.one} no mapa para adicioná-${classInfo.pron} à seleção.` : `Escolha ${classInfo.art} ${classInfo.one} no mapa para analisar.`}</span>
