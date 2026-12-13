@@ -80,6 +80,19 @@
 .map-help { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 6px 10px; color: var(--text-2); font: 12.5px var(--sans); }
 .hm-controls label { display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
 .hm-controls select { width: auto; min-width: 0; max-width: 200px; height: 26px; padding: 0 24px 0 8px; font-size: 12px; background-position: right 7px center; text-overflow: ellipsis; }
+.hm-controls .list-select { position: relative; display: flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 6px; color: var(--text-2); font: 500 12px/1.35 var(--sans); white-space: nowrap; }
+.hm-controls .list-select > button { display: block; width: auto; min-width: 0; max-width: 200px; height: 26px; padding: 0 24px 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface-input) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%239AA2B4' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E") no-repeat right 7px center; color: var(--text); font: 400 12px var(--sans); text-align: left; cursor: pointer; }
+.hm-controls .list-select > button > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hm-controls .list-select > button:hover { border-color: var(--border-hover); }
+.hm-controls .list-select > button:focus-visible { outline: none; border-color: var(--brand-primary); }
+/* ListSelect picks the edge: left when the list fits, right (width capped to the room on the left) near the screen edge. */
+.list-select > ul { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; min-width: 100%; width: max-content; max-width: 320px; max-height: min(320px, 60vh); margin: 0; padding: 4px 0; overflow-y: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-panel); list-style: none; }
+.list-select > ul > li { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px 0 6px; color: var(--text); font: 400 12.5px var(--sans); white-space: normal; cursor: pointer; }
+.list-select > ul[data-right] { left: auto; right: 0; }
+.list-select > ul[data-up] { top: auto; bottom: calc(100% + 4px); }
+.list-select > ul > li[data-active] { background: var(--surface-muted); outline: 1px solid var(--brand-primary); outline-offset: -1px; }
+.list-select > ul > li[aria-selected="true"] { font-weight: 600; }
+.list-select-check { flex: none; width: 14px; color: var(--brand-primary); text-align: center; }
 /* Classe and Setor stay in the bar; Tamanho and Cor fold into the Exibição disclosure. */
 .hmc-more { position: relative; flex: none; margin-left: auto; }
 .hmc-more > summary { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 1px solid var(--border-default); border-radius: var(--radius-md); color: var(--text-2); font: 500 12px var(--sans); list-style: none; cursor: pointer; }
@@ -321,7 +334,7 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
   .quick-bar { padding: 0 6px 7px; }
   .pane-monitor .pane-body.is-flush > .pane-foot { margin-top: auto; border-top: 1px solid var(--line); }
 }
-@media (max-width: 900px) { .hm-controls select, .hmc-more > summary { height: 44px; } }
+@media (max-width: 900px) { .hm-controls select, .hm-controls .list-select > button, .hmc-more > summary { height: 44px; } .hm-controls .list-select > button { font-size: 16px; } .list-select > ul > li { min-height: 44px; } }
 
 .pane-sectors .hm-head { background: var(--surface-muted); }
 .hm-body b { font-family: var(--mono); letter-spacing: -.035em; }
@@ -338,7 +351,8 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 /* Coarse pointers: home controls that pin a smaller height keep a 44px hit area. */
 @media (pointer: coarse) {
   .quick-cats button { min-height: 44px; }
-  .hm-controls select, .hmc-more > summary { min-height: 44px; }
+  .hm-controls select, .hm-controls .list-select > button, .hmc-more > summary { min-height: 44px; }
+  .list-select > ul > li { min-height: 44px; }
   .hm-skip-link { min-height: 44px; }
   .link-btn { min-height: 44px; padding-inline: 6px; }
   .monitor .quick-action { padding-inline: 10px; }

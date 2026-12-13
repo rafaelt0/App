@@ -3,6 +3,7 @@ import { Icon } from "../components/Icon";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { MAX_SELECTION, type AssetClass, type Stock } from "../components/AppProvider";
 import { Change, stripQuote, tickerColor, useMarket } from "../components/Shell";
+import ListSelect from "../components/ListSelect";
 import StockLogo from "../components/StockLogo";
 import { formatBrasilia, formatCompactValue, formatValue, Loading, Notice, Pane, relativeAge, ScrollX, useMedia, ValueText } from "../components/ui";
 import { quickTickers, quickTickersByClass, SYNTHESIS_CLASSES, universeChanges, type Company, type HomeResult, type UniverseChanges } from "../lib/home";
@@ -470,7 +471,7 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
     actions={isB3 ? <button type="button" disabled={busy} onClick={onRefresh} title="Limpa o cache compartilhado da Fundamentus e busca novos dados">Atualizar Fundamentus</button> : undefined}>
     <div className="hm-controls">
       <label>Classe<select aria-label="Classe" value={assetClass} onChange={event => onAssetClass(event.target.value as AssetClass)}>{heatClasses.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
-      <label>Setor<select aria-label="Setor" value={only} onChange={event => openSector(event.target.value)}><option value="">Todos os setores</option>{names.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
+      <ListSelect label="Setor" value={only} options={[{ value: "", label: "Todos os setores" }, ...names.map(name => ({ value: name, label: name }))]} onChange={openSector} />
       <details className="hmc-more">
         <summary>Exibição</summary>
         <div className="hmc-panel">
