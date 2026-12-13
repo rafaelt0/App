@@ -85,10 +85,12 @@
 .hm-controls .list-select > button > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hm-controls .list-select > button:hover { border-color: var(--border-hover); }
 .hm-controls .list-select > button:focus-visible { outline: none; border-color: var(--brand-primary); }
-.list-select > ul { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; min-width: 100%; width: max-content; max-width: min(320px, calc(100vw - 20px)); max-height: min(320px, 60vh); margin: 0; padding: 4px 0; overflow-y: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-panel); list-style: none; }
-.hm-controls .list-select > ul { left: auto; right: 0; }
+/* ListSelect picks the edge: left when the list fits, right (width capped to the room on the left) near the screen edge. */
+.list-select > ul { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; min-width: 100%; width: max-content; max-width: 320px; max-height: min(320px, 60vh); margin: 0; padding: 4px 0; overflow-y: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-panel); list-style: none; }
 .list-select > ul > li { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px 0 6px; color: var(--text); font: 400 12.5px var(--sans); white-space: normal; cursor: pointer; }
-.list-select > ul > li[data-active] { background: var(--surface-muted); }
+.list-select > ul[data-right] { left: auto; right: 0; }
+.list-select > ul[data-up] { top: auto; bottom: calc(100% + 4px); }
+.list-select > ul > li[data-active] { background: var(--surface-muted); outline: 1px solid var(--brand-primary); outline-offset: -1px; }
 .list-select > ul > li[aria-selected="true"] { font-weight: 600; }
 .list-select-check { flex: none; width: 14px; color: var(--brand-primary); text-align: center; }
 /* Classe and Setor stay in the bar; Tamanho and Cor fold into the Exibição disclosure. */

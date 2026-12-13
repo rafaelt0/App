@@ -13,6 +13,8 @@ export default function ListSelect({ label, value, options, onChange }: { label:
   const [open, setOpen] = useState(false);
   const selected = Math.max(0, options.findIndex(option => option.value === value));
   const [active, setActive] = useState(selected);
+  const [place, setPlace] = useState({ up: false, right: false, left: 0, maxWidth: 320 });
+  const list = useRef<HTMLUListElement>(null);
   const optionId = (index: number) => `${id}-${index}`;
 
   useEffect(() => {
@@ -24,9 +26,22 @@ export default function ListSelect({ label, value, options, onChange }: { label:
 
   const signature = options.map(option => option.value).join("\n");
   useEffect(() => { setOpen(false); }, [signature]);
-  useEffect(() => { if (open) document.getElementById(optionId(active))?.scrollIntoView({ block: "nearest" }); });
+  // Keep the active option visible by scrolling the list itself, never the page.
+  useEffect(() => {
+    const box = list.current, item = box?.children[active] as HTMLElement | undefined;
+    if (!box || !item) return;
+    if (item.offsetTop < box.scrollTop) box.scrollTop = item.offsetTop;
+    else if (item.offsetTop + item.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = item.offsetTop + item.offsetHeight - box.clientHeight;
+  }, [open, active]);
 
-  const show = () => { setActive(selected); setOpen(true); };
+  const show = () => {
+    // Open upward only when the space below is too short for the list and above is roomier.
+    const rect = button.current?.getBoundingClientRect();
+    // Align to the control's left edge when a full-width list fits; otherwise to its right edge, capped to the room on the left.
+    const right = !!rect && window.innerWidth - rect.left - 8 < 320;
+    if (rect) setPlace({ up: window.innerHeight - rect.bottom < 240 && rect.top > window.innerHeight - rect.bottom, right, left: button.current?.offsetLeft ?? 0, maxWidth: right ? Math.max(rect.width, Math.min(320, rect.right - 8)) : 320 });
+    setActive(selected); setOpen(true);
+  };
   const pick = (index: number) => { setOpen(false); button.current?.focus(); if (options[index] && options[index].value !== value) onChange(options[index].value); };
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -42,13 +57,13 @@ export default function ListSelect({ label, value, options, onChange }: { label:
     else if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); setActive(jumpByLetter(options.map(option => option.label), active, key)); }
   };
 
-  return <span className="list-select" ref={root}>
+  return <span className="list-select" ref={root} onBlur={event => { if (!root.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
     <span className="list-select-label">{label}</span>
     <button ref={button} type="button" role="combobox" aria-haspopup="listbox" aria-expanded={open} aria-label={label} aria-controls={open ? `${id}-list` : undefined}
       aria-activedescendant={open ? optionId(active) : undefined} onClick={() => (open ? setOpen(false) : show())} onKeyDown={onKeyDown}>
       <span>{options[selected]?.label}</span>
     </button>
-    {open && <ul id={`${id}-list`} role="listbox" aria-label={label}>
+    {open && <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} data-up={place.up || undefined} data-right={place.right || undefined} style={{ maxWidth: place.maxWidth, left: place.right ? undefined : place.left }} onMouseDown={event => event.preventDefault()}>
       {options.map((option, index) => <li key={option.value} id={optionId(index)} role="option" aria-selected={index === selected}
         data-active={index === active || undefined} onPointerEnter={() => setActive(index)} onClick={() => pick(index)}>
         <span className="list-select-check" aria-hidden="true">{index === selected ? "✓" : ""}</span>{option.label}
