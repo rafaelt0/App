@@ -73,10 +73,12 @@ async function main() {
 
     await page.setViewportSize({ width: 375, height: 1000 });
     await check("ticker-selected-mobile");
-    const menu = page.getByRole("button", { name: "Menu", exact: true });
+    // Phones: pages live in the bottom tab bar; the "Mais" drawer holds selection, tutorial and clock.
+    assert.equal(await page.locator(".cmd-views").evaluate(element => getComputedStyle(element).position), "fixed");
+    const menu = page.locator(".cmd-menu");
     await menu.click();
     assert.equal(await menu.getAttribute("aria-expanded"), "true");
-    await page.getByRole("link", { name: "Portfólio", exact: true }).first().focus();
+    await page.getByRole("button", { name: "Ver tutorial", exact: true }).first().focus();
     await page.keyboard.press("Escape");
     assert.equal(await menu.getAttribute("aria-expanded"), "false");
     assert.equal(await menu.evaluate(element => element === document.activeElement), true);

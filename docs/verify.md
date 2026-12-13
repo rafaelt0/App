@@ -57,7 +57,7 @@ $V browser click "Exportar alocação (CSV)" --download          # waits for the
 $V browser text main                                # visible text of <main>
 $V browser snapshot <evidence>/<feature>/NN-step.aria.txt
 $V browser screenshot <evidence>/<feature>/NN-step.png [--full]
-$V browser viewport 375 812                         # responsive checks (<1024 px hides the sidebar behind "Menu")
+$V browser viewport 375 812                         # responsive checks (<=900 px: pages in the bottom tab bar, selection behind "Mais")
 $V db "select uid, tickers, weights from portfolio" # read-only SQL against the run's scratch DB
 ```
 

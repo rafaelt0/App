@@ -61,8 +61,8 @@
   .scr-grid { display: block; width: 100%; }
   .scr-grid thead { display: none; }
   .scr-grid tbody { display: grid; gap: 8px; }
-  .scr-grid tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--pane); content-visibility: auto; contain-intrinsic-size: auto 240px; }
-  .scr-grid tbody tr th { position: static; left: auto; z-index: auto; grid-column: 1 / -1; height: auto; padding: 0 0 8px; border: 0; border-bottom: 1px solid var(--border-subtle); background: transparent; white-space: normal; }
+  .scr-grid tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; padding: 6px 12px 10px; border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--pane); content-visibility: auto; contain-intrinsic-size: auto 180px; }
+  .scr-grid tbody tr th { position: static; left: auto; z-index: auto; grid-column: 1 / -1; height: auto; padding: 0 0 6px; border: 0; border-bottom: 1px solid var(--border-subtle); background: transparent; white-space: normal; }
   .scr-stock { gap: 8px; }
   .scr-row-select { flex: 1 1 auto; justify-content: flex-start; min-width: 0; min-height: 44px; padding-left: 0; }
   .scr-analyze { flex: none; height: 44px; min-height: 44px; padding: 0 12px; border: 1px solid var(--border-default); background: var(--surface-muted); color: var(--brand-primary); }

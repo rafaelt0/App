@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import type { ReactNode } from "react";
 import AppProvider from "../components/AppProvider";
@@ -28,6 +28,9 @@ export const metadata: Metadata = {
   description: "Fundamentos, portfólio, simulação, notícias e screener da B3.",
   icons: { icon: "/favicon.svg" },
 };
+
+/** viewport-fit=cover lets the bottom tab bar and drawers pad themselves with env(safe-area-inset-*). */
+export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   // The boot script applies a saved palette before first paint; the DOM attribute wins over the server default.
