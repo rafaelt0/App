@@ -45,7 +45,7 @@ export default function ListSelect({ label, value, options, onChange }: { label:
       const full = Math.min(320, window.innerHeight * 0.6), below = window.innerHeight - rect.bottom - 12, above = rect.top - 12;
       const up = below < full && above > below;
       const right = window.innerWidth - rect.left - 8 < 320;
-      setPlace({ up, right, left: button.current?.offsetLeft ?? 0, maxWidth: right ? Math.max(rect.width, Math.min(320, rect.right - 8)) : 320, maxHeight: Math.max(120, Math.min(full, up ? above : below)) });
+      setPlace({ up, right, left: button.current?.offsetLeft ?? 0, maxWidth: right ? Math.max(rect.width, Math.min(320, rect.right - 8)) : 320, maxHeight: Math.max(0, Math.min(full, up ? above : below)) });
     }
     setActive(selected); setOpen(true);
   };
@@ -72,7 +72,7 @@ export default function ListSelect({ label, value, options, onChange }: { label:
     </button>
     {open && <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} data-up={place.up || undefined} data-right={place.right || undefined} style={{ maxWidth: place.maxWidth, maxHeight: place.maxHeight, left: place.right ? undefined : place.left }} onMouseDown={event => event.preventDefault()}>
       {options.map((option, index) => <li key={option.value} id={optionId(index)} role="option" aria-selected={index === selected}
-        data-active={index === active || undefined} onPointerEnter={() => setActive(index)} onClick={() => pick(index)}>
+        data-active={index === active || undefined} onPointerMove={event => { if (event.movementX || event.movementY) setActive(index); }} onClick={() => pick(index)}>
         <span className="list-select-check" aria-hidden="true">{index === selected ? "✓" : ""}</span>{option.label}
       </li>)}
     </ul>}
