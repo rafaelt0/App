@@ -402,6 +402,8 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .workspace-intro .page-icon, .welcome-steps .page-icon { width: 22px; height: 22px; color: var(--brand-primary); }
 .workspace-intro p { margin: 0; padding-left: 14px; overflow: hidden; border-left: 1px solid var(--border-default); color: var(--text-3); font: 400 13px/1.2 var(--sans); white-space: nowrap; text-overflow: ellipsis; }
 .workspace-intro button { flex: none; margin-left: auto; height: 32px; min-height: 32px; padding: 0 12px; }
+.workspace-intro .intro-link { height: 28px; min-height: 28px; padding: 0 4px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--brand-primary); text-underline-offset: 3px; }
+.workspace-intro .intro-link:hover:not(:disabled) { background: none; color: var(--brand-primary-hover); text-decoration: underline; }
 .workspace-start { display: grid; grid-template-columns: clamp(300px, 26vw, 390px) minmax(0, 1fr); gap: 1px; background: var(--line); min-height: calc(100dvh - var(--chrome)); }
 .workspace-evidence { display: flex; flex-direction: column; min-width: 0; background: var(--pane); }
 .workspace-evidence > .pane-news { flex: 1; }

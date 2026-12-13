@@ -106,8 +106,6 @@
 .hm-controls .hmc-panel select { width: 100%; max-width: none; }
 .hmap { position: relative; flex: 1; min-height: 420px; margin: 1px; overflow: hidden; background: var(--bg); }
 /* Skip link straight past the treemap: one Tab stop instead of hundreds. */
-.hm-skip-link { display: inline-flex; align-items: center; min-height: 32px; padding: 0 10px; color: var(--brand-primary); font: 500 12.5px var(--sans); text-decoration: none; }
-.hm-skip-link:hover { color: var(--brand-primary-hover); text-decoration: underline; }
 .hm-legend:focus { outline: 2px solid var(--brand-primary); outline-offset: -2px; }
 .hm-sector { position: absolute; border: 1px solid var(--bg); }
 .hm-head { position: absolute; inset: 0 0 auto; display: block; height: 16px; padding: 0 4px; overflow: hidden; border: 0; border-radius: 0; background: transparent; color: var(--text-2); font: 500 11px/16px var(--sans); letter-spacing: 0; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
@@ -353,7 +351,6 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
   .quick-cats button { min-height: 44px; }
   .hm-controls select, .hm-controls .list-select > button, .hmc-more > summary { min-height: 44px; }
   .list-select > ul > li { min-height: 44px; }
-  .hm-skip-link { min-height: 44px; }
   .link-btn { min-height: 44px; padding-inline: 6px; }
   .monitor .quick-action { padding-inline: 10px; }
 }
