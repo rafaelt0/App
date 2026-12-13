@@ -18,14 +18,19 @@
 .scr-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
 /* Active criteria: the brand tint plus the removable chip itself, never colour alone. */
 .scr-chips .chip { color: var(--brand-primary); border-color: var(--brand-line); background: var(--brand-tint); }
+.pane-screener .pane-body { min-height: 0; }
 .pane-screener .pane-body > .note { margin: 6px 10px 0; }
 .scr-actionbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 38px; padding: 4px 14px; border-bottom: 1px solid var(--border-subtle); background: var(--surface-panel); }
 .scr-actionbar[data-selected="true"] { background: var(--brand-tint); }
 .scr-actionbar b { color: var(--brand-primary); font-size: 13px; }
 .scr-actionbar .ell { max-width: 260px; overflow: hidden; font: 12.5px var(--sans); white-space: nowrap; text-overflow: ellipsis; }
 .scr-actionbar .muted { font-size: 11.5px; }
-/* Rebased on the shell bands: pane bar (42) + criteria row (34) + action bar (38) + source footnote (30). */
-.scr-scroll { position: relative; height: calc(100dvh - var(--cmd-h) - var(--tape-h) - var(--status-h) - var(--main-chrome) - 144px); min-height: 320px; overflow: auto; }
+/* Fill the results pane height so tickers occupy the full available space above the pinned footer. */
+.scr-scroll { position: relative; flex: 1 1 0%; height: auto; min-height: 320px; overflow: auto; }
+.scr-grid thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-panel); }
+.scr-grid tbody th, .scr-grid tbody td { height: 34px; }
+.pane-screener .more-rows { flex: none; border-top: 1px solid var(--border-subtle); background: var(--surface-panel); }
+.pane-screener .pane-body > .pane-foot { flex: none; margin: 0; padding: 8px 14px; border-top: 1px solid var(--border-subtle); background: var(--surface-panel); }
 .scr-grid tbody tr { cursor: pointer; }
 .scr-grid tbody tr.selected-row > * { background: var(--brand-tint); }
 .scr-grid tbody tr.selected-row th { box-shadow: inset 2px 0 0 var(--brand-primary); }
