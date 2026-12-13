@@ -30,12 +30,15 @@ export default function ListSelect({ label, value, options, onChange }: { label:
   const signature = options.map(option => option.value).join("\n");
   useEffect(() => { setOpen(false); }, [signature]);
   // Keep the active option visible by scrolling the list itself, never the page.
-  useEffect(() => {
-    const box = list.current, item = box?.children[active] as HTMLElement | undefined;
+  const reveal = (index: number) => {
+    const box = list.current, item = box?.children[index] as HTMLElement | undefined;
     if (!box || !item) return;
     if (item.offsetTop < box.scrollTop) box.scrollTop = item.offsetTop;
     else if (item.offsetTop + item.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = item.offsetTop + item.offsetHeight - box.clientHeight;
-  }, [open, active]);
+  };
+  useEffect(() => { reveal(active); }, [open, active]);
+  // A keypress that keeps the same option (End twice after scrolling away) still brings it back into view.
+  const navigate = (next: number) => { if (next === active) reveal(next); else setActive(next); };
 
   const show = () => {
     const rect = button.current?.getBoundingClientRect();
@@ -47,6 +50,8 @@ export default function ListSelect({ label, value, options, onChange }: { label:
       const right = window.innerWidth - rect.left - 8 < 320;
       setPlace({ up, right, left: button.current?.offsetLeft ?? 0, maxWidth: right ? Math.max(rect.width, Math.min(320, rect.right - 8)) : 320, maxHeight: Math.max(0, Math.min(full, up ? above : below)) });
     }
+    // Safari does not focus a clicked button; the keyboard keeps working after a mouse open.
+    button.current?.focus({ preventScroll: true });
     setActive(selected); setOpen(true);
   };
   const pick = (index: number) => { setOpen(false); button.current?.focus(); if (options[index] && options[index].value !== value) onChange(options[index].value); };
@@ -60,8 +65,8 @@ export default function ListSelect({ label, value, options, onChange }: { label:
     if (key === "Escape") { event.preventDefault(); setOpen(false); }
     else if (key === "Tab") setOpen(false);
     else if (key === "Enter" || key === " ") { event.preventDefault(); pick(active); }
-    else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) { event.preventDefault(); setActive(moveIndex(active, key, options.length)); }
-    else if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); setActive(jumpByLetter(options.map(option => option.label), active, key)); }
+    else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) { event.preventDefault(); navigate(moveIndex(active, key, options.length)); }
+    else if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); navigate(jumpByLetter(options.map(option => option.label), active, key)); }
   };
 
   return <span className="list-select" ref={root} onBlur={event => { if (!root.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
@@ -72,7 +77,7 @@ export default function ListSelect({ label, value, options, onChange }: { label:
     </button>
     {open && <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} data-up={place.up || undefined} data-right={place.right || undefined} style={{ maxWidth: place.maxWidth, maxHeight: place.maxHeight, left: place.right ? undefined : place.left }} onMouseDown={event => event.preventDefault()}>
       {options.map((option, index) => <li key={option.value} id={optionId(index)} role="option" aria-selected={index === selected}
-        data-active={index === active || undefined} onPointerMove={event => { if (event.movementX || event.movementY) setActive(index); }} onClick={() => pick(index)}>
+        data-active={index === active || undefined} onPointerMove={event => { if (event.pointerType !== "touch" && (event.movementX || event.movementY)) setActive(index); }} onClick={() => pick(index)}>
         <span className="list-select-check" aria-hidden="true">{index === selected ? "✓" : ""}</span>{option.label}
       </li>)}
     </ul>}
