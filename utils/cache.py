@@ -314,7 +314,8 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
         generation = 0
         version_counter = 0
 
-        # entry = (monotonic fetched_at, wall fetched_at, value, serve window, error window, seeded)
+        # entry = (monotonic fetched_at, wall fetched_at, value, serve window, error window, seeded,
+        #          monotonic time its fetch started)
         def key_for(args, kwargs):
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
@@ -331,15 +332,16 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                 dropped, _ = entries.popitem(last=False)
                 served.pop(dropped, None)
 
-        def store(key, value, started_generation):
+        def store(key, value, started_generation, started_at):
             with lock:
                 if generation != started_generation:
                     return
                 wall_now = time.time()
                 copied = _fast_copy(value)
-                put(key, (time.monotonic(), wall_now, copied, ttl + stale, fallback_window, False))
+                entry = (time.monotonic(), wall_now, copied, ttl + stale, fallback_window, False, started_at)
+                put(key, entry)
             if not persist:
-                return
+                return entry
             with l2_lock:
                 # The L1 write above and this L2 write are separated by I/O, so
                 # re-check the generation under the writer lock: a clear that
@@ -352,6 +354,7 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                     l2_cache.kv_put(namespace_name, key, copied, wall_now, l2_max_age)
                 except Exception:
                     logger.warning("L2 write-through of %s failed", function.__qualname__, exc_info=True)
+            return entry
 
         def hydrate_from_l2(key, expected_generation):
             """Load a persisted entry into L1 while preserving its real fetch time.
@@ -403,6 +406,7 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                     serve_window,
                     fallback_window,
                     False,
+                    mono_now - age,
                 )
                 with lock:
                     if generation != expected_generation:
@@ -413,13 +417,33 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                     put(key, entry)
                     return entry
 
-        def compute(key, event, started_generation, args, kwargs):
+        def compute(key, event, started_generation, args, kwargs, *, allow_fallback=False):
+            started_at = time.monotonic()
             try:
                 value = function(*args, **kwargs)
                 if cache_if is not None and not cache_if(value):
-                    return value
-                store(key, value, started_generation)
-                return value
+                    return value, _meta_from_entry(None, False, None)
+                entry = store(key, value, started_generation, started_at)
+                return value, _meta_from_entry(entry, False, None)
+            except Exception as exc:
+                if not allow_fallback:
+                    raise
+                with lock:
+                    entry = entries.get(key)
+                    age = None if entry is None else time.monotonic() - entry[0]
+                    usable = entry is not None and age is not None and (
+                        age < entry[3] if entry[5] else age <= entry[3] + entry[4]
+                    )
+                    if usable:
+                        err_text = f"{function.__qualname__}: {exc}"
+                        served[key] = {"stale": True, "error": err_text}
+                        meta = _meta_from_entry(entry, True, err_text)
+                        value = _fast_copy(entry[2])
+                if not usable:
+                    raise
+                logger.warning("Recompute of %s failed; serving the cached entry from %.0fs ago",
+                               function.__qualname__, age, exc_info=exc)
+                return value, meta
             finally:
                 with lock:
                     pending.pop(key, None)
@@ -493,6 +517,7 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                         ceiling,
                         0,
                         True,
+                        now_mono - (now_wall - effective),
                     ))
                 return True
 
@@ -509,8 +534,13 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                     return None
                 return _fast_copy(entry[2]), entry[1]
 
-        def call_with_freshness(*args, **kwargs):
-            """Return ``(value, meta)`` atomically from the exact entry that answered."""
+        def call_with_freshness(*args, fetched_after=None, **kwargs):
+            """Return ``(value, meta)`` atomically from the exact entry that answered.
+
+            With ``fetched_after`` (a ``time.monotonic()`` instant), only an entry
+            whose fetch began at or after it may answer; otherwise this call
+            fetches again even within ``ttl``, falling back like any recompute.
+            """
             key = key_for(args, kwargs)
             l2_checked = False
             while True:
@@ -527,13 +557,14 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                 with lock:
                     entry = entries.get(key)
                     age = None if entry is None else time.monotonic() - entry[0]
-                    if age is not None and age < entry[3]:
+                    if age is not None and age < entry[3] and (fetched_after is None or entry[6] >= fetched_after):
                         entries.move_to_end(key)
-                        is_stale = age >= ttl
-                        served[key] = {"stale": is_stale, "error": None}
-                        meta = _meta_from_entry(entry, is_stale, None)
+                        error = served.get(key, {}).get("error")
+                        is_stale = age >= ttl or bool(error)
+                        served[key] = {"stale": is_stale, "error": error}
+                        meta = _meta_from_entry(entry, is_stale, error)
                         value = _fast_copy(entry[2])
-                        if is_stale and key not in pending:
+                        if age >= ttl and key not in pending:
                             event = pending[key] = threading.Event()
                             threading.Thread(target=revalidate, args=(key, event, generation, args, kwargs),
                                              name=f"refresh-{function.__name__}", daemon=True).start()
@@ -546,29 +577,7 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                         started_generation = generation
                         break
                 event.wait()
-            try:
-                value = compute(key, event, started_generation, args, kwargs)
-                with lock:
-                    entry = entries.get(key)
-                    meta = _meta_from_entry(entry, False, None)
-                return value, meta
-            except Exception as exc:
-                with lock:
-                    entry = entries.get(key)
-                    age = None if entry is None else time.monotonic() - entry[0]
-                    usable = entry is not None and age is not None and (
-                        age < entry[3] if entry[5] else age <= entry[3] + entry[4]
-                    )
-                    if usable:
-                        err_text = f"{function.__qualname__}: {exc}"
-                        served[key] = {"stale": True, "error": err_text}
-                        meta = _meta_from_entry(entry, True, err_text)
-                        value = _fast_copy(entry[2])
-                if not usable:
-                    raise
-                logger.warning("Recompute of %s failed; serving the cached entry from %.0fs ago",
-                               function.__qualname__, age, exc_info=exc)
-                return value, meta
+            return compute(key, event, started_generation, args, kwargs, allow_fallback=True)
 
         @functools.wraps(function)
         def cached(*args, **kwargs):

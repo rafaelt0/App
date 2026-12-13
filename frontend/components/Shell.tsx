@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { api, subscribeActivity } from "../lib/api";
+import { createStripLoader, type MarketState } from "../lib/marketStrip";
 import { comparisonColors } from "../lib/home";
 import ThemeSwitcher from "./ThemeSwitcher";
 import { ASSET_CLASS_FILTERS, assetBadge, clampActiveIndex, type PickerFilter } from "../lib/tickerSearch";
@@ -18,9 +19,9 @@ export type StripItem = { key: string; group: "macro" | "market" | "stock"; labe
 /** Quote changes are daily fractions; macro changes are percentage-point differences. */
 export type ChangeUnit = "fraction" | "pp";
 export type Strip = { items: StripItem[]; missing: string[]; updated_at: string | null; stale?: boolean };
-type Market = { strip: Strip | null; failed: boolean };
+type Market = MarketState & { refresh: () => void };
 
-const MarketContext = createContext<Market>({ strip: null, failed: false });
+const MarketContext = createContext<Market>({ strip: null, error: null, refreshing: false, refresh: () => {} });
 /** Delayed quotes and BCB macro series fetched once by the shell for the tape, the macro pane and the monitor. */
 export const useMarket = () => useContext(MarketContext);
 export function stripQuote(strip: Strip | null, ticker: string): StripItem | undefined {
@@ -606,7 +607,9 @@ export default function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { session, setSelection, loading, openTutorial } = useApp();
-  const [market, setMarket] = useState<Market>({ strip: null, failed: false });
+  const [marketState, setMarketState] = useState<MarketState>({ strip: null, error: null, refreshing: false });
+  const refreshMarket = useRef<() => void>(() => {});
+  const market = useMemo<Market>(() => ({ ...marketState, refresh: () => refreshMarket.current() }), [marketState]);
   const [busy, setBusy] = useState(false);
   // The 2px top-bar line only shows after 180ms of continuous work and stays 320ms once shown,
   // so quick requests never flash and the bar never strobes. Timed in JS, not CSS delay.
@@ -667,23 +670,21 @@ export default function Shell({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     let active = true;
-    const load = async () => {
-      if (document.visibilityState === "hidden") return;
-      try {
-        // Plain fetch: background refreshes should not drive the shell's activity indicator.
-        const response = await fetch("/api/market/strip", { credentials: "same-origin", cache: "no-store" });
-        if (!response.ok) throw new Error(String(response.status));
-        const strip: Strip = await response.json();
-        if (active) setMarket({ strip, failed: false });
-      } catch {
-        if (active) setMarket(current => ({ ...current, failed: true }));
-      }
-    };
-    const onVisible = () => { if (document.visibilityState === "visible") void load(); };
-    void load();
+    const loader = createStripLoader(async manual => {
+      // A manual refresh bypasses the server cache through the protected API client.
+      if (manual) return api<Strip>("/api/market/strip/refresh", undefined, "POST");
+      // Plain fetch: background refreshes should not drive the shell's activity indicator.
+      const response = await fetch("/api/market/strip", { credentials: "same-origin", cache: "no-store" });
+      if (!response.ok) throw new Error("A atualização automática falhou.");
+      return response.json() as Promise<Strip>;
+    }, state => { if (active) setMarketState(state); });
+    const load = () => { if (document.visibilityState !== "hidden") void loader.load(); };
+    const onVisible = () => { if (document.visibilityState === "visible") load(); };
+    refreshMarket.current = () => void loader.refresh();
+    load();
     const timer = setInterval(load, refreshMs);
     document.addEventListener("visibilitychange", onVisible);
-    return () => { active = false; clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+    return () => { active = false; refreshMarket.current = () => {}; clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

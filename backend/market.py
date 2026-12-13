@@ -1,4 +1,5 @@
 """Read-only market strip, delayed quotes, and bounded price prefetching."""
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import datetime
 import logging
@@ -62,6 +63,19 @@ async def read_market_strip(request: Request):
         build=lambda: clean_json(market_strip()),
         extra_key=datetime.date.today().isoformat(),
     )
+
+
+@router.post("/strip/refresh")
+async def refresh_market_strip():
+    """Fetch every strip source again, even within its TTL. GET then serves the result."""
+    try:
+        result = await asyncio.to_thread(market_strip, refresh=True)
+        return clean_json(result)
+    except strip_module.StripUnavailable as exc:
+        raise HTTPException(503, "Não foi possível atualizar Macro e índices. Tente novamente.") from exc
+    finally:
+        # A pending GET must not cache older values or hide a failed collection.
+        _STRIP_HOT_CACHE.clear()
 
 
 class TapeConfigRequest(StrictModel):

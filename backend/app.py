@@ -128,7 +128,7 @@ def analysis_capacity_path(path: str) -> bool:
 PUBLIC_ROUTES = {("GET", "/api/universe"), ("GET", "/api/universe/search"), ("GET", "/api/universe/liquidity"),
                  ("GET", "/api/universe/changes"), ("GET", "/api/market/strip"), ("GET", "/api/market/quotes"),
                  ("GET", "/api/stress/presets"), ("GET", "/api/screener/config"), ("POST", "/api/news/market"),
-                 ("POST", "/api/prefetch/prices")}
+                 ("POST", "/api/prefetch/prices"), ("POST", "/api/market/strip/refresh")}
 _live_requests_lock = threading.Lock()
 _live_requests_active = 0
 
