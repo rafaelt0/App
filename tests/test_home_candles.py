@@ -178,12 +178,31 @@ def test_rate_limited_chart_falls_back_to_yfinance_unadjusted_history(monkeypatc
     assert result["bars"][-1] == {"date": "2026-12-10", "open": 47.0, "high": 48.0, "low": 46.5, "close": 47.48}
 
 
-def test_yfinance_without_rows_is_no_coverage_and_prices_lose_float32_noise(monkeypatch):
-    serve(monkeypatch, Response({}, status=429))
+def test_outage_with_empty_yfinance_frame_is_a_retryable_error_not_no_coverage(monkeypatch):
+    # yfinance swallows connection errors and 5xx and returns an empty frame; that is no proof the symbol lacks data.
+    serve(monkeypatch, Response({}, status=503), requests.ConnectionError("offline"))
     monkeypatch.setattr(home_candles, "_yfinance_history", lambda symbol, start: pd.DataFrame())
-    assert home_candles.get_home_candles("XPTO9", "XPTO9.SA", 3)["status"] == "empty"
 
-    home_candles.clear_candle_cache()
+    assert home_candles.get_home_candles("WEGE3", "WEGE3.SA", 3)["status"] == "error"
+    # Not cached: once Yahoo answers, the chart appears without re-running the analysis.
+    serve(monkeypatch, Response(_payload([("2026-12-10", 47.0, 48.0, 46.5, 47.48)])))
+    assert home_candles.get_home_candles("WEGE3", "WEGE3.SA", 3)["status"] == "ok"
+
+
+def test_throttled_chart_is_shared_with_other_yahoo_callers(monkeypatch):
+    from utils import yahoo_http
+    recorded = []
+    monkeypatch.setattr(yahoo_http, "_record_rate_limit", lambda: recorded.append(True))
+    calls = serve(monkeypatch, Response({}, status=429))
+    monkeypatch.setattr(home_candles, "_yfinance_history", lambda symbol, start: pd.DataFrame())
+
+    assert home_candles.get_home_candles("WEGE3", "WEGE3.SA", 3)["status"] == "error"
+    assert recorded == [True]
+    assert len(calls) == 1  # the alternate host shares Yahoo's limit
+
+
+def test_prices_lose_float32_noise(monkeypatch):
+    serve(monkeypatch, Response({}, status=429))
     index = pd.DatetimeIndex(["2026-12-10"]).tz_localize("America/Sao_Paulo")
     frame = pd.DataFrame({"Open": [48.34000015258789], "High": [48.470001220703125],
                           "Low": [47.529998779296875], "Close": [47.529998779296875]}, index=index)

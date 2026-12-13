@@ -17,9 +17,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import pandas as pd
 import requests
 
-from utils import http_client
+from utils import http_client, yahoo_http
 from utils.cache import cache_data
-from utils.yahoo_http import YAHOO_CHART_URLS
 
 logger = logging.getLogger(__name__)
 
@@ -98,10 +97,10 @@ def _yfinance_history(symbol: str, start: dt.date) -> pd.DataFrame:
 
 def _from_yfinance(symbol: str, start: dt.date) -> dict:
     frame = _yfinance_history(symbol, start)
-    if frame is None or frame.empty:
-        return {"currency": None, "bars": []}  # yfinance raises on throttling; an empty frame is no coverage
-    if not set(name.title() for name in _FIELDS) <= set(frame.columns):
-        raise CandlesUnavailable(f"yfinance returned no OHLC columns for {symbol}")
+    # yfinance swallows connection errors and 5xx into an empty frame, so emptiness here is not proof of no coverage;
+    # only the chart API's 404 is. Same rule as yahoo_http._default_bars_fallback.
+    if frame is None or frame.empty or not set(name.title() for name in _FIELDS) <= set(frame.columns):
+        raise CandlesUnavailable(f"yfinance returned no OHLC history for {symbol}")
     rows = [(stamp.date().isoformat(), row["Open"], row["High"], row["Low"], row["Close"]) for stamp, row in frame.iterrows()]
     return {"currency": None, "bars": _clean(rows)}
 
@@ -117,7 +116,7 @@ def _session_year(symbol: str) -> dict:
         "includePrePost": "false",
     }
     last_error: Exception | None = None
-    for template in YAHOO_CHART_URLS:
+    for template in yahoo_http.YAHOO_CHART_URLS:
         url = template.format(symbol=url_quote(symbol, safe=""))
         try:
             return _parse_chart(http_client.http_get(url, params=params, timeout=_TIMEOUT).json())
@@ -127,7 +126,8 @@ def _session_year(symbol: str) -> dict:
                 return {"currency": None, "bars": []}
             last_error = exc
             if status == 429:
-                break  # throttled: the alternate host shares the limit
+                yahoo_http._record_rate_limit()  # other Yahoo callers stop hedging while throttled
+                break  # the alternate host shares the limit
         except (requests.RequestException, ValueError, CandlesUnavailable) as exc:
             last_error = exc
     try:

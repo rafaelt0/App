@@ -474,7 +474,7 @@ const resultTabs: ResultTab[] = [
     return <>
       {charted.length > 0 && <HomeCandles key={ready.id} id={ready.id} tickers={charted.map(company => company.ticker)}
         currencies={Object.fromEntries(charted.map(company => [company.ticker, company.market.currency]))} color={color} />}
-      {charted.length > 0 && <h4 className="tab-sub">Proventos e demonstrações</h4>}
+      {charted.length > 0 && (phase !== null || hasHistory || (!awaiting && !enrichmentError && (tickers.length > 0 || notes.length > 0))) && <h4 className="tab-sub">Proventos e demonstrações</h4>}
       <FreshnessNote freshness={ready.freshness} section="historico" />
       <EnrichmentNotice phase={phase} message={enrichmentError ?? null} onRetry={onRetryEnrichment} retrying={enriching} />
       <HistoryPanel companies={companies} />

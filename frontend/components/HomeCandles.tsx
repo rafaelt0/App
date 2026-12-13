@@ -13,16 +13,27 @@ const RANGE_NAMES: Record<CandleMonths, string> = { 1: "1 mês", 3: "3 meses", 6
 const UP = "#22C55E";
 const DOWN = "#F05252";
 
-/** Successful series per artifact, ticker and range, so switching back never refetches; failures are not kept. */
-const loaded = new Map<string, CandleSeries>();
+/**
+ * Successful series per artifact, ticker and range, so switching back skips the network; failures are not kept.
+ * Entries expire with the server cache, so a page left open during a session picks up the latest candle.
+ */
+const loaded = new Map<string, { series: CandleSeries; at: number }>();
 const LOADED_LIMIT = 80;
+const LOADED_TTL_MS = 15 * 60 * 1000;
+function recall(key: string): CandleSeries | null {
+  const entry = loaded.get(key);
+  if (entry && Date.now() - entry.at < LOADED_TTL_MS) return entry.series;
+  loaded.delete(key);
+  return null;
+}
 function remember(key: string, series: CandleSeries) {
-  loaded.set(key, series);
+  loaded.set(key, { series, at: Date.now() });
   // Oldest first: Map keeps insertion order, so earlier analyses leave before the current one.
   while (loaded.size > LOADED_LIMIT) loaded.delete(loaded.keys().next().value as string);
 }
 const keyOf = (id: string, ticker: string, months: CandleMonths) => `${id}|${ticker}|${months}`;
-type Load = { key: string; series: CandleSeries | null; failure: string | null };
+/** `final` failures (the analysis left this session) offer no retry: only a new analysis can answer them. */
+type Load = { key: string; series: CandleSeries | null; failure: string | null; final?: boolean };
 
 const brDate = (iso: string) => iso.split("-").reverse().join("/");
 /** Direction in words and glyph, so it never depends on the candle color alone. */
@@ -103,10 +114,10 @@ export default function HomeCandles({ id, tickers, currencies, color }: { id: st
   const [attempt, setAttempt] = useState(0);
   const active = tickers.includes(ticker) ? ticker : tickers[0];
   const key = keyOf(id, active, months);
-  const [load, setLoad] = useState<Load>(() => ({ key, series: loaded.get(key) ?? null, failure: null }));
+  const [load, setLoad] = useState<Load>(() => ({ key, series: recall(key), failure: null }));
 
   useEffect(() => {
-    const cached = loaded.get(key);
+    const cached = recall(key);
     if (cached) { setLoad({ key, series: cached, failure: null }); return; }
     let current = true;
     setLoad({ key, series: null, failure: null });
@@ -117,7 +128,7 @@ export default function HomeCandles({ id, tickers, currencies, color }: { id: st
     }).catch((cause: unknown) => {
       // Server errors arrive in Portuguese; a dropped connection only has the browser's English text.
       const message = cause instanceof ApiError ? cause.message : "Sem conexão com o servidor para buscar as cotações.";
-      if (current) setLoad({ key, series: null, failure: message });
+      if (current) setLoad({ key, series: null, failure: message, final: cause instanceof ApiError && cause.status === 404 });
     });
     return () => { current = false; };
   }, [id, active, months, key, attempt]);
@@ -143,7 +154,7 @@ export default function HomeCandles({ id, tickers, currencies, color }: { id: st
       ? <div className="enrich-failure" role="alert">
           <span className="enrich-failure-glyph" aria-hidden="true">!</span>
           <p>{failure}</p>
-          <button type="button" onClick={() => { loaded.delete(key); setAttempt(value => value + 1); }}>Tentar novamente</button>
+          {!view.final && <button type="button" onClick={() => { loaded.delete(key); setAttempt(value => value + 1); }}>Tentar novamente</button>}
         </div>
       : !series
         ? <div className="enrich-status" role="status" aria-live="polite"><span className="enrich-spinner" aria-hidden="true" /><p>Carregando cotações diárias de {active}…</p></div>
