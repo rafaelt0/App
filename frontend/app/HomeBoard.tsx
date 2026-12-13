@@ -235,7 +235,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
             </th>
             <td className="ell quick-detail">{stock.company || "—"} <small className="muted">· {stock.sector}</small></td>
             {showClassCol && <td className="num quick-detail"><span className="asset-badge">{assetBadge(stock)}</span></td>}
-            <td className="num" title={source}>{price === null ? <span className="muted">{pending ? "…" : "—"}</span> : rate ? <>{formatValue(price, "percent", digits)}{live?.note ? <span className="value-unit is-suffix"> {live.note}</span> : null}</> : <>{formatValue(price, "money", digits, currency)}{(live || tape) && <small className="price-source">{source}</small>}</>}</td>
+            <td className="num" title={source}>{price === null ? <span className="muted">{pending ? "…" : "—"}</span> : rate ? <>{formatValue(price, "percent", digits)}{live?.note ? <span className="value-unit is-suffix"> {live.note}</span> : null}</> : <>{formatValue(price, "money", digits, currency)}{(live || tape) && <small className="price-source">{yahoo && asOf ? <><span className="price-source-name">Yahoo Finance com atraso, </span>{shortDate(asOf)}</> : source}</small>}</>}</td>
             <td className="num" title={source}>{change === null ? <span className="muted">{pending ? "…" : "—"}</span> : <Change value={change} unit={live?.change_unit === "pp" ? "pp" : "fraction"} />}</td>
           </tr>;
         })}</tbody>
