@@ -154,7 +154,9 @@ Use a 4px base unit: 4, 8, 12, 16, 24, 32, and 40px. The desk is full-bleed
 at every width, so dense panes use the whole viewport; the 1360px cap applies
 only to prose and task forms (`.workspace-start` 960, `.welcome` 720), which
 stay readable on wide monitors. The document owns vertical scrolling.
-Navigation is collapsed behind an explicit Menu control on narrow screens. At
+On narrow screens (`<= 900px`) the five pages move to a fixed bottom tab bar,
+and the selection, tutorial, and market clock sit behind an explicit "Mais"
+control in the command bar. At
 375px, cards and columns reflow without horizontal page scrolling. Wide tables
 may scroll inside their own container; on phones, dense key-value tables become
 stacked cards instead.
@@ -174,18 +176,27 @@ two columns inside a 420px pane and spreads to 180px tiles above 720px;
 `.split` stacks below a 620px pane and `.param-pairs` below 260px. Viewport
 rules stay as fallbacks for browsers without container queries.
 
-On mobile (`<= 900px`) the 44px command bar is the only sticky chrome: the
-market strip, the result section links, and the parameter run bar scroll in
-normal document flow, and anchored sections reserve just
-`calc(var(--cmd-h) + 8px)` of scroll margin. The menu drawer and command
-dropdown contain their own overscroll and respect
-`env(safe-area-inset-bottom)`. Between `901px` and `1200px` the selection count
+On mobile (`<= 900px`) the 44px command bar is the only sticky chrome at the
+top: the market strip, the result section links, and the parameter run bar
+scroll in normal document flow, and anchored sections reserve just
+`calc(var(--cmd-h) + 8px)` of scroll margin. The bottom tab bar
+(`--tabbar-h`, 56px; 44px with icon and label side by side when the viewport
+is 500px tall or less) is the one fixed element at the bottom. It reuses the
+desktop nav's links, icons, and order, marks the current page with a 2px brand
+top edge and `aria-current`, and pads itself with `env(safe-area-inset-*)`
+(the root layout sets `viewport-fit=cover`). The page reserves the bar's height
+as bottom padding and `scroll-padding-bottom`; toasts and the theme picker sit
+above it. On touch screens the bar hides while a text field has focus, so the
+on-screen keyboard gets the room. The command search opens as a sheet filling
+the screen below the command bar. The "Mais" drawer and command sheet contain
+their own overscroll and respect `env(safe-area-inset-bottom)`; the "Mais"
+button shows the selection count and drops its label below 361px. Between `901px` and `1200px` the selection count
 stays visible as a compact pill even while the ticker chips collapse, and the
 split desk keeps a 270px parameter rail.
 
 Below `640px`, dense key-value tables — the shared `Table` and the Screener
 results — become one card per row: the first cell is the card header and the
-remaining cells sit in a two-column grid with their `data-label` printed in
+remaining cells sit in a two-column grid (three for Screener results) with their `data-label` printed in
 11px muted text above the tabular value. Rows keep hairline borders, panel
 surfaces, tabular numerals, and 44px actions. True matrices such as the
 Portfólio monthly returns heatmap keep their horizontal scroll inside

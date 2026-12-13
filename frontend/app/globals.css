@@ -99,6 +99,7 @@
   --tape-h: 30px;
   --intro-h: 42px;
   --status-h: 24px;
+  --tabbar-h: 0px; /* the bottom tab bar exists only at <= 900px */
   --chrome: calc(var(--cmd-h) + var(--tape-h) + var(--intro-h) + var(--status-h));
   --row: 31px;
 }
@@ -426,6 +427,8 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .status-link:hover:not(:disabled) { background: none; border-color: transparent; color: var(--brand-primary); }
 .status-activity.is-busy { color: var(--brand-primary); }
 .status-spacer { flex: 1; }
+/* The two notes yield first on narrow desktops: they shrink and truncate instead of widening the page. */
+.status-note { display: block !important; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: var(--status-h); }
 .theme-switch { position: relative; }
 .theme-pop { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 45; display: grid; gap: 2px; width: min(340px, calc(100vw - 16px)); min-width: 0; margin: 0; padding: 6px; border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--surface-raised); font: 12.5px/1.35 var(--sans); white-space: normal; }
 .theme-pop legend { float: left; width: 100%; padding: 4px 6px 6px; color: var(--text-primary); font: 600 13px/1.3 var(--sans); }
@@ -443,8 +446,18 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .theme-text small { color: var(--text-3); font-size: 11.5px; }
 .theme-note { margin: 4px 6px 2px; color: var(--text-3); font-size: 11.5px; }
 /* The status bar scrolls sideways on phones, so the picker docks to the viewport instead of its trigger. */
-@media (max-width: 900px) { .theme-pop { position: fixed; left: 8px; right: 8px; bottom: calc(var(--status-h) + 8px + env(safe-area-inset-bottom)); width: auto; } }
+@media (max-width: 900px) { .theme-pop { position: fixed; left: 8px; right: 8px; bottom: calc(var(--tabbar-h) + var(--status-h) + 8px + env(safe-area-inset-bottom)); width: auto; } }
 .shell-feedback { position: fixed; z-index: 25; inset: auto 12px 12px auto; max-width: min(440px, calc(100% - 24px)); }
+@media (max-width: 900px) {
+  /* Toasts float just above the bottom tab bar, full width, where the thumb already is. */
+  .shell-feedback { inset: auto 8px calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px) 8px; max-width: none; }
+  /* viewport-fit=cover: keep the shell clear of notches and rounded corners in landscape. */
+  .mesa { padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+}
+/* Touch typing: the on-screen keyboard needs the room, so the tab bar steps aside while a field has focus. */
+@media (max-width: 900px) and (pointer: coarse) {
+  .mesa:has(:is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"]), textarea):focus) .cmd-views { display: none; }
+}
 .shell-message { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--highlight-strong); color: var(--text); font: 13px var(--sans); }
 .shell-message.is-negative { border-color: var(--neg); }
 .shell-message button { min-height: 32px; }
@@ -825,7 +838,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   .board > .span-3 { grid-column: span 3; }
 }
 @media (max-width: 900px) {
-  :root { --cmd-h: 44px; --intro-h: 40px; }
+  :root { --cmd-h: 44px; --intro-h: 40px; --tabbar-h: 56px; }
   body { font-size: 13.5px; }
   .workspace-intro h1 { font-size: 17px; }
   .workspace-intro button { display: none; }
@@ -833,7 +846,8 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   .cmd-brand { padding: 0 6px; gap: 7px; font-size: 15.5px; }
   .cmd-search { flex: 1; min-width: 0; height: 34px; margin: 0 2px; }
   .cmd-search input { font-size: 16px; }
-  .cmd-dropdown { position: fixed; top: var(--cmd-h); left: 0; right: 0; width: auto; max-height: calc(100dvh - var(--cmd-h)); display: flex; flex-direction: column; border-radius: 0; border-width: 1px 0; background: var(--surface-raised); z-index: 40; overscroll-behavior: contain; }
+  /* The search sheet owns the whole screen below the command bar, so the page never shows through under the pager. */
+  .cmd-dropdown { position: fixed; top: var(--cmd-h); bottom: 0; left: 0; right: 0; width: auto; display: flex; flex-direction: column; border-radius: 0; border-width: 1px 0 0; background: var(--surface-raised); z-index: 40; overscroll-behavior: contain; }
   .picker-cats { flex: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 6px; padding: 6px 12px; }
   .picker-cats button { position: relative; height: 36px; min-height: 36px !important; padding: 0 12px; font-size: 13px; border-radius: var(--radius-pill); }
   .picker-cats button::after { content: ""; position: absolute; inset: -4px 0; }
@@ -845,14 +859,24 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
   .cmd-star { width: 44px; height: 44px !important; min-height: 44px !important; }
   .cmd-pager { flex: none; padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border-default); }
   .cmd-pager .picker-pager-nav button { height: 44px; min-height: 44px !important; padding: 0 14px; }
-  .cmd-menu { display: inline-flex; align-self: stretch; height: var(--cmd-h); min-height: 44px; min-width: 44px; margin: 0 8px; }
+  .cmd-menu { display: inline-flex; align-self: stretch; height: var(--cmd-h); min-height: 44px; min-width: 44px; margin: 0 2px 0 4px; }
+  .cmd-menu-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--brand-tint); color: var(--brand-primary); font: 600 11px/18px var(--mono); font-variant-numeric: var(--numeric); text-align: center; }
   .cmd-drawer { position: fixed; top: var(--cmd-h); left: 0; right: 0; z-index: 35; display: none; flex-direction: column; max-height: calc(100dvh - var(--cmd-h)); padding-bottom: env(safe-area-inset-bottom); overflow-y: auto; overscroll-behavior: contain; border-bottom: 1px solid var(--border-default); background: var(--surface-app); }
-  /* Drawer, two rows like the desktop strip: the five pages as tabs (brand underline on the current one),
-     then selection count, tutorial and market clock. The count opens the tray, which lists and removes assets. */
+  /* "Mais" drawer: selection count, tutorial and market clock. The count opens the tray, which lists and removes assets. */
   .mesa[data-menu="open"] .cmd-drawer { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 0 12px env(safe-area-inset-bottom); }
-  .cmd-views { flex: 1 0 100%; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; margin: 0 -12px; padding: 0; border: 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0; background: transparent; }
-  .cmd-views a { position: relative; flex-direction: column; justify-content: center; gap: 5px; min-width: 0; height: 56px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: 11.5px; }
-  .cmd-views a .cmd-ready { position: absolute; top: 11px; left: calc(50% + 11px); width: 6px; height: 6px; }
+  /* Bottom tab bar: the same five pages, icons and order as the desktop strip, one thumb tap away.
+     The current page takes the brand edge on top (the desktop strip draws it underneath). */
+  .cmd-views { position: fixed; left: 0; right: 0; bottom: 0; z-index: 32; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); border-top: 1px solid var(--border-default); background: var(--shell-bg); }
+  .cmd-views a { position: relative; flex-direction: column; justify-content: center; gap: 4px; min-width: 0; height: var(--tabbar-h); padding: 0 2px; border: 0; border-top: 2px solid transparent; border-radius: 0; color: var(--text-muted); font: 500 11px/1 var(--sans); -webkit-tap-highlight-color: transparent; }
+  .cmd-views a .page-icon { width: 20px; height: 20px; }
+  .cmd-views a:hover { background: transparent; }
+  .cmd-views a:active { background: var(--surface-panel); }
+  .cmd-views a[aria-current="page"], .cmd-views a[data-pending="true"] { border-top-color: var(--accent); border-bottom-color: transparent; background: var(--accent-dim); color: var(--text-primary); }
+  .cmd-views a .cmd-ready { position: absolute; top: 9px; left: calc(50% + 12px); width: 6px; height: 6px; }
+  .cmd-views a:focus-visible { outline-offset: -3px; }
+  /* Room for the bar under the last row of the page, and for anything scrolled or focused into view. */
+  .mesa { padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); }
+  html { scroll-padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); }
   .cmd-selection { display: contents; }
   .cmd-chips, .cmd-more { display: none; }
   .cmd-count { height: 44px; min-height: 44px; margin: 8px 0; padding: 0 12px; }
@@ -1144,3 +1168,15 @@ button.primary kbd, .button-link.primary kbd { border-color: color-mix(in srgb, 
 .candle-readout dd { margin: 0; color: var(--text-primary); font: 500 13px var(--mono); white-space: nowrap; }
 .candle-readout dd.is-positive { color: var(--pos); }
 .candle-readout dd.is-negative { color: var(--neg); }
+/* Phones in landscape: a shorter bar with icon and label side by side. */
+@media (max-width: 900px) and (max-height: 500px) {
+  :root { --tabbar-h: 44px; }
+  .cmd-views a { flex-direction: row; gap: 6px; }
+  .cmd-views a .page-icon { width: 17px; height: 17px; }
+  .cmd-views a .cmd-ready { top: 8px; left: auto; right: 8px; }
+}
+/* Narrowest phones: the search field keeps its width; the drawer button drops to icon (and count). */
+@media (max-width: 360px) {
+  .cmd-menu-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .cmd-menu { padding: 0 10px; }
+}

@@ -623,6 +623,7 @@ export default function Shell({ children }: { children: ReactNode }) {
   const [isNavigating, startTransition] = useTransition();
   const warmedRoutes = useRef(false);
   const view = views.find(item => item.href === pathname);
+  const selectionCount = session?.selection.length ?? 0;
   const go = useCallback((href: string) => {
     if (href === pathname) { setPendingHref(null); return; }
     setPendingHref(href);
@@ -732,26 +733,30 @@ export default function Shell({ children }: { children: ReactNode }) {
       }}>
         <Link href="/" className="cmd-brand" aria-label="B3Lab, Início" onClick={() => setPendingHref(null)}><BrandMark /><span className="cmd-word"><b>B3</b>Lab</span></Link>
         <CommandSearch onFlash={showFlash} compact={compact} />
-        <button ref={menuButton} type="button" className="cmd-menu" aria-expanded={menu} aria-controls="cmd-drawer" onClick={() => setMenu(value => !value)}><Icon name={menu ? "close" : "menu"} />{menu ? "Fechar" : "Menu"}</button>
+        {/* One nav for every width: a tab strip in the command bar on desktop, a fixed bottom tab bar at <= 900px. */}
+        <nav className="cmd-views" aria-label="Páginas do B3Lab">{views.map(view => {
+          const ready = !session || !view.ready || view.ready(session);
+          const pending = pendingHref === view.href && pathname !== view.href;
+          return <Link key={view.href} href={view.href}
+            data-pending={pending ? "true" : undefined}
+            onClick={event => {
+              setMenu(false);
+              // Modified clicks stay native: new tab, download, and context menus keep working.
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              go(view.href);
+            }}
+            onPointerEnter={() => warmIntent(view.href)} onFocus={() => warmIntent(view.href)}
+            aria-current={pathname === view.href ? "page" : undefined} aria-keyshortcuts={`${view.key} Alt+${view.key.slice(1)}`} title={`${view.label} (${view.key} ou Alt+${view.key.slice(1)})${ready ? "" : ` · ${view.requirement}`}`}>
+            <PageIcon href={view.href} />{view.label}<kbd aria-hidden="true">{view.key}</kbd>{view.ready && <span className={`cmd-ready${ready ? " is-ready" : ""}`} aria-hidden="true" />}
+            {!ready && <small className="cmd-req">{view.requirement}</small>}
+          </Link>;
+        })}</nav>
+        <button ref={menuButton} type="button" className="cmd-menu" aria-expanded={menu} aria-controls="cmd-drawer" onClick={() => setMenu(value => !value)}>
+          <Icon name={menu ? "close" : "menu"} /><span className="cmd-menu-label">{menu ? "Fechar" : "Mais"}</span>
+          {!menu && selectionCount > 0 && <b className="cmd-menu-count">{selectionCount}<span className="visually-hidden">{selectionCount === 1 ? " ativo selecionado" : " ativos selecionados"}</span></b>}
+        </button>
         <div className="cmd-drawer" id="cmd-drawer">
-          <nav className="cmd-views" aria-label="Páginas do B3Lab">{views.map(view => {
-            const ready = !session || !view.ready || view.ready(session);
-            const pending = pendingHref === view.href && pathname !== view.href;
-            return <Link key={view.href} href={view.href}
-              data-pending={pending ? "true" : undefined}
-              onClick={event => {
-                setMenu(false);
-                // Modified clicks stay native: new tab, download, and context menus keep working.
-                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                event.preventDefault();
-                go(view.href);
-              }}
-              onPointerEnter={() => warmIntent(view.href)} onFocus={() => warmIntent(view.href)}
-              aria-current={pathname === view.href ? "page" : undefined} aria-keyshortcuts={`${view.key} Alt+${view.key.slice(1)}`} title={`${view.label} (${view.key} ou Alt+${view.key.slice(1)})${ready ? "" : ` · ${view.requirement}`}`}>
-              <PageIcon href={view.href} />{view.label}<kbd aria-hidden="true">{view.key}</kbd>{view.ready && <span className={`cmd-ready${ready ? " is-ready" : ""}`} aria-hidden="true" />}
-              {!ready && <small className="cmd-req">{view.requirement}</small>}
-            </Link>;
-          })}</nav>
           <SelectionChips onFlash={showFlash} />
           <button type="button" className="cmd-tutorial" onClick={() => { setMenu(false); openTutorial(); }}><Icon name="tutorial" />Ver tutorial</button>
           <Clock />
