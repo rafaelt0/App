@@ -343,8 +343,9 @@ Next steps are a panel with a 3px brand edge marker above the action. Loading us
 with an actual operation label and an accessible status region.
 
 React consumes calculated financial states from the Python API. Keep fixed
-colors in stylesheet tokens. Page icons reuse the SVG assets in
-`frontend/public/icons`; the Bloco mark keeps its 24-unit geometry, shared by
+colors in stylesheet tokens. Page icons reuse the solid block SVGs in
+`frontend/public/icons`, and pane icons and line glyphs live in
+`frontend/components/Icon.tsx` (see Icons in `brand/B3Lab-brand.md`); the Bloco mark keeps its 24-unit geometry, shared by
 `BrandMark` in `frontend/components/Shell.tsx`, `frontend/public/logo.svg` and the favicons.
 
 ### Charts and tables

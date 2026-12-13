@@ -110,15 +110,38 @@ IBM Plex Sans and IBM Plex Mono are bundled in `frontend/app/fonts/` and served
 locally through `next/font/local`. Charts inherit the interface font. Plex Mono sets
 market symbols, table figures, headline metrics and keyboard hints.
 
-## Icons (page set)
+## Icons
 
-| Page | File | Icon concept |
-|------|------|-------------|
-| Início | `frontend/public/icons/home.svg` | House |
-| Carteira | `frontend/public/icons/portfolio.svg` | Pie chart with a pulled-out slice |
-| Simulação | `frontend/public/icons/simulation.svg` | Line on axes with a dashed projection |
-| Notícias | `frontend/public/icons/news.svg` | Newspaper |
-| Screener | `frontend/public/icons/screener.svg` | Funnel |
+Icons are drawn in the Bloco language on the mark's 24-unit grid. There are two
+families, and an icon never mixes them.
+
+**Block icons** identify pages and panes. They are solid `currentColor` fills
+built from blocks separated by gutters of 1.5–2 units, with small outer radii
+(1 unit on blocks, 0.6 on bars 2.5 units wide or less). No strokes, outlines
+or shading tiers: one color, so a mask or `currentColor` can tint them.
+
+| Page | File | Concept |
+|------|------|---------|
+| Início | `frontend/public/icons/home.svg` | Three candles: the asset under analysis |
+| Carteira | `frontend/public/icons/portfolio.svg` | Allocation cut into weights by gutters, one slice pulled out |
+| Simulação | `frontend/public/icons/simulation.svg` | Skewed distribution of simulated outcomes |
+| Notícias | `frontend/public/icons/news.svg` | A front page laid out in blocks |
+| Screener | `frontend/public/icons/screener.svg` | The market narrowed by successive criteria |
+
+Pane icons live in `blocks` in `frontend/components/Icon.tsx`: `monitor`
+(candles), `heatmap` (treemap), `bank` (Macro e índices), `headlines`,
+`settings` (two sliders), `results` (rising columns), plus the solid `play`
+and `pause` of the market strip.
+
+**Line glyphs** act on controls and notices (`lines` in `Icon.tsx`): close,
+plus, check, arrow, chevron, menu, refresh, download, star, tutorial, info,
+warning, error. They use a 1.75 stroke with square ends and mitered corners,
+and stay inside x and y 3–21. `filled` fills a glyph only to show an on state,
+such as a favorite star.
+
+Sizes: block icons at 14px (command options), 16px (pane titles), 17px
+(navigation) and 22px (welcome); line glyphs at 13–16px. Check new icons at
+14px, where a gutter is just over one pixel.
 
 `valuation.svg` is not used by any page.
 
