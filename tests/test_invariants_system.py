@@ -1357,13 +1357,13 @@ def test_invariant_market_strip_never_reports_a_present_item_as_missing(monkeypa
     selic = strip.macro_entry("selic", "Selic meta", 15.0, dt.date(2026, 11, 28),
                               "BCB SGS 432", "a.a.", 0.5, "desde 2026-11-01 (Copom)")
 
-    def failing(_today):
+    def failing(_today, _sources):
         raise ValueError("source down")
 
-    monkeypatch.setattr(strip, "_quotes", lambda: ([quote], ["Brent"]))
+    monkeypatch.setattr(strip, "_quotes", lambda _sources: ([quote], ["Brent"]))
     monkeypatch.setattr(strip, "MACRO", (
-        (lambda _today: [selic], ("Selic meta",)),
-        (lambda _today: [None], ("IPCA",)),
+        (lambda _today, _sources: [selic], ("Selic meta",)),
+        (lambda _today, _sources: [None], ("IPCA",)),
         (failing, ("IPCA Focus",)),
     ))
     payload = strip.market_strip()

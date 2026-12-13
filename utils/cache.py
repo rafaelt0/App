@@ -314,7 +314,8 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
         generation = 0
         version_counter = 0
 
-        # entry = (monotonic fetched_at, wall fetched_at, value, serve window, error window, seeded)
+        # entry = (monotonic fetched_at, wall fetched_at, value, serve window, error window, seeded,
+        #          monotonic time its fetch started)
         def key_for(args, kwargs):
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
@@ -331,13 +332,13 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                 dropped, _ = entries.popitem(last=False)
                 served.pop(dropped, None)
 
-        def store(key, value, started_generation):
+        def store(key, value, started_generation, started_at):
             with lock:
                 if generation != started_generation:
                     return
                 wall_now = time.time()
                 copied = _fast_copy(value)
-                put(key, (time.monotonic(), wall_now, copied, ttl + stale, fallback_window, False))
+                put(key, (time.monotonic(), wall_now, copied, ttl + stale, fallback_window, False, started_at))
             if not persist:
                 return
             with l2_lock:
@@ -403,6 +404,7 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                     serve_window,
                     fallback_window,
                     False,
+                    mono_now - age,
                 )
                 with lock:
                     if generation != expected_generation:
@@ -414,11 +416,12 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                     return entry
 
         def compute(key, event, started_generation, args, kwargs):
+            started_at = time.monotonic()
             try:
                 value = function(*args, **kwargs)
                 if cache_if is not None and not cache_if(value):
                     return value
-                store(key, value, started_generation)
+                store(key, value, started_generation, started_at)
                 return value
             finally:
                 with lock:
@@ -493,6 +496,7 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                         ceiling,
                         0,
                         True,
+                        now_mono - (now_wall - effective),
                     ))
                 return True
 
@@ -509,8 +513,13 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                     return None
                 return _fast_copy(entry[2]), entry[1]
 
-        def call_with_freshness(*args, **kwargs):
-            """Return ``(value, meta)`` atomically from the exact entry that answered."""
+        def call_with_freshness(*args, fetched_after=None, **kwargs):
+            """Return ``(value, meta)`` atomically from the exact entry that answered.
+
+            With ``fetched_after`` (a ``time.monotonic()`` instant), only an entry
+            whose fetch began at or after it may answer; otherwise this call
+            fetches again even within ``ttl``, falling back like any recompute.
+            """
             key = key_for(args, kwargs)
             l2_checked = False
             while True:
@@ -527,7 +536,7 @@ def cache_data(ttl=3600, max_entries=128, stale=0, error_stale=None, *, cache_if
                 with lock:
                     entry = entries.get(key)
                     age = None if entry is None else time.monotonic() - entry[0]
-                    if age is not None and age < entry[3]:
+                    if age is not None and age < entry[3] and (fetched_after is None or entry[6] >= fetched_after):
                         entries.move_to_end(key)
                         is_stale = age >= ttl
                         served[key] = {"stale": is_stale, "error": None}

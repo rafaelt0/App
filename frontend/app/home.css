@@ -314,6 +314,8 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 
 .pane-sectors .hm-head { background: var(--surface-muted); }
 .hm-body b { font-family: var(--mono); letter-spacing: -.035em; }
+.pane-macro .pane-bar { flex-wrap: wrap; row-gap: 0; }
+.pane-macro .pane-meta { order: 1; flex-basis: 100%; padding-bottom: 6px; white-space: normal; }
 .grid.macro th, .grid.macro td { padding: 3px 6px; }
 .grid.macro th:first-child { padding-left: 10px; }
 .grid.macro .num, .grid.macro .chg { font-size: 11px; }

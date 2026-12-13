@@ -560,11 +560,13 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
 
 /** BCB macro series and index quotes from the shell's market strip, each with its reference date. */
 export function Macro() {
-  const { strip, failed } = useMarket();
+  const { strip, error, refreshing, refresh } = useMarket();
   const rows = strip ? [...strip.items.filter(item => item.group === "macro"), ...strip.items.filter(item => item.group === "market")] : [];
   const updatedText = strip?.updated_at ? `atualizado ${formatBrasilia(strip.updated_at, false).replace(" (horário de Brasília)", "")}` : "sem horário de coleta";
-  return <Pane icon="bank" title="Macro e índices" area="mac" className="pane-macro" meta={strip ? <>{strip.stale ? <><span className="stale-chip">! Desatualizado</span> · </> : null}{updatedText}</> : undefined} flush>
-    {!strip ? failed ? <Notice tone="warning">Indicadores indisponíveis no momento.</Notice> : <Loading>Carregando indicadores…</Loading> : <ScrollX label="Macro e índices"><table className="grid macro">
+  return <Pane icon="bank" title="Macro e índices" area="mac" className="pane-macro" meta={strip ? <>{refreshing ? <><Revalidating /> · </> : strip.stale || error ? <><span className="stale-chip">! Desatualizado</span> · </> : null}{updatedText}</> : refreshing ? <Revalidating /> : undefined}
+    actions={<button type="button" aria-disabled={refreshing} onClick={() => { if (!refreshing) refresh(); }}><Icon name="refresh" size={14} />Atualizar</button>} flush>
+    <div role="status">{strip && error && <Notice tone="warning">{error} Mantivemos os valores da última coleta disponível.</Notice>}</div>
+    {!strip ? error ? <Notice tone="warning">Indicadores indisponíveis no momento. {error}</Notice> : <Loading>Carregando indicadores…</Loading> : <ScrollX label="Macro e índices"><table className="grid macro">
       <thead><tr><th scope="col">Série</th><th scope="col" className="num">Valor</th><th scope="col" className="num">Var.</th><th scope="col" className="num">Ref.</th></tr></thead>
       <tbody>{rows.map(item => <tr key={item.key} title={`${item.source}${item.note ? ` · ${item.note}` : ""}${item.change_note ? ` · variação ${item.change_note}` : ""}`}>
         <th scope="row">{item.label}{item.note && <small>{item.note}</small>}</th>
@@ -573,6 +575,7 @@ export function Macro() {
         <td className="num muted">{shortDate(item.as_of)}</td>
       </tr>)}</tbody>
     </table></ScrollX>}
+    {strip && strip.stale && <p className="pane-foot">Alguns dados podem ser de coletas anteriores. Confira as datas de referência.</p>}
     {strip && strip.missing.length > 0 && <p className="pane-foot">Indisponível: {strip.missing.join(", ")}.</p>}
     {strip && <p className="pane-foot">BCB SGS (Selic, IPCA) e Focus (medianas) · Tesouro Transparente · Yahoo Finance com atraso. Variação dos juros e da inflação em p.p.</p>}
   </Pane>;

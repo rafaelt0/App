@@ -10,6 +10,7 @@ percentage-point differences ("pp") against the base named in change_note.
 import datetime
 import logging
 import math
+import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
@@ -336,47 +337,66 @@ def tesouro_item(key, label, maturity, lines):
     return macro_entry(key, label, value, date, "Tesouro Transparente, taxa de compra", "Tesouro, real a.a.", change, change_note)
 
 
-def _call_with_meta(function, *args):
-    """Invoke a cached provider and capture its exact freshness atomically."""
-    reader = getattr(function, "call_with_freshness", None)
-    if reader is not None:
-        return reader(*args)
-    value = function(*args)
-    meta = _snapshot_metadata(function, *args)
-    return value, meta
+class StripUnavailable(RuntimeError):
+    """A forced refresh in which no source answered with newly fetched data."""
 
 
-def _quotes():
+class _Sources:
+    """Calls the strip's cached providers. With ``fetched_after`` set, only data
+    fetched after that instant answers, and ``fresh`` records whether any did."""
+
+    def __init__(self, fetched_after=None):
+        self.fetched_after = fetched_after
+        self.fresh = False
+
+    def call_with_meta(self, function, *args):
+        """Invoke a cached provider and capture its exact freshness atomically."""
+        reader = getattr(function, "call_with_freshness", None)
+        if reader is not None:
+            value, meta = (reader(*args) if self.fetched_after is None
+                           else reader(*args, fetched_after=self.fetched_after))
+        else:
+            value, meta = function(*args), _snapshot_metadata(function, *args)
+        if not meta["error"]:
+            self.fresh = True
+        return value, meta
+
+    def __call__(self, function, *args):
+        return self.call_with_meta(function, *args)[0]
+
+
+def _quotes(sources):
     try:
-        (items, missing), meta = _call_with_meta(get_market_quotes)
+        (items, missing), meta = sources.call_with_meta(get_market_quotes)
         return items, missing, meta
     except Exception:
         logger.warning("Yahoo quotes unavailable for the market strip", exc_info=True)
         return [], [quote[1] for quote in QUOTES], {"fetched_at": None, "age_seconds": None, "stale": True, "error": "unavailable"}
 
 
-def _selic(today):
-    return [selic_item(get_macro_series(SELIC_SERIES, today, _SELIC_WINDOW_DAYS), today)]
+def _selic(today, get):
+    return [selic_item(get(get_macro_series, SELIC_SERIES, today, _SELIC_WINDOW_DAYS), today)]
 
 
-def _ipca(today):
-    return [ipca_item(get_macro_series(IPCA_SERIES, today, _IPCA_WINDOW_DAYS), today)]
+def _ipca(today, get):
+    return [ipca_item(get(get_macro_series, IPCA_SERIES, today, _IPCA_WINDOW_DAYS), today)]
 
 
-def _focus_ipca(today):
-    return [focus_item("focus_ipca", f"IPCA Focus {today.year}", "mediana", get_focus_annual("IPCA", today.year))]
+def _focus_ipca(today, get):
+    return [focus_item("focus_ipca", f"IPCA Focus {today.year}", "mediana", get(get_focus_annual, "IPCA", today.year))]
 
 
-def _focus_selic(today):
-    return [focus_item("focus_selic", f"Selic Focus {today.year}", "mediana", get_focus_annual("Selic", today.year))]
+def _focus_selic(today, get):
+    return [focus_item("focus_selic", f"Selic Focus {today.year}", "mediana", get(get_focus_annual, "Selic", today.year))]
 
 
-def _real_rate(today):
-    return [real_rate_item(get_macro_series(SELIC_SERIES, today, _SELIC_WINDOW_DAYS), get_focus_inflation_12m(), today)]
+def _real_rate(today, get):
+    return [real_rate_item(get(get_macro_series, SELIC_SERIES, today, _SELIC_WINDOW_DAYS),
+                           get(get_focus_inflation_12m), today)]
 
 
-def _tesouro(today):
-    lines = get_tesouro_rates()
+def _tesouro(today, get):
+    lines = get(get_tesouro_rates)
     return [tesouro_item(key, label, maturity, lines) for key, label, maturity in TESOURO]
 
 
@@ -392,10 +412,10 @@ MACRO = (
 )
 
 
-def _macro(entry, today):
+def _macro(entry, today, sources):
     builder, labels = entry
     try:
-        items = builder(today)
+        items = builder(today, sources)
     except Exception:
         logger.warning("%s unavailable for the market strip", ", ".join(labels), exc_info=True)
         items = [None] * len(labels)
@@ -443,12 +463,18 @@ def _freshness(today, quote_meta=None):
     return None, True
 
 
-def market_strip():
-    """Quotes first, then macro; failed sources listed as missing."""
+def market_strip(refresh=False):
+    """Quotes first, then macro; failed sources listed as missing.
+
+    ``refresh`` fetches every source again even within its TTL. A source that
+    fails keeps its previous value, flagged stale, or is listed as missing;
+    when every source fails, ``StripUnavailable`` is raised.
+    """
     today = datetime.date.today()
+    sources = _Sources(time.monotonic() if refresh else None)
     with ThreadPoolExecutor(max_workers=len(MACRO) + 1) as pool:
-        quotes = pool.submit(_quotes)
-        macro = list(pool.map(lambda entry: _macro(entry, today), MACRO))
+        quotes = pool.submit(_quotes, sources)
+        macro = list(pool.map(lambda entry: _macro(entry, today, sources), MACRO))
         raw_quotes = quotes.result()
         if len(raw_quotes) == 3:
             quote_items, missing, quote_meta = raw_quotes
@@ -457,5 +483,7 @@ def market_strip():
             quote_meta = None
     items = quote_items + [item for built, _ in macro for item in built if item is not None]
     missing = missing + [label for _, labels in macro for label in labels]
+    if refresh and not sources.fresh:
+        raise StripUnavailable("Nenhuma fonte do painel respondeu.")
     updated_at, stale = _freshness(today, quote_meta=quote_meta)
     return {"items": items, "missing": missing, "updated_at": updated_at, "stale": stale}

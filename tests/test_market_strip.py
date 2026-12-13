@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend import market
-from utils import market_strip
+from utils import cache, market_strip
 
 
 @pytest.fixture(autouse=True)
@@ -315,3 +315,138 @@ def test_market_quotes_route_returns_delayed_moves_without_placeholders(monkeypa
     assert body["quotes"]["HGLG11"]["change"] is None
     assert body["quotes"]["HGLG11"]["price"] == 141.68
     assert body["unquoted"] == ["CDI"]
+
+
+def _cached_providers(monkeypatch, calls, failing=()):
+    """Cached fakes for every strip source; names in ``failing`` raise once refetched."""
+    def provider(name, value):
+        @cache.cache_data(ttl=3600, stale=86400)
+        def fetch(*args):
+            calls.append(name)
+            if name in failing and calls.count(name) > 1:
+                raise TimeoutError(f"{name} offline")
+            return value(*args)
+        return fetch
+
+    _strip_providers(
+        monkeypatch,
+        provider("quotes", lambda: ([{"key": "ibov", "label": "Ibovespa", "value": float(calls.count("quotes"))}], [])),
+        macro=provider("sgs", lambda series, today, window: SELIC_ROWS if series == 432 else IPCA_ROWS),
+    )
+    monkeypatch.setattr(market_strip, "get_focus_annual", provider("focus", lambda indicator, year: FOCUS_IPCA_ROWS))
+    monkeypatch.setattr(market_strip, "get_focus_inflation_12m", provider("focus12", lambda: FOCUS_12M_ROWS))
+    monkeypatch.setattr(market_strip, "get_tesouro_rates", provider("tesouro", lambda: TESOURO_CSV.splitlines()[:-1]))
+
+
+SOURCES = {"quotes", "sgs", "focus", "focus12", "tesouro"}
+
+
+def test_refresh_fetches_every_source_again_within_its_ttl(monkeypatch):
+    calls = []
+    _cached_providers(monkeypatch, calls)
+    market_strip.market_strip()
+    before = list(calls)
+
+    result = market_strip.market_strip(refresh=True)
+
+    assert set(calls[len(before):]) == SOURCES
+    assert calls[len(before):].count("sgs") == 2, "Selic and IPCA fetched once each"
+    assert result["items"][0]["value"] == 2.0
+    assert result["stale"] is False and result["missing"] == []
+    assert market_strip.market_strip()["items"][0]["value"] == 2.0, "plain reads see the refreshed data"
+
+
+def test_partial_refresh_failure_keeps_previous_values_flagged_as_stale(monkeypatch):
+    calls = []
+    _cached_providers(monkeypatch, calls, failing={"quotes", "tesouro"})
+    market_strip.market_strip()
+
+    result = market_strip.market_strip(refresh=True)
+
+    assert result["items"][0]["value"] == 1.0, "previous quote reused"
+    assert {"ntnb_2035", "ntnb_2045"} <= {item["key"] for item in result["items"]}
+    assert result["stale"] is True
+
+
+def test_partial_refresh_failure_without_previous_data_reports_it_missing(monkeypatch):
+    calls = []
+    _cached_providers(monkeypatch, calls, failing={"tesouro"})
+    market_strip.get_tesouro_rates()  # the one successful fetch, then cleared
+    market_strip.get_tesouro_rates.clear()
+
+    result = market_strip.market_strip(refresh=True)
+
+    assert result["missing"] == ["IPCA+ 2035", "IPCA+ 2045"]
+
+
+def test_total_refresh_failure_raises_even_with_previous_data(monkeypatch):
+    calls = []
+    _cached_providers(monkeypatch, calls, failing=SOURCES)
+    market_strip.market_strip()
+
+    with pytest.raises(market_strip.StripUnavailable):
+        market_strip.market_strip(refresh=True)
+
+
+def _api():
+    from backend import app as api_module
+    app = FastAPI()
+    app.middleware("http")(api_module.owned_requests)
+    app.include_router(market.router)
+    return app
+
+
+HEADERS = {"Origin": "http://localhost:3000", "X-B3Lab-Request": "1"}
+
+
+def test_refresh_route_is_protected_and_returns_the_strip(monkeypatch):
+    calls = []
+    _cached_providers(monkeypatch, calls)
+    with TestClient(_api()) as client:
+        assert client.get("/api/market/strip").json()["items"][0]["value"] == 1.0
+        assert client.post("/api/market/strip/refresh").status_code == 403
+        response = client.post("/api/market/strip/refresh", headers=HEADERS)
+        assert response.status_code == 200
+        assert set(response.json()) == {"items", "missing", "updated_at", "stale"}
+        assert response.json()["items"][0]["value"] == 2.0
+        assert response.headers["cache-control"] == "no-store"
+        assert client.get("/api/market/strip").json()["items"][0]["value"] == 2.0
+
+
+def test_refresh_route_reports_total_failure_as_unavailable(monkeypatch):
+    calls = []
+    _cached_providers(monkeypatch, calls, failing=SOURCES)
+    with TestClient(_api()) as client:
+        client.get("/api/market/strip")
+        response = client.post("/api/market/strip/refresh", headers=HEADERS)
+        assert response.status_code == 503
+        assert response.json()["detail"]
+        assert client.get("/api/market/strip").json()["items"][0]["value"] == 1.0
+
+
+def test_older_get_cannot_repopulate_strip_cache_after_refresh(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    _cached_providers(monkeypatch, [])
+    market._STRIP_HOT_CACHE.clear()
+    ready, release = Event(), Event()
+    clean = market.clean_json
+
+    def hold_old_response(data):
+        if data["items"][0]["value"] == 1:
+            ready.set()
+            assert release.wait(10)
+        return clean(data)
+
+    monkeypatch.setattr(market, "clean_json", hold_old_response)
+    with TestClient(_api()) as client, ThreadPoolExecutor(1) as pool:
+        first = pool.submit(client.get, "/api/market/strip")
+        try:
+            assert ready.wait(10)
+            response = client.post("/api/market/strip/refresh", headers=HEADERS)
+            assert response.json()["items"][0]["value"] == 2
+        finally:
+            release.set()
+        assert first.result().json()["items"][0]["value"] == 1
+        assert client.get("/api/market/strip").json()["items"][0]["value"] == 2

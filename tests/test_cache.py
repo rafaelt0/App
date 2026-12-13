@@ -366,3 +366,60 @@ def test_live_entry_with_zero_error_window_still_serves_at_exact_ttl_on_provider
     assert flaky() == "live"
     clock[0] += 10  # exact TTL boundary, matching base revision live-entry semantics
     assert flaky() == "live"
+
+
+def test_refresh_refetches_a_fresh_entry_and_later_reads_see_the_new_value(clock):
+    value, calls = counter(ttl=10, stale=100)
+    assert value() == 1
+    clock[0] += 1
+    refreshed, meta = value.call_with_freshness(fetched_after=clock[0])
+    assert refreshed == 2 and meta["stale"] is False and meta["error"] is None
+    assert value() == 2
+    assert len(calls) == 2
+
+
+def test_failed_refresh_keeps_the_previous_entry_and_flags_it(clock):
+    attempts = []
+
+    @cache.cache_data(ttl=10, stale=100)
+    def flaky():
+        attempts.append(None)
+        if len(attempts) > 1:
+            raise RuntimeError("provider down")
+        return "first"
+
+    assert flaky() == "first"
+    clock[0] += 1
+    value, meta = flaky.call_with_freshness(fetched_after=clock[0])
+    assert value == "first" and meta["stale"] is True and meta["error"]
+    assert flaky.freshness()["error"], "later readers see the failed refresh"
+    assert flaky() == "first"
+
+
+def test_failed_refresh_without_a_previous_entry_raises(clock):
+    @cache.cache_data(ttl=10, stale=100)
+    def offline():
+        raise RuntimeError("provider down")
+
+    with pytest.raises(RuntimeError):
+        offline.call_with_freshness(fetched_after=clock[0])
+
+
+def test_refresh_waits_for_an_older_refresh_and_then_fetches_again(clock):
+    gate = threading.Event()
+    value, calls = counter(ttl=10, stale=100, gate=gate)
+    gate.set()
+    value()
+    gate.clear()
+    clock[0] += 20
+    value()  # starts a background refresh that blocks on the gate
+    clock[0] += 1
+    result = []
+    manual = threading.Thread(target=lambda: result.append(value.call_with_freshness(fetched_after=clock[0])))
+    manual.start()
+    clock[0] += 1
+    gate.set()
+    manual.join(5)
+    join_refreshes()
+    assert result[0][0] == 3, "the manual refresh started after the older one finished"
+    assert value() == 3
