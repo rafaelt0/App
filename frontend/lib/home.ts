@@ -126,6 +126,13 @@ type Suggestions = {tickers:string[];count:number;autopick:string[];source:strin
 export const analyzeHome = (tickers:string[], revision:number, mode:"full"|"core" = "full") => api<HomeResult>("/api/home/analyze",{tickers,revision,mode});
 /** Completes a core artifact in place: same `id`, history and consensus filled in. */
 export const enrichHome = (id:string, revision:number) => api<HomeResult>(`/api/home/${encodeURIComponent(id)}/enrich`,{revision});
+/** One exchange session in quote currency: raw (unadjusted) open, high, low and close. */
+export type Candle = {date:string;open:number;high:number;low:number;close:number};
+export const CANDLE_MONTHS = [1, 3, 6, 12] as const;
+export type CandleMonths = typeof CANDLE_MONTHS[number];
+/** `empty` is no provider coverage; `error` is a provider failure the user can retry. */
+export type CandleSeries = {ticker:string;currency:string|null;source:string;months:CandleMonths;status:"ok"|"empty"|"error";note:string|null;bars:Candle[]};
+export const homeCandles = (id:string, ticker:string, months:CandleMonths) => api<CandleSeries>(`/api/home/${encodeURIComponent(id)}/candles?ticker=${encodeURIComponent(ticker)}&months=${months}`);
 export const currentAnalysis = () => api<HomeResult|null>("/api/home/current");
 export const suggestions = (sectors:string[], assetClass:AssetClass = "acao_br") => api<Suggestions>("/api/universe/suggestions",assetClass === "acao_br" ? {sectors} : {sectors,asset_class:assetClass});
 export const refreshFundamentus = () => api<{removed:number;scope:string}>("/api/fundamentus/refresh",{});
