@@ -33,12 +33,14 @@ def calendar(payload: IncomeCalendarRequest, request: Request):
             payload.capital,
             cost_basis_brl=payload.cost_basis_brl,
             jcp_share=payload.jcp_share,
+            chart_as_json=True,
         )
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(422, f"Não foi possível montar o calendário de proventos: {exc}") from exc
     result.update({"revision": portfolio.revision, "portfolio_id": portfolio.id})
-    if result.get("chart") is not None:
-        result["chart"] = figure(result["chart"])
+    chart = result.get("chart")
+    if chart is not None and not isinstance(chart, dict):
+        result["chart"] = figure(chart)
     return clean_json(result)

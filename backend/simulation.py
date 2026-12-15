@@ -7,19 +7,18 @@ from uuid import uuid4
 
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import Response
 from pydantic import Field
 
-from backend.serialization import StrictModel, clean_json, csv_response, figure
+from backend.hot_cache import encode_json_bytes
+from backend.serialization import StrictModel, clean_json, csv_response
 from backend.portfolio import analysis_selection
 from backend.state import artifact, begin, publish, session
 from utils.assets import modeled_history_notice, provider_symbol
 from utils.charts import (
     CHART_MUTED, CHART_PRIMARY, CHART_PRIMARY_FILL, CHART_PRIMARY_FILL_STRONG,
-    CHART_PRIMARY_LIGHT, CHART_PRIMARY_TRACE, CHART_TEXT,
-    apply_plotly_theme,
+    CHART_PRIMARY_LIGHT, CHART_PRIMARY_TRACE, CHART_TEXT, plotly_layout,
 )
 from utils.portfolio_data import daily_returns, get_portfolio_prices
 from utils.treasury_data import TREASURY_TITLES
@@ -46,6 +45,7 @@ class SimulationArtifact:
     summary: pd.DataFrame
     percentiles: pd.DataFrame
     created: dt.date
+    body: bytes = b""
 
 
 def _invalid(message):
@@ -104,12 +104,6 @@ def _period(frame):
     if isinstance(frame.index, pd.DatetimeIndex):
         return {"start": frame.index.min().date().isoformat(), "end": frame.index.max().date().isoformat()}
     return {"start": None, "end": None}
-
-
-def _themed(fig, title, x_title="Data", y_title="Valor do Portfólio (R$)"):
-    fig.update_layout(title=title, xaxis_title=x_title, yaxis_title=y_title)
-    apply_plotly_theme(fig)
-    return fig
 
 
 def compute_simulation(portfolio, params: SimulationRequest, today=None):
@@ -174,50 +168,111 @@ def compute_simulation(portfolio, params: SimulationRequest, today=None):
     percentiles = [5, 25, 50, 75, 95]
     path_values = paths.to_numpy()
     fan_values = np.empty((len(paths), len(percentiles)))
+    count = path_values.shape[1]
+    positions = [q / 100 * (count - 1) for q in percentiles]
+    lower = [int(np.floor(position)) for position in positions]
+    upper = [int(np.ceil(position)) for position in positions]
+    fractions = [position - low for position, low in zip(positions, lower)]
+    kth = sorted(set(lower) | set(upper))
     for first in range(0, len(paths), 128):
         rows = path_values[first:first + 128]
-        fan_values[first:first + len(rows)] = np.percentile(rows, percentiles, axis=1).T
+        if count > 1:
+            partitioned = np.partition(rows, kth, axis=1)
+            columns = {index: partitioned[:, index] for index in kth}
+            for column, (low, high, fraction) in enumerate(zip(lower, upper, fractions)):
+                if low == high:
+                    fan_values[first:first + len(rows), column] = columns[low]
+                else:
+                    a, b = columns[low], columns[high]
+                    diff = b - a
+                    interpolated = a + diff * fraction
+                    np.subtract(b, diff * (1 - fraction), out=interpolated, where=fraction >= 0.5)
+                    fan_values[first:first + len(rows), column] = interpolated
+        else:
+            fan_values[first:first + len(rows)] = rows[:, 0][:, None]
     fan = pd.DataFrame(fan_values, index=paths.index, columns=["P5", "P25", "P50", "P75", "P95"])
     # Plotly deep-copies each trace. Reusing ISO strings avoids copying and serializing
     # tens of thousands of Python datetime objects for long simulation horizons.
     chart_dates = paths.index.strftime("%Y-%m-%d").tolist()
-    individual = go.Figure()
-    _themed(individual, "Exemplos de trajetórias simuladas (modelo normal)")
-    individual.update_layout(showlegend=False, margin={"b": 55})
-    individual_chart = figure(individual)
-    # The paths were checked for finite values above. Attach native JSON arrays after
-    # serializing the layout so Plotly never copies/encodes the same long paths again.
-    # One block conversion for every displayed path beats a per-column tolist() loop.
-    shown_paths = paths.iloc[:, :min(50, params.simulations)].to_numpy().T.tolist()
-    individual_chart["data"] = [
-        {"type": "scatter", "x": chart_dates, "y": values, "mode": "lines",
-         "name": f"Simulação {index + 1}", "line": {"width": 1, "color": CHART_PRIMARY_TRACE}}
-        for index, values in enumerate(shown_paths)
-    ]
-    fan_figure = go.Figure()
+    individual_chart = {
+        "data": [
+            {"type": "scatter", "x": chart_dates, "y": values, "mode": "lines",
+             "name": f"Simulação {index + 1}", "line": {"width": 1, "color": CHART_PRIMARY_TRACE}}
+            for index, values in enumerate(paths.iloc[:, :min(50, params.simulations)].to_numpy().T.tolist())
+        ],
+        "layout": plotly_layout(
+            title="Exemplos de trajetórias simuladas (modelo normal)",
+            x_title="Data", y_title="Valor do Portfólio (R$)",
+            margin={"b": 55}, showlegend=False,
+        ),
+    }
+    fan_data = []
     for name, fill, fillcolor, label in (
         ("P95", None, None, None), ("P5", "tonexty", CHART_PRIMARY_FILL, "Faixa 5%–95%"),
         ("P75", None, None, None), ("P25", "tonexty", CHART_PRIMARY_FILL_STRONG, "Faixa 25%–75%"),
         ("P50", None, None, "Mediana"),
     ):
-        fan_figure.add_trace(go.Scatter(x=chart_dates, y=fan[name], fill=fill, fillcolor=fillcolor,
-            name=label or name, showlegend=label is not None,
-            line={"color": CHART_PRIMARY_LIGHT if name == "P50" else CHART_PRIMARY_FILL_STRONG, "width": 2 if name == "P50" else .75}))
-    _themed(fan_figure, "Faixas de percentis (modelo normal)")
-    fan_figure.add_hline(y=capital, line_dash="dash", line_color=CHART_MUTED, line_width=1.5,
-                       annotation_text=f"Capital inicial: R$ {capital:,.0f}".replace(",", "."), annotation_position="bottom right")
-    histogram = go.Figure(go.Histogram(x=final, nbinsx=30, marker_color=CHART_PRIMARY, opacity=.7))
-    histogram.update_layout(bargap=.05)
+        trace = {
+            "type": "scatter", "x": chart_dates, "y": fan[name].to_numpy().tolist(),
+            "name": label or name, "showlegend": label is not None,
+            "line": {"color": CHART_PRIMARY_LIGHT if name == "P50" else CHART_PRIMARY_FILL_STRONG,
+                     "width": 2 if name == "P50" else .75},
+        }
+        if fill is not None:
+            trace["fill"] = fill
+            trace["fillcolor"] = fillcolor
+        fan_data.append(trace)
+    fan_layout = plotly_layout(
+        title="Faixas de percentis (modelo normal)",
+        x_title="Data", y_title="Valor do Portfólio (R$)",
+    )
+    fan_layout["shapes"] = [{
+        "line": {"color": CHART_MUTED, "dash": "dash", "width": 1.5},
+        "type": "line", "x0": 0, "x1": 1, "xref": "x domain",
+        "y0": capital, "y1": capital, "yref": "y",
+    }]
+    fan_layout["annotations"] = [{
+        "showarrow": False, "text": f"Capital inicial: R$ {capital:,.0f}".replace(",", "."),
+        "x": 1, "xanchor": "right", "xref": "x domain",
+        "y": capital, "yanchor": "top", "yref": "y",
+    }]
+    histogram_layout = plotly_layout(
+        title="Distribuição dos valores finais (modelo normal)",
+        x_title="Valor final do portfólio (R$)", y_title="Frequência",
+        margin={"t": 120},
+    )
+    histogram_layout["bargap"] = .05
+    histogram_layout["title"] = {
+        "text": "Distribuição dos valores finais (modelo normal)", "y": .97, "yanchor": "top",
+    }
+    histogram_layout["shapes"] = []
+    histogram_layout["annotations"] = []
     for key, text, color, position, shift in (
         ("q1", "Q1 (25%)", CHART_MUTED, "top left", 0),
         ("median", "Mediana (50%)", CHART_TEXT, "top", 18),
         ("q3", "Q3 (75%)", CHART_MUTED, "top right", 36),
     ):
-        histogram.add_vline(x=distribution[key], line_width=2.5 if key == "median" else 2,
-            line_dash="solid" if key == "median" else "dash", line_color=color,
-            annotation_text=text, annotation_position=position, annotation_yshift=shift)
-    _themed(histogram, "Distribuição dos valores finais (modelo normal)", "Valor final do portfólio (R$)", "Frequência")
-    histogram.update_layout(margin={"t": 120}, title={"y": .97, "yanchor": "top"})
+        x = distribution[key]
+        histogram_layout["shapes"].append({
+            "line": {"color": color, "dash": "solid" if key == "median" else "dash",
+                     "width": 2.5 if key == "median" else 2},
+            "type": "line", "x0": x, "x1": x, "xref": "x",
+            "y0": 0, "y1": 1, "yref": "y domain",
+        })
+        histogram_layout["annotations"].append({
+            "showarrow": False, "text": text, "x": x,
+            "xanchor": "right" if position == "top left" else "left" if position == "top right" else "center",
+            "xref": "x", "y": 1,
+            "yanchor": "bottom" if key == "median" else "top",
+            "yref": "y domain", "yshift": shift,
+        })
+    histogram_chart = {
+        "data": [{
+            "type": "histogram", "x": final.to_numpy().tolist(), "nbinsx": 30,
+            "marker": {"color": CHART_PRIMARY}, "opacity": .7,
+        }],
+        "layout": histogram_layout,
+    }
     # Parameters come first so a saved CSV explains itself; values are numbers with the unit in the label.
     window = "Histórico do Portfólio" if params.calibration == "portfolio" else f"{params.calibration} anos"
     summary_values = [
@@ -243,11 +298,15 @@ def compute_simulation(portfolio, params: SimulationRequest, today=None):
         "monte_carlo_error_pp": float(98 / np.sqrt(params.simulations)),
         "spread_fraction": float((p95 - p5) / capital),
     })
-    # figure() already produces JSON-safe data; avoid traversing every chart point again.
-    result["charts"] = {"individual": individual_chart, "fan": figure(fan_figure), "histogram": figure(histogram)}
+    result["charts"] = {
+        "individual": individual_chart,
+        "fan": {"data": fan_data, "layout": fan_layout},
+        "histogram": histogram_chart,
+    }
     fan.index = fan.index.strftime("%Y-%m-%d")
     return SimulationArtifact(result["id"], params.revision, portfolio.id, result,
-                              pd.DataFrame(summary_values, columns=["Métrica", "Valor"]), fan, today)
+                              pd.DataFrame(summary_values, columns=["Métrica", "Valor"]), fan, today,
+                              encode_json_bytes(result))
 
 
 @router.get("/context")
@@ -271,8 +330,9 @@ def run_simulation(params: SimulationRequest, request: Request):
         generation = begin(ctx, "simulation", params.revision)
     calculated = compute_simulation(portfolio, params)
     publish(ctx, "simulation", params.revision, generation, calculated, portfolio_id=portfolio.id)
-    # The artifact is already JSON-safe. Skip FastAPI's recursive encoder for this large payload.
-    return JSONResponse(calculated.result)
+    # The artifact is pre-encoded once, avoiding repeated stdlib JSON work on every read.
+    body = calculated.body or encode_json_bytes(calculated.result)
+    return Response(content=body, media_type="application/json")
 
 
 @router.get("/current")
@@ -284,7 +344,8 @@ def current_simulation(request: Request):
         portfolio = ctx.portfolio
         if saved is None or saved.portfolio_id != (portfolio.id if portfolio else None) or saved.revision != ctx.revision:
             return None
-    return JSONResponse(saved.result)
+    body = saved.body or encode_json_bytes(saved.result)
+    return Response(content=body, media_type="application/json")
 
 
 @router.get("/{simulation_id}/summary.csv")

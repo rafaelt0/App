@@ -49,6 +49,7 @@ def hurdle_analysis(body: HurdleRequest, request: Request):
             real_return=body.real_return,
             net_of_tax=body.net_of_tax,
             small_sale_exempt=body.small_sale_exempt,
+            chart_as_json=True,
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -56,7 +57,7 @@ def hurdle_analysis(body: HurdleRequest, request: Request):
     chart = result.pop("chart")
     payload = {
         **result,
-        "chart": figure(chart),
+        "chart": chart if isinstance(chart, dict) else figure(chart),
         "labels": {
             "hurdles": {key: str(value["label"]) for key, value in HURDLE_METADATA.items()},
             "tax_profiles": {key: str(value["label"]) for key, value in TAX_PROFILE_METADATA.items()},

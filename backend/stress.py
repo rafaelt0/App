@@ -55,12 +55,13 @@ def macro(payload: MacroShockRequest, request: Request):
             portfolio.weights,
             payload.capital,
             shock,
+            chart_as_json=True,
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(422, f"Não foi possível simular o choque macroeconômico: {exc}") from exc
     chart = result.pop("chart", None)
-    result["chart"] = figure(chart) if chart is not None else None
+    result["chart"] = chart if isinstance(chart, dict) or chart is None else figure(chart)
     result.update({"portfolio_id": portfolio.id, "revision": payload.revision})
     return clean_json(result)

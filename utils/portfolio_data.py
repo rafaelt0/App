@@ -480,6 +480,57 @@ def estimate_markowitz_inputs(returns):
     )
 
 
+def _daily_return_frame(prices):
+    if (
+        prices.empty or len(prices) < 2
+        or not all(pd.api.types.is_numeric_dtype(dtype) and dtype != bool for dtype in prices.dtypes)
+    ):
+        return None
+    values = prices.to_numpy(dtype="float64", na_value=np.nan, copy=True)
+    n, m = values.shape
+    valid = ~np.isnan(values)
+    rows = np.arange(n)[:, None]
+    cols = np.arange(m)[None, :]
+    candidates = np.where(valid, rows, -1)
+    last_valid = np.maximum.accumulate(candidates, axis=0)
+    last_pos = np.max(candidates, axis=0)
+    valid_fill = (last_valid >= 0) & (rows <= last_pos[None, :])
+    filled = np.where(valid_fill, values[np.clip(last_valid, 0, None), cols], np.nan)
+    gaps = int(np.sum((~valid) & valid_fill))
+    if gaps:
+        logger.info("Filled %d interior missing price(s) before computing returns.", gaps)
+    returns = np.empty_like(filled)
+    returns[0] = np.nan
+    with np.errstate(divide="ignore", invalid="ignore"):
+        returns[1:] = filled[1:] / filled[:-1] - 1
+    keep = ~np.isnan(returns).any(axis=1)
+    result = pd.DataFrame(returns[keep], index=prices.index[keep], columns=prices.columns)
+    result.attrs = dict(prices.attrs)
+    return result
+
+
+def _daily_return_series(prices):
+    if prices.empty or len(prices) < 2 or not pd.api.types.is_numeric_dtype(prices.dtype) or prices.dtype == bool:
+        return None
+    values = prices.to_numpy(dtype="float64", na_value=np.nan, copy=True)
+    valid = ~np.isnan(values)
+    rows = np.arange(len(values))
+    last_valid = np.maximum.accumulate(np.where(valid, rows, -1))
+    valid_fill = (last_valid >= 0) & (rows <= last_valid[-1])
+    filled = np.where(valid_fill, values[np.where(last_valid >= 0, last_valid, 0)], np.nan)
+    gaps = int(np.sum((~valid) & valid_fill))
+    if gaps:
+        logger.info("Filled %d interior missing price(s) before computing returns.", gaps)
+    returns = np.empty_like(filled)
+    returns[0] = np.nan
+    with np.errstate(divide="ignore", invalid="ignore"):
+        returns[1:] = filled[1:] / filled[:-1] - 1
+    keep = ~np.isnan(returns)
+    result = pd.Series(returns[keep], index=prices.index[keep], name=prices.name)
+    result.attrs = dict(prices.attrs)
+    return result
+
+
 def daily_returns(prices):
     """Return simple daily returns without erasing other assets' moves over a missing price.
 
@@ -487,6 +538,14 @@ def daily_returns(prices):
     day the price reappears. Leading and trailing gaps stay missing, and only the rows
     left incomplete by them are dropped.
     """
+    if isinstance(prices, pd.DataFrame):
+        fast = _daily_return_frame(prices)
+        if fast is not None:
+            return fast
+    elif isinstance(prices, pd.Series):
+        fast = _daily_return_series(prices)
+        if fast is not None:
+            return fast
     filled = prices.ffill().where(prices.bfill().notna())
     gaps = int((prices.isna() & filled.notna()).sum().sum())
     if gaps:
@@ -533,6 +592,8 @@ def calculate_historical_stress(portfolio_prices, benchmark_prices, weights, cri
         else pd.Series(dtype=float, index=pd.DatetimeIndex([]))
     )
     benchmark_returns = daily_returns(benchmark_closes)
+    complete_history = not portfolio_prices.isna().any().any()
+    all_returns = daily_returns(portfolio_prices) if complete_history else None
     results = []
     for name, (start, end) in crises.items():
         start, end = pd.Timestamp(start), pd.Timestamp(end)
@@ -540,10 +601,15 @@ def calculate_historical_stress(portfolio_prices, benchmark_prices, weights, cri
         # matching the benchmark returns (which are computed from the full price series).
         prior_closes = portfolio_prices.index[portfolio_prices.index < start]
         window_start = prior_closes[-1] if len(prior_closes) else start
-        period_prices = portfolio_prices.loc[
-            (portfolio_prices.index >= window_start) & (portfolio_prices.index <= end)
-        ]
-        period_returns = daily_returns(period_prices)
+        if all_returns is not None:
+            period_returns = all_returns.loc[
+                (all_returns.index > window_start) & (all_returns.index <= end)
+            ]
+        else:
+            period_prices = portfolio_prices.loc[
+                (portfolio_prices.index >= window_start) & (portfolio_prices.index <= end)
+            ]
+            period_returns = daily_returns(period_prices)
         if len(period_returns) < 5:
             continue
 
@@ -557,7 +623,10 @@ def calculate_historical_stress(portfolio_prices, benchmark_prices, weights, cri
             1 + period_returns.dot(aligned_weights / weight_sum)
         ).prod() - 1
         if mixed_calendar:
-            base = period_prices.index[period_prices.index.get_loc(period_returns.index[0]) - 1]
+            if all_returns is not None:
+                base = portfolio_prices.index[portfolio_prices.index < period_returns.index[0]][-1]
+            else:
+                base = period_prices.index[period_prices.index.get_loc(period_returns.index[0]) - 1]
             last = period_returns.index[-1]
             period_benchmark = benchmark_returns.loc[(benchmark_returns.index > base) & (benchmark_returns.index <= last)]
             benchmark_covers_window = len(period_benchmark) >= 5 and benchmark_closes.index[0] <= base and benchmark_closes.index[-1] >= last
@@ -587,6 +656,24 @@ def find_crisis_history_gaps(portfolio_prices, crises, history_start):
 
     history_start = pd.Timestamp(history_start)
     history_end = portfolio_prices.index.max()
+    index = portfolio_prices.index
+    try:
+        values = portfolio_prices.to_numpy(dtype="float64", na_value=np.nan, copy=False)
+        valid = ~np.isnan(values)
+        has_value = valid.any(axis=0)
+        first_pos = valid.argmax(axis=0)
+        last_pos = len(index) - 1 - valid[::-1].argmax(axis=0)
+        first_dates = {
+            ticker: (index[first_pos[position]] if has_value[position] else None)
+            for position, ticker in enumerate(portfolio_prices.columns)
+        }
+        last_dates = {
+            ticker: (index[last_pos[position]] if has_value[position] else None)
+            for position, ticker in enumerate(portfolio_prices.columns)
+        }
+    except Exception:
+        first_dates = {ticker: portfolio_prices[ticker].first_valid_index() for ticker in portfolio_prices.columns}
+        last_dates = {ticker: portfolio_prices[ticker].last_valid_index() for ticker in portfolio_prices.columns}
     gaps = {}
     for name, (start, end) in crises.items():
         start, end = pd.Timestamp(start), pd.Timestamp(end)
@@ -595,8 +682,7 @@ def find_crisis_history_gaps(portfolio_prices, crises, history_start):
 
         missing = {}
         for ticker in portfolio_prices.columns:
-            prices = portfolio_prices[ticker]
-            first, last = prices.first_valid_index(), prices.last_valid_index()
+            first, last = first_dates[ticker], last_dates[ticker]
             if first is None:
                 missing[ticker] = "sem cotações históricas"
             elif first > start:

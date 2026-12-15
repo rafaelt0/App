@@ -29,7 +29,7 @@ import requests
 
 from utils.assets import ASSET_CLASS_LABELS, asset_metadata, normalize_ticker
 from utils.cache import cache_data
-from utils.charts import CHART_ACCENT, CHART_PRIMARY, apply_plotly_theme
+from utils.charts import CHART_ACCENT, CHART_PRIMARY, plotly_layout
 from utils.portfolio_data import align_daily_rates
 from utils.regime import (
     ANNUALIZATION_DAYS,
@@ -663,6 +663,51 @@ def _metric(value: float | None, unit: str) -> dict[str, float | None | str]:
     return {"value": None if value is None else float(value), "unit": unit}
 
 
+def _wealth_figure_data(
+    portfolio_daily: pd.Series,
+    hurdle_daily: pd.Series | None,
+    *,
+    hurdle_label: str,
+    real_return: bool,
+    net_of_tax: bool,
+) -> dict:
+    base = pd.Timestamp(portfolio_daily.index[0]) - pd.Timedelta(days=1)
+    portfolio_wealth = pd.concat(
+        [pd.Series([100.0], index=pd.DatetimeIndex([base])), (1 + portfolio_daily).cumprod() * 100]
+    )
+    data = [{
+        "type": "scatter",
+        "x": portfolio_wealth.index.strftime("%Y-%m-%dT%H:%M:%S").tolist(),
+        "y": portfolio_wealth.to_numpy().tolist(),
+        "mode": "lines",
+        "name": "Portfólio",
+        "line": {"color": CHART_PRIMARY, "width": 2},
+        "hovertemplate": "%{x|%d/%m/%Y}<br>Portfólio: %{y:.2f}<extra></extra>",
+    }]
+    if hurdle_daily is not None and not hurdle_daily.empty:
+        hurdle_wealth = pd.concat(
+            [pd.Series([100.0], index=pd.DatetimeIndex([base])), (1 + hurdle_daily).cumprod() * 100]
+        )
+        data.append({
+            "type": "scatter",
+            "x": hurdle_wealth.index.strftime("%Y-%m-%dT%H:%M:%S").tolist(),
+            "y": hurdle_wealth.to_numpy().tolist(),
+            "mode": "lines",
+            "name": f"Hurdle · {hurdle_label}",
+            "line": {"color": CHART_ACCENT, "width": 1.6, "dash": "dash"},
+            "hovertemplate": f"%{{x|%d/%m/%Y}}<br>{hurdle_label}: %{{y:.2f}}<extra></extra>",
+        })
+    regime = "real (deflacionado)" if real_return else "nominal"
+    tax = "líquida de IR" if net_of_tax else "bruta de IR"
+    layout = plotly_layout(
+        title=f"Riqueza acumulada base 100 — {regime}, {tax}",
+        x_title="Data", y_title="Base 100", height=360,
+        margin={"t": 56},
+    )
+    layout["hovermode"] = "x unified"
+    return {"data": data, "layout": layout}
+
+
 def _wealth_figure(
     portfolio_daily: pd.Series,
     hurdle_daily: pd.Series | None,
@@ -671,46 +716,10 @@ def _wealth_figure(
     real_return: bool,
     net_of_tax: bool,
 ) -> go.Figure:
-    base = pd.Timestamp(portfolio_daily.index[0]) - pd.Timedelta(days=1)
-    portfolio_wealth = pd.concat(
-        [pd.Series([100.0], index=pd.DatetimeIndex([base])), (1 + portfolio_daily).cumprod() * 100]
-    )
-    fig = go.Figure(
-        go.Scatter(
-            x=portfolio_wealth.index,
-            y=portfolio_wealth.values,
-            mode="lines",
-            name="Portfólio",
-            line=dict(color=CHART_PRIMARY, width=2),
-            hovertemplate="%{x|%d/%m/%Y}<br>Portfólio: %{y:.2f}<extra></extra>",
-        )
-    )
-    if hurdle_daily is not None and not hurdle_daily.empty:
-        hurdle_wealth = pd.concat(
-            [pd.Series([100.0], index=pd.DatetimeIndex([base])), (1 + hurdle_daily).cumprod() * 100]
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=hurdle_wealth.index,
-                y=hurdle_wealth.values,
-                mode="lines",
-                name=f"Hurdle · {hurdle_label}",
-                line=dict(color=CHART_ACCENT, width=1.6, dash="dash"),
-                hovertemplate=f"%{{x|%d/%m/%Y}}<br>{hurdle_label}: %{{y:.2f}}<extra></extra>",
-            )
-        )
-    regime = "real (deflacionado)" if real_return else "nominal"
-    tax = "líquida de IR" if net_of_tax else "bruta de IR"
-    fig.update_layout(
-        title=f"Riqueza acumulada base 100 — {regime}, {tax}",
-        xaxis_title="Data",
-        yaxis_title="Base 100",
-        height=360,
-        margin=dict(t=56),
-        hovermode="x unified",
-    )
-    apply_plotly_theme(fig)
-    return fig
+    return go.Figure(_wealth_figure_data(
+        portfolio_daily, hurdle_daily,
+        hurdle_label=hurdle_label, real_return=real_return, net_of_tax=net_of_tax,
+    ))
 
 
 def analyze_hurdle(
@@ -731,6 +740,7 @@ def analyze_hurdle(
     hurdle_series: pd.Series | None = None,
     fx_drag: float = DEFAULT_FX_DRAG,
     annualization: int = ANNUALIZATION_DAYS,
+    chart_as_json: bool = False,
 ) -> dict[str, object]:
     """Compare portfolio returns (net/real as requested) against a hurdle.
 
@@ -878,12 +888,16 @@ def analyze_hurdle(
         else:
             assumptions.append("SOFR e CPI EUA são taxas de referência externas; nenhum IR brasileiro é aplicado a elas.")
 
-    chart = _wealth_figure(
-        daily_final if daily_final is not None else daily_effective,
-        hurdle_daily,
-        hurdle_label=default_hurdle_label(hurdle),
-        real_return=bool(real_return and daily_final is not None),
-        net_of_tax=net_of_tax,
+    chart_kwargs = {
+        "hurdle_label": default_hurdle_label(hurdle),
+        "real_return": bool(real_return and daily_final is not None),
+        "net_of_tax": net_of_tax,
+    }
+    chart_daily = daily_final if daily_final is not None else daily_effective
+    chart = (
+        _wealth_figure_data(chart_daily, hurdle_daily, **chart_kwargs)
+        if chart_as_json
+        else _wealth_figure(chart_daily, hurdle_daily, **chart_kwargs)
     )
 
     regime = {

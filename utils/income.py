@@ -13,6 +13,7 @@ position value. It is a historical-pace projection, never a guarantee.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import logging
 import math
@@ -34,7 +35,7 @@ from utils.assets import (
     supports_share_allocation,
 )
 from utils.cache import cache_data
-from utils.charts import CHART_PRIMARY, CHART_PRIMARY_TRACE, apply_plotly_theme
+from utils.charts import CHART_PRIMARY, CHART_PRIMARY_TRACE, plotly_layout
 from utils.market_data import YFINANCE_REQUEST_LOCK
 from utils.portfolio_data import get_selic_rate
 from utils.treasury_data import TREASURY_TITLES
@@ -50,6 +51,7 @@ TREASURY_NO_COUPON_NOTE = "Título sem cupons semestrais — fluxo concentrado n
 # Tests replace ``yf.download`` to keep the network out; the direct pooled Yahoo
 # chart path (behind the incremental L2 store) is used only with the real one.
 _DEFAULT_YF_DOWNLOAD = yf.download
+_DEFAULT_YF_TICKER = yf.Ticker
 METHODOLOGY = (
     "Proventos por cota vêm do Yahoo Finance e são convertidos para reais pela taxa BRL=X "
     "na data de cada pagamento. A janela real cobre os 12 meses-calendário completos anteriores "
@@ -231,10 +233,22 @@ def get_asset_price_brl(ticker: str) -> dict[str, Any]:
                 "currency": currency, "source": "Yahoo Finance",
                 "note": f"Moeda {currency} sem conversão para BRL."}
     try:
-        history = yf.Ticker(symbol).history(period="10d", auto_adjust=False)
-        close = history["Close"] if "Close" in history else pd.Series(dtype=float)
+        if yf.Ticker is _DEFAULT_YF_TICKER:
+            # The portfolio history already persisted this symbol's raw closes
+            # in the shared OHLCV store; read the recent tail from there instead
+            # of opening a second yfinance session per asset.
+            today = pd.Timestamp(dt.date.today())
+            close = _download_close_history(
+                symbol, today - pd.Timedelta(days=14), today,
+                auto_adjust=False, timeout=15,
+            )
+        else:
+            history = yf.Ticker(symbol).history(period="10d", auto_adjust=False)
+            close = history["Close"] if "Close" in history else pd.Series(dtype=float)
         if isinstance(close, pd.DataFrame):
             close = close.iloc[:, 0]
+        if isinstance(close, pd.Series):
+            close = close.copy()
         close = pd.to_numeric(close, errors="coerce")
         close = close[np.isfinite(close) & (close > 0)]
         if close.empty:
@@ -430,6 +444,7 @@ def build_income_calendar(
     jcp_share: float = 0.0,
     today=None,
     modeled_income: Mapping[str, Mapping[str, Any]] | None = None,
+    chart_as_json: bool = False,
 ) -> dict[str, Any]:
     """Build trailing proventos, a 12-month projection, and portfolio metrics in BRL."""
     capital = float(capital)
@@ -467,10 +482,7 @@ def build_income_calendar(
         if ticker not in ordered:
             ordered.append(ticker)
 
-    for ticker in ordered:
-        weight = float(normalized.get(ticker, 0.0))
-        if weight <= 0:
-            continue
+    def resolve_asset(ticker: str, weight: float):
         meta = asset_metadata(ticker)
         asset = _base_asset(ticker, meta, weight, capital)
         asset_class = str(asset["asset_class"])
@@ -485,9 +497,7 @@ def build_income_calendar(
                 "note": TREASURY_NO_COUPON_NOTE,
                 "source": "Tesouro Direto",
             })
-            not_applicable_tickers.append(ticker)
-            assets.append(asset)
-            continue
+            return asset, "not_applicable"
         if is_synthetic_fixed_income(ticker):
             asset.update({
                 "asset_class": "titulo",
@@ -495,26 +505,19 @@ def build_income_calendar(
                 "note": "Exposição de renda fixa modelada: sem provento de dividendos observável.",
                 "source": "Modelo B3Lab",
             })
-            not_applicable_tickers.append(ticker)
-            assets.append(asset)
-            continue
+            return asset, "not_applicable"
         if asset_class == "titulo":
             asset.update({
                 "note": "Título ou fundo de renda fixa: distribuições não tratadas como provento de dividendos.",
                 "source": meta.get("yahoo_symbol") and "Yahoo Finance" or "Modelo B3Lab",
             })
-            not_applicable_tickers.append(ticker)
-            assets.append(asset)
-            continue
+            return asset, "not_applicable"
         if not supports_share_allocation(ticker):
             asset.update({"note": "Instrumento cotado sem provento de dividendos próprio."})
-            not_applicable_tickers.append(ticker)
-            assets.append(asset)
-            continue
+            return asset, "not_applicable"
         flagged = (modeled_income or {}).get(ticker)
         if flagged is not None:
-            assets.append(_modeled_asset(asset, flagged))
-            continue
+            return _modeled_asset(asset, flagged), None
 
         try:
             history = get_asset_dividend_history(ticker, window_start.date())
@@ -528,9 +531,7 @@ def build_income_calendar(
             )
         if history.get("status") == "missing":
             asset.update({"status": "missing", "note": history.get("note"), "source": history.get("source")})
-            missing_tickers.append(ticker)
-            assets.append(asset)
-            continue
+            return asset, "missing"
         if history.get("status") == "no_intermediate_coupons":
             asset.update({
                 "income_mode": "no_intermediate_coupons",
@@ -538,9 +539,7 @@ def build_income_calendar(
                 "note": history.get("note") or TREASURY_NO_COUPON_NOTE,
                 "source": history.get("source"),
             })
-            not_applicable_tickers.append(ticker)
-            assets.append(asset)
-            continue
+            return asset, "not_applicable"
         if history.get("status") != "ok":
             asset.update({
                 "income_mode": "dividends",
@@ -548,9 +547,7 @@ def build_income_calendar(
                 "note": history.get("note") or "Sem distribuições no período.",
                 "source": history.get("source"),
             })
-            no_distribution_tickers.append(ticker)
-            assets.append(asset)
-            continue
+            return asset, "no_distribution"
         series = history.get("dividends_brl")
         series = series.loc[series.index < window_end] if isinstance(series, pd.Series) else pd.Series(dtype=float)
         if series.empty:
@@ -560,9 +557,7 @@ def build_income_calendar(
                 "note": "Sem distribuições nos 12 meses completos anteriores.",
                 "source": history.get("source"),
             })
-            no_distribution_tickers.append(ticker)
-            assets.append(asset)
-            continue
+            return asset, "no_distribution"
         history = {**history, "dividends_brl": series}
 
         try:
@@ -581,13 +576,24 @@ def build_income_calendar(
                 "note": price.get("note") or f"Preço atual indisponível para {ticker}; proventos não projetados.",
                 "source": history.get("source"),
             })
-            missing_tickers.append(ticker)
-            assets.append(asset)
-            continue
+            return asset, "missing"
         _project_asset(asset, history, price, jcp)
-        if asset.get("status") != "ok":
-            missing_tickers.append(ticker)
+        return asset, "missing" if asset.get("status") != "ok" else None
+
+    active = [(ticker, float(normalized.get(ticker, 0.0))) for ticker in ordered if float(normalized.get(ticker, 0.0)) > 0]
+    if len(active) > 1:
+        with ThreadPoolExecutor(max_workers=min(12, len(active)), thread_name_prefix="income-assets") as pool:
+            resolved = list(pool.map(lambda pair: resolve_asset(*pair), active))
+    else:
+        resolved = [resolve_asset(*pair) for pair in active]
+    for ticker, (asset, category) in zip((pair[0] for pair in active), resolved):
         assets.append(asset)
+        if category == "missing":
+            missing_tickers.append(ticker)
+        elif category == "no_distribution":
+            no_distribution_tickers.append(ticker)
+        elif category == "not_applicable":
+            not_applicable_tickers.append(ticker)
 
     calendar = []
     projection_start = current_month
@@ -693,7 +699,11 @@ def build_income_calendar(
         "missing_tickers": sorted(set(missing_tickers)),
         "no_distribution_tickers": sorted(set(no_distribution_tickers)),
         "not_applicable_tickers": sorted(set(not_applicable_tickers)),
-        "chart": income_calendar_chart(calendar),
+        "chart": (
+            income_calendar_chart_data(calendar)
+            if chart_as_json
+            else income_calendar_chart(calendar)
+        ),
         "methodology": METHODOLOGY,
         "tax_notes": [
             "FIIs: rendimentos isentos de IR para pessoa física.",
@@ -704,32 +714,27 @@ def build_income_calendar(
     }
 
 
-def income_calendar_chart(calendar) -> go.Figure:
-    """Themed bar figure of monthly net cash flow, ready for the shared frontend chart."""
+def income_calendar_chart_data(calendar) -> dict:
     labels = [item["month_label"] for item in calendar]
     net = [item["net_brl"] for item in calendar]
     gross = [item["gross_brl"] for item in calendar]
-    fig = go.Figure()
-    fig.add_bar(
-        x=labels,
-        y=gross,
-        name="Bruto",
-        marker_color=CHART_PRIMARY_TRACE,
-        hovertemplate="%{x}<br>Bruto: R$ %{y:,.2f}<extra></extra>",
-    )
-    fig.add_bar(
-        x=labels,
-        y=net,
-        name="Líquido",
-        marker_color=CHART_PRIMARY,
-        hovertemplate="%{x}<br>Líquido: R$ %{y:,.2f}<extra></extra>",
-    )
-    fig.update_layout(
-        title="Fluxo de caixa mensal projetado",
-        barmode="overlay",
-        bargap=0.32,
-        xaxis_title="Mês",
-        yaxis_title="R$ por mês",
-        showlegend=True,
-    )
-    return apply_plotly_theme(fig)
+    return {
+        "data": [
+            {"type": "bar", "x": labels, "y": gross, "name": "Bruto",
+             "marker": {"color": CHART_PRIMARY_TRACE},
+             "hovertemplate": "%{x}<br>Bruto: R$ %{y:,.2f}<extra></extra>"},
+            {"type": "bar", "x": labels, "y": net, "name": "Líquido",
+             "marker": {"color": CHART_PRIMARY},
+             "hovertemplate": "%{x}<br>Líquido: R$ %{y:,.2f}<extra></extra>"},
+        ],
+        "layout": plotly_layout(
+            title="Fluxo de caixa mensal projetado",
+            x_title="Mês", y_title="R$ por mês",
+            barmode="overlay", bargap=0.32, showlegend=True,
+        ),
+    }
+
+
+def income_calendar_chart(calendar) -> go.Figure:
+    """Themed bar figure of monthly net cash flow, ready for the shared frontend chart."""
+    return go.Figure(income_calendar_chart_data(calendar))
