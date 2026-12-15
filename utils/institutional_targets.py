@@ -34,6 +34,7 @@ import pandas as pd
 
 from utils.assets import asset_metadata, is_synthetic_fixed_income, provider_symbol
 from utils.cache import cache_data
+from utils.provider_limits import google_articles, google_rss
 from utils.market_data import compute_target_upside
 from utils.news import (
     TICKER_TO_COMPANY,
@@ -41,6 +42,8 @@ from utils.news import (
     _ISSUER_ALIASES,
     _TRUSTED_PROVIDER_NAMES,
     _fold_text,
+    _news_tls_context,
+    _gunzip_bounded,
     extract_article_text,
     google_news_article_id,
     is_trusted_news_source,
@@ -186,6 +189,12 @@ _INSTITUTION_PATTERNS: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = tup
     (name, tuple(re.compile(pattern) for pattern in patterns))
     for name, patterns in RENOWNED_INSTITUTIONS
 )
+
+# Reject headlines with no institution in one scan. For matches, retain the
+# ordered alias rules below (a more specific alias can occur later in the text).
+_ANY_INSTITUTION = re.compile("|".join(
+    pattern for _, patterns in RENOWNED_INSTITUTIONS for pattern in patterns
+))
 
 _PROVIDER_INSTITUTION = {
     "investalk": "BB Investimentos",
@@ -392,6 +401,8 @@ def normalize_institution(raw_name: str | None) -> str | None:
 def detect_renowned_institution(headline: str, provider: str = "") -> str | None:
     """Return the first renowned institution explicitly mentioned in headline or publisher."""
     folded = _fold_text(headline)
+    if not _ANY_INSTITUTION.search(folded):
+        return _PROVIDER_INSTITUTION.get(_fold_text(provider).strip())
     matches: list[tuple[int, str]] = []
     for canonical, patterns in _INSTITUTION_PATTERNS:
         for pattern in patterns:
@@ -601,9 +612,10 @@ def _normalize_body_text(raw: str) -> str:
             text = trimmed[: cut + 1] if cut >= 0 else ""
             break
     if text:
-        folded, mapping = _fold_with_map(text)
-        match = _TEASER_RE.search(folded)
-        if match and mapping:
+        match = _TEASER_RE.search(_fold_text(text))
+        if match:
+            # Only a teaser needs a folded offset translated back to the original.
+            _, mapping = _fold_with_map(text)
             text = text[: mapping[match.start()]].rstrip(" -–—:").strip()
     return text
 
@@ -701,7 +713,7 @@ def _body_sentence_target(
 ) -> dict | None:
     """Extract one target level from a single sentence, rejecting known traps."""
     folded = _fold_text(sentence)
-    if not folded or _BODY_CONCEPT_RE.search(folded):
+    if "$" not in folded or "alvo" not in folded or _BODY_CONCEPT_RE.search(folded):
         return None
     if _mentions_other_issuer(sentence, ticker):
         return None
@@ -779,30 +791,25 @@ def _select_text_candidate(
         (len(doc_roots) == 1 and ticker_root in doc_roots)
         or (len(doc_roots) == 0 and title_matches)
     )
-    buckets: dict[str, list[dict]] = {"named": [], "carried": [], "single_issuer": []}
-    previous_named = False
-    previous_clean = False
+    # Only a sentence with a target can use issuer attribution. Keep its
+    # immediate predecessor for carry-over, even when it contains no price.
+    previous = ""
+    carried = single = None
     for raw_sentence in re.split(r"(?<=[.!?])\s+", text):
         sentence = raw_sentence.strip()
         if not sentence:
             continue
-        named = _headline_matches_ticker(sentence, ticker, company_name)
-        other_issuer = _mentions_other_issuer(sentence, ticker)
-        carried = previous_named and previous_clean and not other_issuer
         parsed = _body_sentence_target(sentence, ticker, company_name, single_issuer=single_issuer)
         if parsed is not None:
-            if named:
-                buckets["named"].append(parsed)
-            elif carried:
-                buckets["carried"].append(parsed)
-            elif single_issuer:
-                buckets["single_issuer"].append(parsed)
-        previous_named = named
-        previous_clean = named and not other_issuer
-    for bucket in ("named", "carried", "single_issuer"):
-        if buckets[bucket]:
-            return buckets[bucket][0]
-    return None
+            if _headline_matches_ticker(sentence, ticker, company_name):
+                return parsed
+            if (carried is None and previous and not _mentions_other_issuer(previous, ticker)
+                    and _headline_matches_ticker(previous, ticker, company_name)):
+                carried = parsed
+            if single_issuer and single is None:
+                single = parsed
+        previous = sentence
+    return carried or single
 
 
 def _same_target(left: float | None, right: float | None) -> bool:
@@ -1080,9 +1087,18 @@ def _fetch_google_news_rss(query: str) -> bytes:
         + urllib.parse.quote(query)
         + "&hl=pt-BR&gl=BR&ceid=BR:pt-419"
     )
-    req = urllib.request.Request(url, headers={"User-Agent": _RSS_USER_AGENT})
-    with urllib.request.urlopen(req, timeout=_RSS_TIMEOUT_SECONDS) as response:
-        return response.read()
+    req = urllib.request.Request(url, headers={"User-Agent": _RSS_USER_AGENT, "Accept-Encoding": "gzip"})
+    limit = 2 * 1024 * 1024
+    with google_rss.call(urllib.request.urlopen, req, timeout=_RSS_TIMEOUT_SECONDS,
+                         context=_news_tls_context(), retries=1) as response:
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("Google News RSS exceeds 2 MB")
+        if response.headers.get("Content-Encoding", "").lower() == "gzip":
+            raw = _gunzip_bounded(raw, limit)
+            if raw is None:
+                raise ValueError("Invalid or oversized compressed Google News RSS")
+        return raw
 
 
 _RSS_ROOTS = frozenset({"rss", "feed"})
@@ -1243,10 +1259,10 @@ def _enrich_entries_with_bodies(
         combined = f"{entry['title']} {entry['description']}"
         folded = _fold_text(combined)
         has_keyword = bool(re.search(_TARGET_KW, folded))
-        has_action = bool(_BODY_ACTION_RE.search(folded)) and bool(
-            detect_renowned_institution(combined, entry["provider"])
-        )
-        if not (has_keyword or has_action):
+        if not has_keyword and not (
+            _BODY_ACTION_RE.search(folded)
+            and detect_renowned_institution(combined, entry["provider"])
+        ):
             continue
         selected.append(entry)
     if not selected:
@@ -1279,10 +1295,9 @@ def _enrich_entries_with_bodies(
     try:
         futures = {pool.submit(fetch, entry): entry for entry in selected}
         remaining = max(0.0, deadline - time.monotonic())
-        done, not_done = concurrent.futures.wait(futures, timeout=remaining)
-        for pending in not_done:
-            pending.cancel()
-        for future in done:
+        # Parse ready articles while slower publishers are still downloading.
+        # Each future updates its own entry, preserving the feed's ranking.
+        for future in concurrent.futures.as_completed(futures, timeout=remaining):
             entry = futures[future]
             try:
                 body = future.result()
@@ -1303,6 +1318,8 @@ def _enrich_entries_with_bodies(
             )
             if enriched:
                 entry["parsed"] = enriched
+    except concurrent.futures.TimeoutError:
+        pass
     finally:
         # Stragglers must never block the API request.
         pool.shutdown(wait=False, cancel_futures=True)
@@ -1332,6 +1349,9 @@ def _parse_rss_institutional_targets(
         child = node.find(tag)
         return child.text.strip() if child is not None and child.text else ""
 
+    # Google changes the article path for every item, but trust depends only
+    # on hosts and publisher. Keep direct publisher URLs distinct.
+    google_sources: dict[tuple[str, str], bool] = {}
     entries: list[dict] = []
     for item in root.findall(".//item"):
         title = text(item, "title")
@@ -1342,7 +1362,14 @@ def _parse_rss_institutional_targets(
         source_url = (source_node.attrib.get("url") or "").strip() if source_node is not None else ""
         if provider and title.endswith(f" - {provider}"):
             title = title[: -len(f" - {provider}")]
-        if not _is_trusted_research_source(source_url=source_url, provider=provider, link=link):
+        if link.startswith("https://news.google.com/rss/articles/"):
+            key = (source_url, provider)
+            if key not in google_sources:
+                google_sources[key] = _is_trusted_research_source(source_url, provider, link)
+            trusted = google_sources[key]
+        else:
+            trusted = _is_trusted_research_source(source_url, provider, link)
+        if not trusted:
             continue
         try:
             published = email.utils.parsedate_to_datetime(raw_date)
@@ -1423,12 +1450,16 @@ def _parse_rss_institutional_targets(
     return result
 
 
-class _Uncacheable(list):
+class _PartialEvidence(list):
+    """Headlines are usable, but a throttled article can be retried later."""
+
+
+class _Uncacheable(_PartialEvidence):
     """Result marker: keep this value out of the parsed-evidence cache."""
 
 
 def _cacheable_evidence(value) -> bool:
-    return not isinstance(value, _Uncacheable)
+    return not isinstance(value, _PartialEvidence)
 
 
 @cache_data(
@@ -1470,6 +1501,7 @@ def _fetch_institutional_targets_cached(
                 _normalize_rss_query(_rss_query(canonical, _resolved_company))
             )
             fetch_bodies = os.environ.get(_BODY_FETCH_ENV, "1") != "0"
+            started = time.monotonic()
             items = _parse_rss_institutional_targets(
                 xml_data,
                 canonical,
@@ -1478,6 +1510,8 @@ def _fetch_institutional_targets_cached(
                 company_name=_resolved_company,
                 fetch_bodies=fetch_bodies,
             )
+            if fetch_bodies and google_articles.limited_since(started):
+                return _PartialEvidence(items)
         except Exception as exc:
             transport_failed = True
             logger.warning("Institutional target RSS unavailable for %s: %s", canonical, exc)

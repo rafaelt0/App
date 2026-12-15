@@ -879,7 +879,7 @@ def test_article_extraction_supports_deadline_min_chars_and_gzip(monkeypatch):
     assert news.extract_article_text("https://example.com", deadline=3.0, min_chars=10) == paragraph.strip()
 
 
-def test_resolve_google_news_url_handles_gzip_urlopen_responses(monkeypatch):
+def test_resolve_google_news_url_reuses_session_and_bounds_gzip_responses(monkeypatch):
     import gzip as gzip_module
     from utils import news
 
@@ -894,24 +894,40 @@ def test_resolve_google_news_url_handles_gzip_urlopen_responses(monkeypatch):
         'null,null,null,"generic"]]'
     ).encode()
 
+    calls = []
+
     class FakeResponse:
         def __init__(self, payload, encoding=""):
             self.payload = payload
             self.headers = {"Content-Encoding": encoding}
-        def read(self, size=-1):
+            self.raw = self
+
+        def raise_for_status(self):
+            pass
+
+        def read(self, size, decode_content):
+            assert size == news._GOOGLE_NEWS_MAX_BYTES + 1
+            assert not decode_content
             return self.payload
+
         def __enter__(self):
             return self
+
         def __exit__(self, *args):
             return False
 
-    def fake_urlopen(request, timeout=None):
-        return FakeResponse(gzip_module.compress(batch), "gzip") if "batchexecute" in request.full_url else FakeResponse(page)
+    class Session:
+        def request(self, method, url, **kwargs):
+            calls.append(method)
+            assert kwargs["stream"]
+            return FakeResponse(gzip_module.compress(batch), "gzip") if "batchexecute" in url else FakeResponse(page)
 
+    session = Session()
     news.resolve_google_news_url.clear()
-    monkeypatch.setattr(news.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(news.http_client, "get_session", lambda: session)
     try:
         assert news.resolve_google_news_url(link) == "https://www.infomoney.com.br/story"
+        assert calls == ["GET", "POST"]
     finally:
         news.resolve_google_news_url.clear()
 
@@ -1158,3 +1174,72 @@ def test_title_key_preserves_sign_before_currency_and_spaced_minus():
     assert news._article_title_key("-US$ 50 milhões") != news._article_title_key("US$ 50 milhões")
     assert news._article_title_key("− 0,25%") != news._article_title_key("0,25%")
     assert news._article_title_key("− 0,25%") == news._article_title_key("-0,25%")
+
+
+def test_google_duplicate_shortcut_preserves_extra_research_text(monkeypatch):
+    from utils import news
+
+    title = "XP eleva preço-alvo da WEG"
+    description = (
+        f'<a href="https://news.google.com/rss/articles/id?oc=5" target="_blank">{title}</a>'
+        '&nbsp;&nbsp;<font color="#6f6f6f">InfoMoney</font>'
+    )
+    lede = "Novo alvo de R$ 60"
+    extended = description.replace("</a>", f" - {lede}</a>")
+    assert rss_snippet(title, extended, "InfoMoney") == lede
+    assert html_to_text("XP &amp; Itaú") == "XP & Itaú"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(news, "BeautifulSoup", lambda *args: pytest.fail("unexpected HTML parse"))
+        assert rss_snippet(title, description, "InfoMoney") == ""
+        assert html_to_text("  XP   eleva ") == "XP eleva"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "iso-8859-1"])
+def test_article_paragraphs_preserve_publisher_text_and_skip_boilerplate(encoding):
+    from utils.news import _article_paragraphs
+
+    metadata = "" if encoding == "utf-8" else f'<meta charset="{encoding}">'
+    unrelated = "Navegação e publicidade que não pertencem ao relatório."
+    markup = f"""
+        {metadata}<main><p>{unrelated}</p>
+        <article>
+            <aside><script>ignore</script><p>{unrelated}</p></aside>
+            <p>Curto</p>
+            <p>Após a revisão, <b>ações da Petrobras</b> têm preço-alvo
+            <script>outro valor</script>de R$ 45.</p>
+            <footer><p>{unrelated}</p></footer>
+        </article></main>"""
+    assert _article_paragraphs(markup.encode(encoding)) == (
+        "Após a revisão, ações da Petrobras têm preço-alvo de R$ 45."
+    )
+
+
+def test_article_paragraphs_require_editorial_root_and_limit_text():
+    from utils.news import _article_paragraphs
+
+    paragraph = b"<p>" + b"x" * 6500 + b"</p>"
+    assert _article_paragraphs(paragraph) == ""
+    assert _article_paragraphs(b"<main>" + paragraph + b"</main>") == "x" * 6000
+
+
+def test_news_tls_context_reuses_verified_defaults():
+    import ssl
+    from utils import news
+
+    context = news._news_tls_context()
+    assert context is news._news_tls_context()
+    assert context.check_hostname
+    assert context.verify_mode == ssl.CERT_REQUIRED
+
+
+@pytest.mark.parametrize("title", [
+    "B3 e WEG", "Ação, Itaú e São Paulo", "ﬁnanceiro – dólar", "İß\u034f",
+    "a\u1ab0 東京 שָׁלוֹם", "VALE３ Ｒ＄ ５０",
+])
+def test_fold_text_preserves_unicode_combining_rules(title):
+    import unicodedata
+    from utils import news
+
+    folded = unicodedata.normalize("NFKD", title).casefold()
+    assert news._fold_text(title) == "".join(c for c in folded if not unicodedata.combining(c))

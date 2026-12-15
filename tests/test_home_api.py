@@ -199,6 +199,19 @@ def test_export_keeps_market_health_currency_source_and_treasury_values(home_api
     assert exported["Tesouro_Fonte"].dropna().tolist() == ["Tesouro Transparente · Taxa e PU Compra/Venda Manhã"]
 
 
+@pytest.mark.parametrize("subsector", ["Bancos", "Máquinas"])
+def test_early_b3_ranking_respects_detail_subsector(subsector):
+    universe = pd.DataFrame({"Ticker": ["AAA3", "BBB3", "CCC3"], "Setor": ["Serviços"] * 3})
+    peers = pd.DataFrame({"PL": [1, 2, 3], "EV_EBITDA": [4, 5, 6]}, index=universe.Ticker)
+    raw = pd.DataFrame({"Subsetor": [subsector]}, index=["AAA3"])
+    early = home.compute_sector_ranking(peers, "AAA3", "Serviços", universe)
+    expected = home.build_analysis(raw, peers, ["AAA3"], universe)
+    actual = home.build_analysis(raw, peers, ["AAA3"], universe, b3_rankings={"AAA3": early})
+    assert actual == expected
+    labels = {d["label"] for d in actual["companies"][0]["synthesis"]["details"]}
+    assert ("EV/EBITDA" in labels) == (subsector == "Máquinas")
+
+
 def test_sector_percentiles_ties_and_minimum_observations():
     universe = pd.DataFrame({"Ticker": ["AAA3", "BBB3", "CCC3", "DDD3"], "Setor": ["Máquinas"] * 4})
     peers = pd.DataFrame({"PL": [1, 2, 3, 4], "ROE": [.4, .3, .2, .1], "Div_Yield": [.1, .1, .05, .02]}, index=universe.Ticker)

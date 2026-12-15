@@ -367,3 +367,132 @@ def test_nasdaq_annual_statements_scale_thousands_and_derive_free_cash_flow(monk
     assert rows[1]["net_income"] is None and rows[1]["total_equity"] is None and rows[1]["free_cash_flow"] is None
     # B3 stocks never reach Nasdaq.
     assert assets.nasdaq_annual_statements("PETR4") == []
+
+
+def test_dividends_short_chart_covers_five_payment_years():
+    year = dt.date.today().year
+    dates = pd.to_datetime([f"{y}-01-01" for y in range(year - 5, year + 1)])
+
+    class Handle:
+        def get_dividends(self, *, period):
+            assert period == "5y"
+            return pd.Series(range(1, 7), index=dates)
+
+        @property
+        def dividends(self):
+            pytest.fail("No full chart needed")
+
+    assert equity_history._dividends(Handle())["annual"] == [
+        {"year": year - 4 + i, "total": i + 2} for i in range(5)
+    ]
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_dividends_fall_back_for_missing_year_or_short_chart_error(unavailable):
+    year = dt.date.today().year
+    dates = pd.to_datetime([f"{year - i}-01-01" for i in (5, 4, 3, 1, 0)])
+    full = pd.Series([3., 4., 5., 6., 7.], index=dates)
+
+    class Handle:
+        dividends = full
+
+        def get_dividends(self, *, period):
+            if unavailable:
+                raise OSError("short chart failed")
+            # The first calendar year of a rolling chart may be partial.
+            return full.replace(3., 1.)
+
+    assert equity_history._dividends(Handle()) == equity_history._dividends(FakeTicker(dividends=full))
+
+
+def test_chart_dividends_use_exchange_dates_and_reject_ambiguous_payments(monkeypatch):
+    stamp = int(dt.datetime(2025, 1, 1, 1, tzinfo=dt.timezone.utc).timestamp())
+    event = {"date": stamp, "amount": 1.25, "currency": "BRL"}
+    chart = {
+        "meta": {"symbol": "TEST.SA", "exchangeTimezoneName": "America/Sao_Paulo", "currency": "BRL"},
+        "timestamp": [stamp],
+        "events": {"dividends": {"first": event}},
+    }
+
+    class Response:
+        def json(self):
+            return {"chart": {"result": [chart]}}
+
+    monkeypatch.setattr(equity_history, "_fetch_public_market_data", lambda *a, **kw: Response())
+    series = equity_history._chart_dividends("TEST.SA")
+    assert series.to_dict() == {pd.Timestamp("2024-12-31"): 1.25}
+    event["currency"] = "USD"
+    with pytest.raises(ValueError):
+        equity_history._chart_dividends("TEST.SA")
+    event["currency"] = "BRL"
+    chart["events"]["dividends"]["second"] = event
+    with pytest.raises(ValueError):
+        equity_history._chart_dividends("TEST.SA")
+
+
+@pytest.mark.parametrize("mode", ["complete", "partial", "error"])
+def test_combined_annual_history_preserves_standard_tables(monkeypatch, mode):
+    from types import SimpleNamespace
+
+    periods = pd.date_range("2022-12-31", periods=4, freq="YE")
+    fields = ["TotalRevenue", "NetIncome", "EBIT", "OperatingCashFlow",
+              "FreeCashFlow", "TotalAssets", "StockholdersEquity"]
+    frame = pd.DataFrame({day: range(7) for day in periods}, index=fields)
+    standard = frame.rename(index=dict(zip(fields, [
+        "Total Revenue", "Net Income", "EBIT", "Operating Cash Flow",
+        "Free Cash Flow", "Total Assets", "Stockholders Equity",
+    ])))
+    expected = equity_history._assemble_statements(standard, standard, standard)
+    calls = []
+
+    def read(freq, keys):
+        calls.append((freq, keys))
+        if mode == "error":
+            raise OSError("unavailable")
+        if mode == "partial":
+            frame.iloc[0, 0] = float("nan")
+        return frame
+
+    def ticker(symbol):
+        handle = FakeTicker(income=standard.iloc[:3], cash=standard.iloc[3:5], balance=standard.iloc[5:])
+        handle._fundamentals = SimpleNamespace(financials=SimpleNamespace(_get_financials_time_series=read))
+        return handle
+
+    def fallback(handle, name):
+        assert mode != "complete"
+        return getattr(handle, name)
+
+    monkeypatch.setattr(equity_history, "_ticker", ticker)
+    monkeypatch.setattr(equity_history, "_safe_frame", fallback)
+    monkeypatch.setattr(equity_history, "get_yahoo_info", lambda symbol: {"currency": "BRL"})
+    assert equity_history.get_equity_history("TEST")["statements"] == expected
+    assert len(calls) == 1 and calls[0][0] == "yearly"
+    assert set(fields) <= set(calls[0][1])
+
+
+@pytest.mark.parametrize("chart_error", [False, True])
+def test_direct_chart_reuses_five_year_coverage_check(monkeypatch, chart_error):
+    year = dt.date.today().year
+    dates = pd.to_datetime([f"{year - i}-01-01" for i in range(5)])
+    recent = pd.Series(range(1, 6), index=dates)
+
+    class Handle:
+        ticker = "TEST.SA"
+
+        def get_dividends(self, *, period):
+            assert chart_error and period == "5y"
+            return recent
+
+        @property
+        def dividends(self):
+            pytest.fail("Complete five-year history should be sufficient")
+
+    def chart(symbol):
+        assert symbol == "TEST.SA"
+        if chart_error:
+            raise OSError("chart unavailable")
+        return recent
+
+    monkeypatch.setattr(equity_history.yf.ticker, "Ticker", Handle)
+    monkeypatch.setattr(equity_history, "_chart_dividends", chart)
+    assert equity_history._dividend_series(Handle()) is recent

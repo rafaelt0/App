@@ -47,9 +47,9 @@ def _fast_copy(value):
     whose values are all immutable use the C-level ``.copy()`` instead of a
     Python walk. Dict keys are shared (hashable keys are treated as immutable).
 
-    Object-dtype arrays and pandas objects can hold mutable Python objects, so
-    they are deep-copied element by element. Recursive container copies track
-    the ``id()`` of every container in the current branch; a repeated container
+    Object-dtype arrays and pandas objects can hold mutable Python objects.
+    Frames with only immutable scalar cells need just the native buffer copy.
+    Recursive copies track each container’s ``id()`` in the current branch. A repeated container
     means the structure has a cycle, so the whole value falls back to
     ``copy.deepcopy`` (which preserves the cycle) instead of recursing forever.
 
@@ -212,12 +212,17 @@ def _copy_value(value, seen):
     if dataframe is not None and isinstance(value, dataframe):
         manager = getattr(value, "_mgr", None)
         if manager is not None:
-            has_object = any(block.dtype == object for block in manager.blocks)
+            # A pandas deep copy isolates the buffers. Only mutable object
+            # cells need a second, recursive copy (common quotes are scalars).
+            needs_recursive_copy = any(
+                block.dtype == object
+                and any(type(item) not in _IMMUTABLE_TYPES for item in block.values.flat)
+                for block in manager.blocks
+            )
         else:  # pragma: no cover - defensive fallback for exotic pandas builds
-            has_object = any(dtype == object for dtype in value.dtypes)
-        cloned = value.copy(deep=True)
-        if not has_object:
-            return cloned
+            needs_recursive_copy = any(dtype == object for dtype in value.dtypes)
+        if not needs_recursive_copy:
+            return value.copy(deep=True)
         if seen:
             raise _CycleDetected
         return _safe_deepcopy(value)

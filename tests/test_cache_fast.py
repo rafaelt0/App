@@ -154,6 +154,20 @@ def test_fast_copy_isolates_mutable_objects_inside_object_arrays():
     assert original[1]["b"] == [2]
 
 
+def test_quote_frame_uses_native_copy_only_for_immutable_cells(monkeypatch):
+    frame = pd.DataFrame({"name": ["Empresa", None], "price": [10.0, 20.0]})
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "_safe_deepcopy", lambda _: pytest.fail("unexpected recursive copy"))
+        clone = cache._fast_copy(frame)
+    clone.iloc[0, 0] = "Changed"
+    assert frame.iloc[0, 0] == "Empresa"
+
+    frame.at[1, "name"] = {"nested": [1]}
+    clone = cache._fast_copy(frame)
+    clone.iloc[1, 0]["nested"].append(2)
+    assert frame.iloc[1, 0]["nested"] == [1]
+
+
 def test_fast_copy_isolates_object_dtype_pandas_columns():
     original = pd.DataFrame({"payload": [{"a": 1}], "close": [10.0]})
     cloned = cache._fast_copy(original)

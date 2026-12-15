@@ -17,6 +17,10 @@ class StrictModel(BaseModel):
 def clean_json(value):
     if value is None or value is pd.NA or value is pd.NaT:
         return None
+    if type(value) in (str, int, bool):
+        return value
+    if type(value) is float:
+        return value if math.isfinite(value) else None
     if isinstance(value, BaseModel):
         return clean_json(value.model_dump())
     if isinstance(value, Mapping):

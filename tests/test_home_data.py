@@ -401,6 +401,18 @@ def test_detail_parser_matches_pinned_fundamentus_0_2_0(monkeypatch, html, ticke
     pd.testing.assert_frame_equal(parsed, expected)
 
 
+def test_detail_parser_public_pandas_fallback(monkeypatch):
+    expected = _pinned_detail(monkeypatch, BANK_DETAIL_HTML, "ITUB4")
+    monkeypatch.setattr(pd, "__version__", "future")
+    pd.testing.assert_frame_equal(home_data._parse_detail_html(BANK_DETAIL_HTML, "ITUB4"), expected)
+
+
+def test_detail_parser_rejects_truncated_income_statement():
+    prefix, _ = STANDARD_DETAIL_HTML.rsplit("<table>", 1)
+    truncated = prefix + "<table><tr><td>DRE</td><td>1</td><td>2</td><td>3</td></tr></table></body></html>"
+    assert home_data._parse_detail_html(truncated, "WEGE3") is None
+
+
 def test_detail_parser_rejects_malformed_html(monkeypatch):
     assert _pinned_detail(monkeypatch, MALFORMED_DETAIL_HTML, "WEGE3") is None
     assert home_data._parse_detail_html(MALFORMED_DETAIL_HTML, "WEGE3") is None
@@ -423,6 +435,7 @@ def test_detail_fetch_uses_pooled_transport_with_timeout_and_no_request_lock(mon
         "url": home_data.FUNDAMENTUS_DETAIL_URL,
         "params": {"papel": "TIME3"},
         "headers": home_data.FUNDAMENTUS_DETAIL_HEADERS,
+        "http2": False,
         "timeout": 20,
     }
     assert home_data.FUNDAMENTUS_TIMEOUT_SECONDS == 20
@@ -529,6 +542,32 @@ def test_detail_fetch_honors_429_retry_after(monkeypatch):
 
     assert attempts == ["RATE3", "RATE3"]
     assert sleeps == [1], "a short Retry-After is slept once before the single retry"
+    assert not frame.empty
+    _clear_detail_caches()
+
+
+def test_detail_fetch_retries_missing_retry_after_once(monkeypatch):
+    _clear_detail_caches()
+    attempts = []
+    sleeps = []
+
+    def rate_limited(url, **kwargs):
+        ticker = kwargs["params"]["papel"]
+        attempts.append(ticker)
+        if len(attempts) == 1:
+            raise requests.HTTPError(
+                "429",
+                response=SimpleNamespace(status_code=429, headers={}),
+            )
+        return SimpleNamespace(text=_detail_html(ticker))
+
+    monkeypatch.setattr(home_data.http_client, "http_get", rate_limited)
+    monkeypatch.setattr(home_data.time, "sleep", lambda seconds: sleeps.append(seconds))
+
+    frame = home_data.get_fundamentus_detail("RATE3")
+
+    assert attempts == ["RATE3", "RATE3"]
+    assert sleeps == [1], "missing Retry-After waits one second before retrying once"
     assert not frame.empty
     _clear_detail_caches()
 

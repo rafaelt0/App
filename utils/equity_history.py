@@ -11,13 +11,15 @@ import datetime as dt
 import logging
 import threading
 from typing import Any
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import yfinance as yf
 
 from utils.cache import cache_data
 from utils.formatting import epoch_date, finite_number
-from utils.market_data import get_yahoo_info
+from utils.market_data import YAHOO_CHART_URL, _fetch_public_market_data, get_yahoo_info
 
 logger = logging.getLogger(__name__)
 
@@ -105,9 +107,59 @@ def _cell(frame: pd.DataFrame | None, column: Any, labels: tuple[str, ...]) -> f
     return None
 
 
+def _chart_dividends(symbol: str) -> pd.Series:
+    """Read only dividend events, avoiding daily price adjustment and joins."""
+    response = _fetch_public_market_data(
+        YAHOO_CHART_URL.format(symbol=quote(symbol, safe="")),
+        params={"range": "5y", "interval": "1d", "events": "div"},
+    )
+    chart = response.json()["chart"]["result"][0]
+    meta = chart["meta"]
+    if meta["symbol"] != symbol:
+        raise ValueError("Unexpected Yahoo chart symbol")
+    zone = ZoneInfo(meta["exchangeTimezoneName"])
+    timestamps = set(chart["timestamp"])
+    payments = {}
+    for event in chart.get("events", {}).get("dividends", {}).values():
+        day = dt.datetime.fromtimestamp(event["date"], zone).date()
+        amount = finite_number(event["amount"])
+        if (event["date"] not in timestamps or day in payments or amount is None
+                or event.get("currency") not in (None, "", meta["currency"])):
+            raise ValueError("Ambiguous dividend event")
+        if amount:
+            payments[day] = amount
+    return pd.Series(list(payments.values()), index=pd.to_datetime(list(payments)), dtype=float).sort_index()
+
+
+def _dividend_series(handle):
+    """Use a five-year chart only when it covers every displayed payment year."""
+    fetch = getattr(handle, "get_dividends", None)
+    if callable(fetch):
+        try:
+            if isinstance(handle, yf.ticker.Ticker):
+                try:
+                    recent = _chart_dividends(handle.ticker)
+                except Exception:
+                    logger.debug("Direct dividend chart unavailable", exc_info=True)
+                    recent = fetch(period="5y")
+            else:
+                recent = fetch(period="5y")
+            # The oldest calendar year can be truncated. Sparse payers need
+            # the full series because we show the last five *paying* years.
+            if isinstance(recent, pd.Series) and isinstance(recent.index, pd.DatetimeIndex):
+                first_full_year = dt.date.today().year - MAX_DIVIDEND_YEARS + 1
+                years = {stamp.year for stamp, amount in recent.items()
+                         if stamp.year >= first_full_year and finite_number(amount) is not None}
+                if len(years) >= MAX_DIVIDEND_YEARS:
+                    return recent
+        except Exception:
+            logger.debug("Short dividend history unavailable", exc_info=True)
+    return getattr(handle, "dividends", None)
+
+
 def _dividends(handle) -> dict[str, Any] | None:
     try:
-        series = getattr(handle, "dividends", None)
+        series = _dividend_series(handle)
     except Exception:
         logger.warning("Yahoo Finance dividends unavailable for history", exc_info=True)
         return None
@@ -135,6 +187,31 @@ def _dividends(handle) -> dict[str, Any] | None:
         "payments_12m": len(recent),
         "annual": [{"year": year, "total": round(by_year[year], 6)} for year in years],
     }
+
+
+def _combined_statements(handle):
+    """Ask the pinned yfinance reader for just the annual rows used by Home."""
+    try:
+        # Only request aliases exposed by the three standard Yahoo tables.
+        tables = yf.const.fundamentals_keys
+        keys = set(tables["financials"] + tables["cash-flow"] + tables["balance-sheet"])
+        names = {}
+        for group in (_INCOME_LABELS, _CASH_LABELS, _BALANCE_LABELS):
+            for alternatives in group.values():
+                for label in alternatives:
+                    key = label.replace(" ", "")
+                    if key in keys:
+                        names[key] = label
+        reader = handle._fundamentals.financials
+        frame = reader._get_financials_time_series("yearly", list(names)).rename(index=names)
+        rows = _assemble_statements(frame, frame, frame)
+        # Yahoo normally supplies four annual periods. Retry the original
+        # tables for short histories or any missing metric (e.g. banks).
+        if len(rows) >= 4 and all(value is not None for row in rows for value in row.values()):
+            return rows
+    except Exception:
+        logger.debug("Combined Yahoo statements unavailable", exc_info=True)
+    return None
 
 
 def _statements(handle) -> list[dict[str, Any]]:
@@ -231,18 +308,16 @@ def get_equity_history(ticker: str, symbol: str | None = None) -> dict[str, Any]
         handles = {name: _ticker(yahoo_symbol) for name in _HISTORY_PROPERTIES}
         info_future = _HISTORY_POOL.submit(_bounded, lambda: get_yahoo_info(yahoo_symbol))
         dividends_future = _HISTORY_POOL.submit(_bounded, lambda: _dividends(handles["dividends"]))
-        income_future = _HISTORY_POOL.submit(
-            _bounded, lambda: _safe_frame(handles["income_stmt"], "income_stmt")
-        )
-        cash_future = _HISTORY_POOL.submit(_bounded, lambda: _safe_frame(handles["cashflow"], "cashflow"))
-        balance_future = _HISTORY_POOL.submit(
-            _bounded, lambda: _safe_frame(handles["balance_sheet"], "balance_sheet")
-        )
+        statements = None
+        income = handles["income_stmt"]
+        if yf.__version__ == "0.2.65" and hasattr(income, "_fundamentals"):
+            statements = _HISTORY_POOL.submit(_bounded, lambda: _combined_statements(income)).result()
+        if statements is None:
+            frames = [_HISTORY_POOL.submit(_bounded, lambda key=name: _safe_frame(handles[key], key))
+                      for name in ("income_stmt", "cashflow", "balance_sheet")]
+            statements = _assemble_statements(*(future.result() for future in frames))
         info = info_future.result() or {}
         dividends = dividends_future.result()
-        statements = _assemble_statements(
-            income_future.result(), cash_future.result(), balance_future.result(),
-        )
     except Exception:
         logger.warning("Yahoo Finance history unavailable for %s", yahoo_symbol, exc_info=True)
         return _nasdaq_fallback(canonical) or _empty(canonical, "Yahoo Finance não retornou o histórico deste ativo.")

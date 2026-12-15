@@ -58,6 +58,9 @@ def _find_any(text: str, phrases) -> tuple[str, int, int] | None:
     """Earliest phrase match, preferring the longest phrase at the same start."""
     best = None
     for phrase in phrases:
+        # Terms are literal. Only pay for boundary checks on possible hits.
+        if phrase not in text:
+            continue
         match = _term_pattern(phrase).search(text)
         if not match:
             continue
@@ -71,7 +74,7 @@ def _find_any(text: str, phrases) -> tuple[str, int, int] | None:
 
 
 def _contains_any(text: str, phrases) -> bool:
-    return _find_any(text, phrases) is not None
+    return any(phrase in text and _term_pattern(phrase).search(text) for phrase in phrases)
 
 
 def _canonical_year(value) -> int | None:

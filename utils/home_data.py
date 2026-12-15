@@ -7,7 +7,6 @@ import re
 import threading
 import time
 import unicodedata
-from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 
@@ -16,6 +15,7 @@ import pandas as pd
 from fundamentus import utils as fundamentus_utils
 from scipy.stats import trim_mean
 from utils.cache import cache_data
+from utils.provider_limits import retry_after as parse_retry_after
 
 from utils import db as _db
 from utils import http_client
@@ -30,7 +30,7 @@ from utils.market_data import (
 
 logger = logging.getLogger(__name__)
 
-FUNDAMENTUS_DETAIL_URL = "http://fundamentus.com.br/detalhes.php"
+FUNDAMENTUS_DETAIL_URL = "https://fundamentus.com.br/detalhes.php"
 FUNDAMENTUS_TIMEOUT_SECONDS = 20
 # Detail GETs are I/O-bound and rate-limited: four process-wide, shared by
 # foreground analysis and idle warmup.
@@ -69,69 +69,65 @@ def _canonical_ticker(ticker) -> str:
     return text[:-3] if text.endswith(".SA") else text
 
 
+# Same ordered substitutions as fundamentus.utils.from_pt_br. Collapse
+# double underscores once, after translation, as in the pinned package.
+_LABEL_TRANSLATION = str.maketrans("çâáãôóõêéîíûúÛÚ ", "caaaoooeeiiuuUU_", "?()$./")
+
+
+def _detail_columns(html: str):
+    """Keep pandas' HTML and numeric inference, skipping five intermediate frames."""
+    # These are the same two parser stages used by read_html in our pinned
+    # pandas. Fall back to the public API on upgrades and irregular tables.
+    if pd.__version__ == "2.3.1":
+        from pandas.io.html import _LxmlFrameParser
+        from pandas.io.parsers import TextParser
+
+        parser = _LxmlFrameParser(StringIO(html), re.compile(".+"), None, None, True, None, None)
+        columns = []
+        for head, rows, foot in parser.parse_tables():
+            if head or foot or not rows or any(len(row) != len(rows[0]) for row in rows):
+                break
+            with TextParser(rows, header=None, decimal=",", thousands=".") as reader:
+                index, _, data = reader._engine.read(None)
+            if index is not None:
+                break
+            columns.append(data)
+        else:
+            return columns
+    return [frame.to_dict("list") for frame in pd.read_html(
+        StringIO(html), flavor="lxml", decimal=",", thousands=".",
+    )]
+
+
 def _parse_detail_html(html: str, ticker: str) -> pd.DataFrame | None:
     """Parse the five detail tables exactly like ``fundamentus==0.2.0``.
 
-    The pinned scraper's conversion helpers and its quirks (Portuguese labels,
+    The pinned scraper's conversion conventions and quirks (Portuguese labels,
     decimal/thousands conventions, percentage formatting, date conversion) are
-    reused verbatim so every cell matches the package output.
+    preserved so every cell matches the package output.
     """
-    tables = pd.read_html(StringIO(html), flavor="lxml", decimal=",", thousands=".")
+    tables = _detail_columns(html)
     if len(tables) != 5:
         logger.debug("Fundamentus detail HTML rendered %d tables instead of 5", len(tables))
         return None
 
-    # Table 0: header/summary; Table 1: valor de mercado; Table 2: indicadores;
-    # Table 3: balanço patrimonial; Table 4: DRE (12m / 3m).
-    t0 = tables[0]
-    t1 = tables[1]
-    t2 = tables[2].drop(0)
-    t3 = tables[3].drop(0)
-    t4 = tables[4].drop([0, 1])
-
-    # Batch Portuguese label normalization into one Series pass instead of 9 separate regex passes.
-    raw_label_groups = [
-        list(t0[0]), list(t0[2]),
-        list(t1[0]), list(t1[2]),
-        list(t2[2]), list(t2[4]),
-        list(t3[0]), list(t3[2]),
-        list(t4[0]), list(t4[2]),
-    ]
-    flat_labels = [item for grp in raw_label_groups for item in grp]
-    clean_labels = list(fundamentus_utils.from_pt_br(pd.Series(flat_labels, dtype=object)))
-
-    # Batch decimal formatting for Table 2 indicator columns into one pass.
-    t2_v1 = list(t2[3])
-    t2_v2 = list(t2[5])
-    clean_t2_vals = list(fundamentus_utils.fmt_dec(pd.Series(t2_v1 + t2_v2, dtype=object)))
-    n_t2 = len(t2_v1)
-
-    # Apply Table 4 suffixes (_12m / _3m) to the last two label groups.
-    n_t4_0 = len(raw_label_groups[-2])
-    n_t4_2 = len(raw_label_groups[-1])
-    t4_start = len(clean_labels) - n_t4_0 - n_t4_2
-    for idx in range(t4_start, t4_start + n_t4_0):
-        if pd.notna(clean_labels[idx]):
-            clean_labels[idx] = f"{clean_labels[idx]}_12m"
-    for idx in range(t4_start + n_t4_0, len(clean_labels)):
-        if pd.notna(clean_labels[idx]):
-            clean_labels[idx] = f"{clean_labels[idx]}_3m"
-
-    keys = clean_labels
-    vals = (
-        list(t0[1]) + list(t0[3])
-        + list(t1[1]) + list(t1[3])
-        + clean_t2_vals[:n_t2] + clean_t2_vals[n_t2:]
-        + list(t3[1]) + list(t3[3])
-        + list(t4[1]) + list(t4[3])
-    )
-
-    # The pinned package keeps only rows with a non-NaN label, preserving its
-    # key/value alignment (and its behavior for missing cells) exactly.
-    hf = OrderedDict()
-    for i, k in enumerate(keys):
-        if pd.notna(k):
-            hf[k] = vals[i]
+    # Skip header rows only after pandas has inferred each column's type.
+    # Visit the left and right label/value pairs in the pinned scraper's order.
+    hf = {}
+    for number, (table, skip) in enumerate(zip(tables, (0, 0, 1, 1, 2))):
+        if len(table[0]) < skip:
+            return None
+        for col in ((2, 4) if number == 2 else (0, 2)):
+            for key, value in zip(table[col][skip:], table[col + 1][skip:]):
+                if pd.isna(key):
+                    continue
+                if isinstance(key, str):
+                    key = key.translate(_LABEL_TRANSLATION).replace("__", "_")
+                if number == 2 and isinstance(value, str):
+                    value = value.replace(".", "").replace(",", ".")
+                if number == 4:
+                    key = f"{key}_12m" if col == 0 else f"{key}_3m"
+                hf[key] = value
     hf["Data_ult_cot"] = fundamentus_utils.dt_iso8601(hf["Data_ult_cot"])
     hf["Ult_balanco_processado"] = fundamentus_utils.dt_iso8601(hf["Ult_balanco_processado"])
     return pd.DataFrame(hf, index=[ticker])
@@ -142,6 +138,7 @@ def _fetch_detail_html(ticker: str):
         FUNDAMENTUS_DETAIL_URL,
         params={"papel": ticker},
         headers=FUNDAMENTUS_DETAIL_HEADERS,
+        http2=False,  # Concurrent HTTP/2 streams get reset by this origin.
         timeout=FUNDAMENTUS_TIMEOUT_SECONDS,
     )
 
@@ -158,22 +155,6 @@ def _should_retry_detail_error(exc: BaseException) -> bool:
     if isinstance(status, int):
         return status == 429 or status >= 500
     return isinstance(exc, (TimeoutError, ConnectionError, OSError))
-
-
-def _retry_after_seconds(exc: BaseException) -> int | None:
-    """Integer ``Retry-After`` seconds advertised by an HTTP error, if any."""
-    response = getattr(exc, "response", None)
-    headers = getattr(response, "headers", None)
-    if not headers:
-        return None
-    raw = headers.get("Retry-After")
-    if raw is None:
-        return None
-    try:
-        seconds = int(str(raw).strip())
-    except (TypeError, ValueError):
-        return None
-    return seconds if seconds >= 0 else None
 
 
 def _fetch_detail_frame(ticker: str) -> pd.DataFrame | None:
@@ -195,8 +176,8 @@ def _fetch_detail_frame(ticker: str) -> pd.DataFrame | None:
                 return None
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status == 429:
-                retry_after = _retry_after_seconds(exc)
-                if retry_after is not None:
+                retry_after = parse_retry_after(getattr(exc.response, "headers", None), default=1)
+                if retry_after > 0:
                     if retry_after > DETAIL_RETRY_AFTER_MAX_SECONDS:
                         logger.warning(
                             "Fundamentus asked to wait %ss for %s; skipping the immediate retry",
@@ -461,6 +442,7 @@ def build_analyst_synthesis(
     b3_data: pd.DataFrame,
     *,
     ranking: pd.DataFrame | None = None,
+    ranking_rows: list[dict] | None = None,
     context: SectorContext | None = None,
     asset_class: str = "acao_br",
     subsector: str | None = None,
@@ -533,7 +515,7 @@ def build_analyst_synthesis(
     raw_percentiles = dict(ranking.attrs.get("raw_percentiles") or {})
     eligible_by_category: dict[str, list[tuple[str, float, int, float, bool]]] = {}
     core_eligible_count = 0
-    for row in ranking.to_dict("records"):
+    for row in ranking_rows if ranking_rows is not None else ranking.to_dict("records"):
         try:
             peers_num = float(row.get("Peers (n)"))
             val_num = float(row.get("Valor"))
@@ -685,7 +667,7 @@ def get_fundamentus_data(tickers):
 
     Selection-level batches are deliberately never cached: each unique ticker
     goes through the cached single-ticker loader (at most four concurrent
-    workers), so a partial batch can never mask a later per-ticker
+    GETs), so a partial batch can never mask a later per-ticker
     revalidation. Frames are concatenated as copies in the requested order, so
     a repeated ticker keeps its duplicate rows. A ticker that fails is omitted
     without clearing its successful siblings' entries.
@@ -694,7 +676,9 @@ def get_fundamentus_data(tickers):
     unique = list(dict.fromkeys(requested))
     if not unique:
         raise RuntimeError("Nenhum ticker informado para o Fundamentus.")
-    with ThreadPoolExecutor(max_workers=min(FUNDAMENTUS_DETAIL_WORKERS, len(unique))) as pool:
+    # Let the next wave download while the first parses and persists.
+    # FUNDAMENTUS_DETAIL_SEMAPHORE still caps GETs across all requests.
+    with ThreadPoolExecutor(max_workers=min(2 * FUNDAMENTUS_DETAIL_WORKERS, len(unique))) as pool:
         frames = dict(zip(unique, pool.map(get_fundamentus_detail, unique)))
     results = {ticker: frame for ticker, frame in frames.items() if _has_detail_rows(frame)}
     if not results:
@@ -708,7 +692,7 @@ def get_fundamentus_data(tickers):
             "fundamentus returned partial data for %s; keeping successful sibling entries",
             ", ".join(missing),
         )
-    return pd.concat([results[ticker].copy() for ticker in requested if ticker in results])
+    return pd.concat([results[ticker] for ticker in requested if ticker in results])
 
 
 def clear_fundamentus_cache() -> int:
@@ -1025,42 +1009,19 @@ def _issuer_roots(index, asset_class: str = "acao_br") -> np.ndarray:
     return np.array([_issuer_of(ticker, asset_class) for ticker in index], dtype=object)
 
 
-def _share_class_arrays(
-    frame: pd.DataFrame,
-    multiple: str,
-    asset_class: str = "acao_br",
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """One share class per issuer among the rows reporting ``multiple``.
-
-    Returns ``(issuers, labels, values)`` choosing the class with highest usable
-    liquidity (finite and non-negative), then deterministic ascending ticker
-    order for equal or missing liquidity.
-    """
-    positions = np.flatnonzero(frame[multiple].notna().to_numpy())
-    if positions.size == 0:
-        empty = np.array([], dtype=object)
-        return empty, empty, np.array([], dtype=float)
-    tickers = frame.index.to_numpy()[positions]
-    ticker_keys = [str(ticker).strip().upper() for ticker in tickers]
+def _share_class_order(frame, asset_class):
+    """Rank share classes once per sector, before filtering by available metric."""
+    tickers = frame.index.to_numpy()
+    keys = [str(ticker).strip().upper() for ticker in tickers]
     if LIQUIDITY_COL in frame.columns:
-        liquidity = frame[LIQUIDITY_COL].to_numpy(dtype=float)[positions]
+        liquidity = frame[LIQUIDITY_COL].to_numpy(dtype=float)
         usable = np.isfinite(liquidity) & (liquidity >= 0)
-        # Missing or non-usable liquidity sorts after every usable class.
-        liq_keys = np.where(usable, -liquidity, np.inf)
+        priority = np.where(usable, -liquidity, np.inf)
     else:
-        liq_keys = np.zeros(positions.size, dtype=float)
-    order = sorted(range(positions.size), key=lambda idx: (float(liq_keys[idx]), ticker_keys[idx]))
-    ordered = positions[order]
-    issuers = _issuer_roots(frame.index, asset_class=asset_class)
-    seen_issuers: set[str] = set()
-    chosen_list: list[int] = []
-    for pos in ordered:
-        iss = issuers[pos]
-        if iss not in seen_issuers:
-            seen_issuers.add(iss)
-            chosen_list.append(pos)
-    chosen = np.array(chosen_list, dtype=int)
-    return issuers[chosen], frame.index.to_numpy()[chosen], frame[multiple].to_numpy(dtype=float)[chosen]
+        priority = np.zeros(len(tickers))
+    order = sorted(range(len(tickers)), key=lambda i: (priority[i], keys[i]))
+    issuers = _issuer_roots(tickers, asset_class=asset_class)
+    return order, issuers, tickers
 
 
 def _sector_membership(b3_data) -> dict:
@@ -1115,7 +1076,7 @@ class SectorContext:
         self.negative_equity_tickers = negative_equity_tickers or set()
         self.known_tickers = known_tickers or set()
         self._sector_one_class: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-        self._sector_frames: dict[str, pd.DataFrame] = {}
+        self._sector_frames = {}
 
     @property
     def empty(self) -> bool:
@@ -1132,12 +1093,19 @@ class SectorContext:
             empty = np.array([], dtype=object)
             result = (empty, empty, np.array([], dtype=float))
         else:
-            sector_frame = self._sector_frames.get(setor)
-            if sector_frame is None:
-                in_sector = self.peers.index.isin(members)
-                sector_frame = self.peers.loc[in_sector]
-                self._sector_frames[setor] = sector_frame
-            result = _share_class_arrays(sector_frame, multiple, asset_class=self.asset_class)
+            if setor not in self._sector_frames:
+                frame = self.peers.loc[self.peers.index.isin(members)]
+                self._sector_frames[setor] = frame, _share_class_order(frame, self.asset_class)
+            frame, (order, issuers, tickers) = self._sector_frames[setor]
+            values = frame[multiple].to_numpy(dtype=float)
+            # A less liquid class can supply a metric the preferred class lacks.
+            available = ~np.isnan(values)
+            chosen = {}
+            for pos in order:
+                if available[pos]:
+                    chosen.setdefault(issuers[pos], pos)
+            positions = list(chosen.values())
+            result = issuers[positions], tickers[positions], values[positions]
         self._sector_one_class[key] = result
         return result
 
@@ -1153,61 +1121,46 @@ def sector_context(peers_raw, b3_data, *, asset_class: str = "acao_br") -> Secto
     aux_available = [c for c in AUX_COLS if c in peers_raw.columns]
     if not cols_available and not aux_available:
         return EMPTY_SECTOR_CONTEXT
-    peers_df = peers_raw[cols_available + aux_available].copy()
-    peers_df = peers_df[~peers_df.index.duplicated(keep="first")]
-    for col in cols_available + aux_available:
-        peers_df[col] = clean_numeric_column(peers_df[col])
-
-    # Patrimônio líquido negativo (P/VP < 0 ou Patrim. Líq. <= 0) torna P/VP e
-    # ROE sem sentido; a linha sai dessas distribuições, ticker e peers incluídos.
-    negative_equity = np.zeros(len(peers_df), dtype=bool)
-    if "PVP" in peers_df.columns:
-        negative_equity |= (peers_df["PVP"] < 0).to_numpy()
-    if EQUITY_COL in peers_df.columns:
-        negative_equity |= (peers_df[EQUITY_COL] <= 0).to_numpy()
-    negative_equity_tickers = set(peers_df.index[negative_equity])
+    source = peers_raw.loc[~peers_raw.index.duplicated(keep="first")]
+    # Work on owned numeric buffers. Build the frame once after all exclusions
+    # instead of allocating a Series and reindexing a mask for each rule.
+    values = {
+        col: clean_numeric_column(source[col]).to_numpy(dtype=float, copy=True)
+        for col in cols_available + aux_available
+    }
+    negative_equity = np.zeros(len(source), dtype=bool)
+    if "PVP" in values:
+        negative_equity |= values["PVP"] < 0
+    if EQUITY_COL in values:
+        negative_equity |= values[EQUITY_COL] <= 0
+    negative_equity_tickers = set(source.index[negative_equity])
     for mult in NEGATIVE_EQUITY_NULLED:
-        if mult in peers_df.columns:
-            peers_df.loc[negative_equity, mult] = pd.NA
+        if mult in values:
+            values[mult][negative_equity] = np.nan
 
-    # Capture per-ticker extreme (>= 500x) and negative loss-making valuation multiples
-    # before excluding them from the peer reference pool.
     extreme_multiples: dict[str, dict[str, float]] = {}
     negative_multiples: dict[str, dict[str, float]] = {}
-    for mult in VALUATION_LOWER_BETTER:
-        if mult not in peers_df.columns:
-            continue
-        series = peers_df[mult]
-        ext_mask = series.notna() & (series >= EXTREME_MULTIPLE_THRESHOLD)
-        if ext_mask.any():
-            for tk, val in series[ext_mask].items():
-                extreme_multiples.setdefault(tk, {})[mult] = float(val)
-        if mult in LOSS_MAKING_VALUATION:
-            neg_mask = series.notna() & (series < 0)
-            if neg_mask.any():
-                for tk, val in series[neg_mask].items():
-                    negative_multiples.setdefault(tk, {})[mult] = float(val)
-
-    # Fundamentus usa 0 para indicar "não aplicável" na maioria dos múltiplos;
-    # Div_Yield, Div_Liq_Patrim e Vacancia = 0 são valores reais.
-    # Remove também outliers (< 0 ou >= 500) apenas nos múltiplos de Valuation.
-    for mult, _name, _lower_better, _categoria in _ALL_MULTIPLES_CFG:
-        if mult not in peers_df.columns:
-            continue
-        if mult not in ZERO_IS_VALUE:
-            peers_df.loc[peers_df[mult] == 0, mult] = pd.NA
+    has_value = np.zeros(len(source), dtype=bool)
+    for mult in cols_available:
+        column = values[mult]
+        # Capture alerts before removing outliers from the peer distribution.
         if mult in VALUATION_LOWER_BETTER:
-            peers_df.loc[
-                (peers_df[mult].notna())
-                & ((peers_df[mult] < 0) | (peers_df[mult] >= EXTREME_MULTIPLE_THRESHOLD)),
-                mult,
-            ] = pd.NA
+            extreme = column >= EXTREME_MULTIPLE_THRESHOLD
+            negative = column < 0
+            for pos in np.flatnonzero(extreme):
+                extreme_multiples.setdefault(source.index[pos], {})[mult] = float(column[pos])
+            if mult in LOSS_MAKING_VALUATION:
+                for pos in np.flatnonzero(negative):
+                    negative_multiples.setdefault(source.index[pos], {})[mult] = float(column[pos])
+            column[negative | extreme] = np.nan
         elif mult == "Vacancia":
-            peers_df.loc[(peers_df[mult].notna()) & (peers_df[mult] < 0), mult] = pd.NA
+            column[column < 0] = np.nan
+        if mult not in ZERO_IS_VALUE:
+            column[column == 0] = np.nan
+        has_value |= ~np.isnan(column)
 
-    known_tickers = set(peers_df.index)
-    has_value = peers_df[cols_available].notna().any(axis=1).to_numpy() if cols_available else np.zeros(len(peers_df), dtype=bool)
-    peers_df = peers_df[has_value]
+    known_tickers = set(source.index)
+    peers_df = pd.DataFrame(values, index=source.index).loc[has_value]
     return SectorContext(
         peers_df,
         tuple(cols_available),
