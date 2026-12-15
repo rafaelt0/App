@@ -7,19 +7,23 @@ import ipaddress
 import json
 from pathlib import Path
 import socket
+import ssl
+import threading
 import time
 from typing import NamedTuple
 
 from bs4 import BeautifulSoup
+from bs4.dammit import EncodingDetector
+from lxml import etree
 import email.utils
 import re
 import unicodedata
 import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
 
-from utils import news_events
+from utils import http_client, news_events
+from utils.provider_limits import google_articles
 from utils.assets import asset_metadata, normalize_ticker
 from utils.cache import cache_data
 from utils.news_events import are_events_compatible, extract_event_evidence
@@ -146,15 +150,21 @@ INTERNATIONAL_TRUSTED_NEWS_SOURCES = {
 }
 
 
-@functools.lru_cache(maxsize=1)
-def _combining_marks() -> dict[int, None]:
-    """Codepoints Unicode marks as combining, removed after the NFKD decomposition."""
-    return {code: None for code in range(0x110000) if unicodedata.combining(chr(code))}
+# Latin accents decompose into this small block. Avoid scanning all of
+# Unicode on the first request, including concurrent cold RSS workers.
+_LATIN_MARKS = re.compile("[" + "".join(
+    chr(code) for code in range(0x300, 0x370) if unicodedata.combining(chr(code))
+) + "]")
+_OTHER_SCRIPTS = re.compile(r"[^\x00-\u036f]")
 
 
 def _fold_text(value):
     text = unicodedata.normalize("NFKD", str(value or "")).casefold()
-    return text.translate(_combining_marks())
+    if text.isascii():
+        return text
+    if _OTHER_SCRIPTS.search(text):
+        return "".join(char for char in text if not unicodedata.combining(char))
+    return _LATIN_MARKS.sub("", text)
 
 
 def html_to_text(raw: str) -> str:
@@ -162,6 +172,8 @@ def html_to_text(raw: str) -> str:
     text = str(raw or "")
     if not text.strip():
         return ""
+    if "<" not in text and "&" not in text:
+        return re.sub(r"\s+", " ", text).strip()
     try:
         text = BeautifulSoup(text, "html.parser").get_text(" ", strip=True)
     except Exception:
@@ -169,9 +181,19 @@ def html_to_text(raw: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
+# Only the plain, two-field Google News template can bypass HTML parsing.
+_GOOGLE_DUPLICATE = re.compile(
+    r'<a href="https://news\.google\.com/rss/articles/[^"<>]+"(?: target="_blank")?>([^<&]+)</a>'
+    r'&nbsp;&nbsp;<font color="#6f6f6f">([^<&]+)</font>'
+)
+
+
 def rss_snippet(title: str, description_html: str, provider: str = "") -> str:
     """Return a usable RSS lede without the duplicated Google News title/provider."""
-    text = re.sub(r"\s+", " ", html_to_text(description_html)).strip()
+    duplicate = _GOOGLE_DUPLICATE.fullmatch(str(description_html or ""))
+    if duplicate and duplicate.groups() == (title, provider):
+        return ""
+    text = html_to_text(description_html)
     if not text:
         return ""
     heading = re.sub(r"\s+", " ", html_to_text(title)).strip()
@@ -214,24 +236,6 @@ def google_news_article_id(link: str) -> str | None:
     return article_id if _GOOGLE_NEWS_ARTICLE_ID_RE.match(article_id) else None
 
 
-def _response_header(response, name):
-    headers = getattr(response, "headers", None)
-    if headers is not None:
-        try:
-            value = headers.get(name)
-        except Exception:
-            value = None
-        if value is not None:
-            return value
-    getheader = getattr(response, "getheader", None)
-    if getheader is not None:
-        try:
-            return getheader(name, "") or ""
-        except Exception:
-            return ""
-    return ""
-
-
 def _gunzip_bounded(raw: bytes, max_bytes: int) -> bytes | None:
     """Decompress gzip payload with a strict uncompressed size cap."""
     try:
@@ -247,21 +251,46 @@ def _gunzip_bounded(raw: bytes, max_bytes: int) -> bytes | None:
         return None
 
 
+_tls_lock = threading.Lock()
+_tls_context = None
+
+
+def _news_tls_context() -> ssl.SSLContext:
+    # Concurrent cold RSS workers must load the CA store just once. Each
+    # connection still verifies its hostname and publishers remain IP-pinned.
+    global _tls_context
+    with _tls_lock:
+        if _tls_context is None:
+            context = ssl.create_default_context()
+            context.set_alpn_protocols(["http/1.1"])
+            _tls_context = context
+        return _tls_context
+
+
 def _google_news_request(url, *, data=None, headers=None, deadline=None):
     """Fetch a fixed Google News URL within the remaining deadline."""
-    remaining = 3.0 if deadline is None else max(0.5, min(3.0, deadline - time.monotonic()))
-    request = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "User-Agent": "Mozilla/5.0 (compatible; B3Lab/1.0)",
-            "Accept-Encoding": "gzip",
-            **(headers or {}),
-        },
-    )
-    with urllib.request.urlopen(request, timeout=remaining) as response:
-        encoding = _response_header(response, "Content-Encoding").lower()
-        raw = response.read(_GOOGLE_NEWS_MAX_BYTES + 1)
+    def read_response():
+        remaining = 3.0 if deadline is None else min(3.0, deadline - time.monotonic())
+        if remaining <= 0:
+            return "", b""
+
+        # Both Google hops run on the same worker. Reuse its connection,
+        # keeping raw reads bounded before decompressing the payload.
+        with http_client.get_session().request(
+            "GET" if data is None else "POST", url, data=data,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; B3Lab/1.0)",
+                "Accept-Encoding": "gzip",
+                **(headers or {}),
+            },
+            timeout=remaining, stream=True,
+        ) as response:
+            response.raise_for_status()
+            return response.headers.get("Content-Encoding", "").lower(), response.raw.read(
+                _GOOGLE_NEWS_MAX_BYTES + 1, decode_content=False,
+            )
+
+    encoding, raw = google_articles.call(read_response)
     if deadline is not None and time.monotonic() > deadline:
         return ""
     if len(raw) > _GOOGLE_NEWS_MAX_BYTES:
@@ -313,7 +342,7 @@ def _parse_garturl_response(raw):
     return match.group(1) if match else ""
 
 
-@cache_data(ttl=86400, max_entries=256, persist=True)
+@cache_data(ttl=86400, max_entries=256, persist=True, cache_if=bool)
 def resolve_google_news_url(link: str) -> str:
     """Resolve a Google News article link to its publisher URL, or ``""`` on any failure."""
     try:
@@ -1822,10 +1851,14 @@ def _open_article(parsed, ip, port):
         def connect(self):
             self.sock = socket.create_connection((ip, port), timeout=self.timeout)
 
-    cls = PinnedHTTPS if parsed.scheme == "https" else PinnedHTTP
-    conn = cls(parsed.hostname, port, timeout=3)
+    if parsed.scheme == "https":
+        conn = PinnedHTTPS(parsed.hostname, port, timeout=3, context=_news_tls_context())
+    else:
+        conn = PinnedHTTP(parsed.hostname, port, timeout=3)
     path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
-    conn.request("GET", path, headers={"User-Agent": "Mozilla/5.0", "Accept": "text/html"})
+    conn.request("GET", path, headers={
+        "User-Agent": "Mozilla/5.0", "Accept": "text/html", "Accept-Encoding": "gzip",
+    })
     return conn, conn.getresponse()
 
 
@@ -1867,16 +1900,39 @@ def extract_article_text(url, *, deadline=None, min_chars=200):
                 body = _gunzip_bounded(body, 2 * 1024 * 1024)
                 if body is None:
                     return ""
-            soup = BeautifulSoup(body, "html.parser")
-            root = soup.find("article") or soup.find("main")
-            if not root:
-                return ""
-            for node in root.select("script, style, nav, footer, aside, header"):
-                node.decompose()
-            paragraphs = [p.get_text(" ", strip=True) for p in root.find_all("p")]
-            text = " ".join(p for p in paragraphs if len(p) >= 40)[:6000]
+            text = _article_paragraphs(body)
             return text if len(text) >= min_chars else ""
         finally:
             if conn is not None:
                 conn.close()
     return ""
+
+
+def _article_paragraphs(body: bytes) -> str:
+    """Extract publisher paragraphs without building a Python object for every HTML tag."""
+    # libxml defaults to Latin-1 for undeclared HTML. Prefer UTF-8 when valid.
+    encoding = None
+    if not EncodingDetector.find_declared_encoding(body, is_html=True):
+        try:
+            body.decode("utf-8")
+            encoding = "utf-8"
+        except UnicodeDecodeError:
+            pass
+    parser = etree.HTMLParser(encoding=encoding, no_network=True)
+    document = etree.HTML(body, parser)
+    if document is None:
+        return ""
+    root = document.find(".//article")
+    if root is None:
+        root = document.find(".//main")
+    if root is None:
+        return ""
+    # Keep the boundary around removed elements so adjacent words don't merge.
+    excluded = root.iterdescendants("script", "style", "nav", "footer", "aside", "header")
+    for node in list(excluded):
+        node.clear(keep_tail=True)
+    paragraphs = (
+        " ".join(filter(None, map(str.strip, p.itertext())))
+        for p in root.iter("p")
+    )
+    return " ".join(p for p in paragraphs if len(p) >= 40)[:6000]

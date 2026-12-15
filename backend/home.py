@@ -9,10 +9,10 @@ import uuid
 from typing import Literal
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import Field, StrictInt, field_validator
 
-from backend.hot_cache import HotJsonCache
+from backend.hot_cache import HotJsonCache, encode_json_bytes
 from backend.serialization import StrictModel, clean_json, csv_response
 from backend.state import artifact, begin, publish, session
 from utils.assets import (
@@ -24,7 +24,7 @@ from utils.assets import (
 from utils.formatting import extract_debt_metric, get_ev_ebitda_context, normalize_numeric_text
 from utils.home_data import (EMPTY_SECTOR_CONTEXT, LOW_CONFIDENCE_MIN_PEERS, build_analyst_synthesis, clear_fundamentus_cache,
                              compute_sector_ranking, get_fii_sector_peers, get_fundamentus_data, get_fundamentus_detail,
-                             get_reit_sector_peers, get_sector_peers, get_us_sector_peers, inject_ticker_row, sector_context)
+                             get_reit_sector_peers, get_sector_peers, get_us_sector_peers, inject_ticker_row, is_financial_sector, sector_context)
 from utils.market_data import (clean_numeric_column, compute_target_upside, get_fii_market_data, get_liquidity_by_ticker,
                                get_class_changes, get_listed_stocks, get_reit_market_data, get_universe_changes, get_market_target_data,
                                get_sorted_tickers_by_liquidity, get_us_market_data, get_yahoo_info, get_yahoo_quotes)
@@ -622,6 +622,8 @@ def build_analysis(
     tickers,
     universe,
     *,
+    b3_rankings=None,
+    b3_metadata=None,
     us_peers=None,
     fii_peers=None,
     reit_peers=None,
@@ -640,7 +642,7 @@ def build_analysis(
     fii_sector_lookup = _sector_lookup_from_universe(fii_univ)
     reit_sector_lookup = _sector_lookup_from_universe(reit_univ)
     # Clean each whole-market peer table once: the ranking for each ticker only reads from it.
-    peer_context = sector_context(peers, universe, asset_class="acao_br") if isinstance(peers, pd.DataFrame) and not peers.empty else EMPTY_SECTOR_CONTEXT
+    peer_context = sector_context(peers, universe) if b3_rankings is None else None
     us_context = sector_context(us_df, us_univ, asset_class="acao_us") if not us_df.empty else EMPTY_SECTOR_CONTEXT
     fii_context = sector_context(fii_df, fii_univ, asset_class="fii") if not fii_df.empty else EMPTY_SECTOR_CONTEXT
     reit_context = sector_context(reit_df, reit_univ, asset_class="reit") if not reit_df.empty else EMPTY_SECTOR_CONTEXT
@@ -648,7 +650,7 @@ def build_analysis(
         present = ticker in latest.index
         row = latest.loc[ticker] if present else pd.Series(dtype=object)
         ind_row = indicator_frame.loc[ticker] if ticker in indicator_frame.index else pd.Series(dtype=object)
-        meta = asset_metadata(ticker, universe)
+        meta = b3_metadata[ticker] if b3_metadata and ticker in b3_metadata else asset_metadata(ticker, universe)
         asset_class = row["Classe"] if pd.notna(row.get("Classe")) else meta["asset_class"]
         source_name = row["Fonte"] if pd.notna(row.get("Fonte")) else "Fundamentus" if ticker in sector_lookup else None
         sector = str(row["Setor"]) if pd.notna(row.get("Setor")) else meta["sector"]
@@ -730,21 +732,33 @@ def build_analysis(
                     target_peers, target_univ, target_ctx = reit_df, reit_univ, reit_context
 
         if eligible and not target_peers.empty and target_sector:
-            ranking = compute_sector_ranking(
-                target_peers,
-                ticker,
-                target_sector,
-                target_univ,
-                context=target_ctx,
-                asset_class=asset_class,
-                subsector=subsector,
-            )
+            # The subsector arrives with the detail page. Recompute if it
+            # changes which financial-sector multiples must be excluded.
+            ranking = b3_rankings.get(ticker) if asset_class == "acao_br" and b3_rankings else None
+            if ranking is None or (
+                "financial_sector" in ranking.attrs
+                and ranking.attrs["financial_sector"] != is_financial_sector(target_sector, subsector)
+            ):
+                if asset_class == "acao_br" and target_ctx is None:
+                    peer_context = target_ctx = sector_context(peers, universe)
+                ranking = compute_sector_ranking(
+                    target_peers,
+                    ticker,
+                    target_sector,
+                    target_univ,
+                    context=target_ctx,
+                    asset_class=asset_class,
+                    subsector=subsector,
+                )
+            # Materialize the small mixed-type ranking once for both consumers.
+            ranking_rows = [dict(zip(ranking.columns, values)) for values in ranking.to_numpy(dtype=object)]
             synthesis = build_analyst_synthesis(
                 target_peers,
                 ticker,
                 target_sector,
                 target_univ,
                 ranking=ranking,
+                ranking_rows=ranking_rows,
                 context=target_ctx,
                 asset_class=asset_class,
                 subsector=subsector,
@@ -779,7 +793,7 @@ def build_analysis(
         informational_names = set(api_informational.keys())
         details = []
         if not ranking.empty:
-            for detail in ranking.to_dict("records"):
+            for detail in ranking_rows:
                 if detail["Peers (n)"] < 3 or pd.isna(detail["Valor"]) or pd.isna(detail["Percentil"]):
                     continue
                 is_percent = detail["Múltiplo"].endswith(" (%)")
@@ -954,10 +968,6 @@ def _extra_fundamentals_frame(tickers: list[str], b3_stocks: dict[str, dict], *,
     if not rows:
         return pd.DataFrame()
     return pd.DataFrame(rows, index=index)
-
-
-def metadata_classes(tickers, universe):
-    return {ticker: asset_metadata(ticker, universe)["asset_class"] for ticker in tickers}
 
 
 def load_histories(tickers):
@@ -1387,11 +1397,11 @@ def analyze(body: HomeRequest, request: Request):
     try:
         # Classify before launching any I/O.
         b3_set = set(universe_frame["Ticker"])
-        b3_tickers = [ticker for ticker in tickers
-                      if ticker in b3_set and asset_metadata(ticker, universe_frame)["asset_class"] == "acao_br"]
+        metadata = {ticker: asset_metadata(ticker, universe_frame) for ticker in tickers}
+        initial_classes = {ticker: entry["asset_class"] for ticker, entry in metadata.items()}
+        b3_tickers = [ticker for ticker in tickers if ticker in b3_set and initial_classes[ticker] == "acao_br"]
         b3_selected = set(b3_tickers)
         non_b3_tickers = [ticker for ticker in tickers if ticker not in b3_selected]
-        initial_classes = metadata_classes(tickers, universe_frame)
         quote_only = [ticker for ticker in non_b3_tickers if uses_market_quote(ticker)]
         quote_set = set(quote_only)
         detail_non_b3 = [ticker for ticker in non_b3_tickers if ticker not in quote_set]
@@ -1408,10 +1418,21 @@ def analyze(body: HomeRequest, request: Request):
         def _safe_sector_peers():
             try:
                 frame = get_sector_peers()
-                return frame if isinstance(frame, pd.DataFrame) else pd.DataFrame()
             except Exception:
                 logger.warning("get_sector_peers failed", exc_info=True)
-                return pd.DataFrame()
+                frame = None
+            peers = frame if isinstance(frame, pd.DataFrame) else pd.DataFrame()
+            # B3 peer values and sectors are independent of the detail downloads.
+            context = sector_context(peers, universe_frame)
+            sectors = _sector_lookup_from_universe(universe_frame)
+            rankings = {}
+            for ticker in b3_tickers:
+                sector = sectors.get(ticker)
+                if isinstance(sector, str) and sector.strip() and not peers.empty:
+                    rankings[ticker] = compute_sector_ranking(
+                        peers, ticker, sector.strip(), universe_frame, context=context,
+                    )
+            return peers, rankings
 
         def _safe_peer_bundle(loader, default_source: str):
             try:
@@ -1472,7 +1493,7 @@ def analyze(body: HomeRequest, request: Request):
             frames.append(reassemble_rows(pd.concat(non_b3_frames), non_b3_tickers))
         missing_b3 = [ticker for ticker in b3_tickers if ticker not in covered_b3]
         if missing_b3:
-            fallback_b3 = {ticker: asset_metadata(ticker, universe_frame) for ticker in missing_b3}
+            fallback_b3 = {ticker: metadata[ticker] for ticker in missing_b3}
             fallback_raw = _extra_fundamentals_frame(missing_b3, fallback_b3, include_history=False)
             if not fallback_raw.empty:
                 frames.append(fallback_raw)
@@ -1490,7 +1511,7 @@ def analyze(body: HomeRequest, request: Request):
         if "reit" in resolved_classes and reit_peers_future is None:
             reit_peers_future = stages.submit(_safe_peer_bundle, get_reit_sector_peers, "Yahoo Finance · REITs EUA")
 
-        peers = peers_future.result() if peers_future is not None else pd.DataFrame()
+        peers, rankings = peers_future.result() if peers_future is not None else (pd.DataFrame(), {})
         us_peers_bundle = us_peers_future.result() if us_peers_future is not None else None
         fii_peers_bundle = fii_peers_future.result() if fii_peers_future is not None else None
         reit_peers_bundle = reit_peers_future.result() if reit_peers_future is not None else None
@@ -1499,6 +1520,8 @@ def analyze(body: HomeRequest, request: Request):
             peers,
             tickers,
             universe_frame,
+            b3_rankings=rankings,
+            b3_metadata={ticker: metadata[ticker] for ticker in b3_tickers},
             us_peers=us_peers_bundle,
             fii_peers=fii_peers_bundle,
             reit_peers=reit_peers_bundle,
@@ -1535,7 +1558,7 @@ def analyze(body: HomeRequest, request: Request):
             "generation": generation,
             "mode": body.mode,
         })
-        return clean_json(result)
+        return Response(encode_json_bytes(clean_json(result)), media_type="application/json")
     except HTTPException:
         raise
     except OSError as exc:

@@ -261,18 +261,19 @@ def http_get(
     headers: Mapping[str, str] | None = None,
     timeout: float | tuple[float, float] = DEFAULT_TIMEOUT,
     stream: bool = False,
+    http2: bool = True,
 ):
     """GET ``url`` through the pooled transport and raise on non-2xx responses.
 
     Non-streaming calls use the shared HTTP/2 multiplexed ``httpx.Client`` when
     available (and when ``get_session`` has not been monkeypatched in tests),
     raising ``requests`` exceptions so every caller's error handling stays
-    uniform. Streaming calls and test overrides use the thread-local
+    uniform. Streaming calls, HTTP/1.1-only providers and test overrides use the thread-local
     ``requests.Session``.
     """
     merged_headers = _merge_headers(DEFAULT_HEADERS, headers)
 
-    if not stream and HTTP2_AVAILABLE and get_session is _DEFAULT_GET_SESSION:
+    if http2 and not stream and HTTP2_AVAILABLE and get_session is _DEFAULT_GET_SESSION:
         client = get_h2_client()
         if client is not None:
             try:

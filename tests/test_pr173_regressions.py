@@ -50,6 +50,41 @@ def test_http_get_merges_headers_case_insensitively(monkeypatch):
     assert sent["user-agent"] == "Mozilla/5.0 Custom"
 
 
+def test_http_get_http2_false_uses_session_even_when_h2_is_default(monkeypatch):
+    calls = []
+
+    class _Response:
+        def raise_for_status(self):
+            return None
+
+    response = _Response()
+
+    class _Session:
+        def get(self, url, **kwargs):
+            calls.append((url, kwargs))
+            return response
+
+    session = _Session()
+    fake_get_session = lambda: session
+    monkeypatch.setattr(http_client, "get_session", fake_get_session)
+    monkeypatch.setattr(http_client, "_DEFAULT_GET_SESSION", fake_get_session)
+    monkeypatch.setattr(http_client, "get_h2_client", lambda: pytest.fail("unexpected HTTP/2 client"))
+
+    result = http_client.http_get(
+        "https://fundamentus.com.br/detalhes.php",
+        params={"papel": "PETR4"},
+        headers={"User-Agent": "test"},
+        timeout=20,
+        http2=False,
+    )
+
+    assert result is response
+    assert len(calls) == 1
+    assert calls[0][0] == "https://fundamentus.com.br/detalhes.php"
+    assert calls[0][1]["params"] == {"papel": "PETR4"}
+    assert calls[0][1]["timeout"] == 20
+
+
 @pytest.mark.parametrize(
     ("exc_factory", "expected_type"),
     [

@@ -1200,3 +1200,61 @@ def test_article_text_cache_stores_only_valid_extraction(monkeypatch):
         assert calls.count("https://example.com/valid") == 1
     finally:
         it._article_text_cached.clear(include_l2=True)
+
+
+def test_teaser_offsets_preserve_original_unicode_and_skip_unused_mapping(monkeypatch):
+    text = "Ação da ﬁrma sobe após revisão."
+    assert it._normalize_body_text(text + " Leia também: outras ações") == text
+    monkeypatch.setattr(it, "_fold_with_map", lambda value: pytest.fail("unneeded offset map"))
+    assert it._normalize_body_text(text) == text
+
+
+def test_research_trust_reuse_keeps_publisher_and_direct_links_distinct():
+    google = "https://news.google.com/rss/articles/"
+    trusted = _rss_item_xml("PETR4", google + "one")
+    unknown = _rss_item_xml("PETR4", google + "two", institution="BTG").replace(
+        "www.infomoney.com.br", "example.org"
+    )
+    direct = unknown.replace(google + "two", "https://www.infomoney.com.br/report")
+    rows = it._parse_rss_institutional_targets(
+        _rss_xml(trusted, unknown), "PETR4", None, "BRL"
+    )
+    assert [row["institution"] for row in rows] == ["XP Investimentos"]
+    rows = it._parse_rss_institutional_targets(
+        _rss_xml(unknown, direct), "PETR4", None, "BRL"
+    )
+    assert [row["institution"] for row in rows] == ["BTG Pactual"]
+
+
+def test_named_target_beats_carried_and_single_issuer_candidates():
+    body = (
+        "O preço-alvo é de R$ 50. A WEG (WEGE3) divulgou resultados. "
+        "O preço-alvo é de R$ 55. O preço-alvo da WEG é de R$ 60. "
+        "O preço-alvo da WEG é de R$ 65."
+    )
+    result = it.parse_target_text("XP revisa WEG", body, "WEGE3")
+    assert result["target_price"] == 60
+
+
+def test_ready_body_is_parsed_while_another_publisher_is_pending(monkeypatch):
+    import threading
+
+    parsed = threading.Event()
+    entries = [
+        dict(title="XP eleva preço-alvo de WEGE3", description="", provider="InfoMoney",
+             link=f"https://www.infomoney.com.br/{name}", published=dt.datetime.now(dt.timezone.utc))
+        for name in ("fast", "slow")
+    ]
+
+    def fetch(link):
+        if link.endswith("slow"):
+            return "second" if parsed.wait(timeout=2) else ""
+        return "first"
+
+    def parse(title, body, *args, **kwargs):
+        parsed.set()
+        return {"body": body}
+
+    monkeypatch.setattr(it, "parse_target_text", parse)
+    it._enrich_entries_with_bodies(entries, "WEGE3", 50, "BRL", "WEG", body_fetcher=fetch)
+    assert [row["parsed"]["body"] for row in entries] == ["first", "second"]

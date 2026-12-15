@@ -508,6 +508,19 @@ def test_equal_or_missing_liquidity_uses_deterministic_ticker_order(liquidity_va
     assert row_b["Média Setor"] == row_a["Média Setor"]
 
 
+def test_shared_liquidity_order_selects_a_reporting_class_per_multiple():
+    peers = pd.DataFrame({
+        "PL": [10, 20, 30],
+        "PVP": [None, 2, 3],
+        home_data.LIQUIDITY_COL: [500, 100, 50],
+    }, index=["ABCD3", "ABCD4", "WXYZ3"])
+    original = peers.copy(deep=True)
+    context = home_data.sector_context(peers, _bancos(*peers.index))
+    assert context.sector_one_class("PL", "Bancos")[1].tolist() == ["ABCD3", "WXYZ3"]
+    assert context.sector_one_class("PVP", "Bancos")[1].tolist() == ["ABCD4", "WXYZ3"]
+    pd.testing.assert_frame_equal(peers, original)
+
+
 def test_usable_liquidity_beats_missing_or_negative_liquidity():
     b3 = _b3([("AAAA3", "S"), ("BBBB3", "S"), ("BBBB4", "S"), ("CCCC3", "S")])
     peers_raw = pd.DataFrame(

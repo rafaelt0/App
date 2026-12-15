@@ -19,6 +19,7 @@ from backend.serialization import StrictModel, clean_json, figure
 from backend.portfolio import analysis_selection
 from backend.state import begin, publish, session
 from utils import http_client
+from utils.provider_limits import google_rss
 from utils.assets import is_synthetic_fixed_income
 from utils.cache import cache_data
 from utils.charts import CHART_DANGER, CHART_POSITIVE, CHART_SECONDARY, CHART_TEXT, apply_plotly_theme
@@ -93,7 +94,7 @@ def _read_rss(url, *, source_validator=None):
 def _fetch_news_query(query):
     query = urllib.parse.quote(query)
     url = f"https://news.google.com/rss/search?q={query}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
-    return _read_rss(url)
+    return google_rss.call(_read_rss, url, retries=1)
 
 
 @cache_data(ttl=600)
@@ -105,7 +106,7 @@ def _fetch_brazilian_news(ticker):
 def _fetch_international_news_query(query):
     encoded = urllib.parse.quote(query)
     url = f"https://news.google.com/rss/search?q={encoded}&hl=en-US&gl=US&ceid=US:en"
-    return _read_rss(url, source_validator=is_trusted_international_news_source)
+    return google_rss.call(_read_rss, url, source_validator=is_trusted_international_news_source, retries=1)
 
 
 @cache_data(ttl=600)
