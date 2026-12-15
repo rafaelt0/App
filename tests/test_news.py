@@ -1223,6 +1223,156 @@ def test_article_paragraphs_require_editorial_root_and_limit_text():
     assert _article_paragraphs(b"<main>" + paragraph + b"</main>") == "x" * 6000
 
 
+@pytest.mark.parametrize("container", [
+    '<div id="content">',
+    '<div itemprop="articleBody">',
+    '<div role="main">',
+])
+def test_article_paragraphs_support_explicit_editorial_containers(container):
+    from utils.news import _article_paragraphs
+
+    paragraph = "Relatório completo com preço-alvo de R$ 48,00 e potencial de alta."
+    markup = f"<html><body><header>Fora do escopo</header>{container}<p>{paragraph}</p></div></body></html>"
+    assert _article_paragraphs(markup.encode()) == paragraph
+
+
+def test_article_paragraphs_json_ld_article_body_fallback():
+    import json
+    from utils.news import _article_paragraphs
+
+    plain = json.dumps({"@type": "NewsArticle", "articleBody": "Texto editorial &amp; completo."})
+    graph = json.dumps({
+        "@context": "https://schema.org",
+        "@graph": [
+            {"@type": "Organization", "name": "Casa"},
+            {"@type": "NewsArticle", "articleBody": "<p>Preço-alvo &eacute; R$ 48,00\n  &amp; potencial.</p>"},
+        ],
+    })
+    markup = f"""
+        <html><body>
+            <p>Parágrafo solto que não deve ser extraído.</p>
+            <script type="application/ld+json">{plain}</script>
+        </body></html>"""
+    assert _article_paragraphs(markup.encode()) == "Texto editorial & completo."
+    markup = f"""
+        <html><body>
+            <script type="application/ld+json">{graph}</script>
+        </body></html>"""
+    assert _article_paragraphs(markup.encode()) == "Preço-alvo é R$ 48,00 & potencial."
+    in_list = json.dumps([{"@type": "NewsArticle", "articleBody": "Lista editorial."}])
+    assert _article_paragraphs(f'<script type="application/ld+json">{in_list}</script>'.encode()) == "Lista editorial."
+    # Empty DOM editorial root falls back to JSON-LD as well.
+    fallback = f'<article></article><script type="application/ld+json">{plain}</script>'
+    assert _article_paragraphs(fallback.encode()) == "Texto editorial & completo."
+    # Unrelated JSON-LD without articleBody never turns bare paragraphs into content.
+    unrelated = f'<p>{"x" * 80}</p><script type="application/ld+json">{{"headline":"x"}}</script>'
+    assert _article_paragraphs(unrelated.encode()) == ""
+
+
+def test_article_paragraphs_extract_headings_list_items_and_skip_link_cards():
+    from utils.news import _article_paragraphs
+
+    markup = """
+        <article>
+            <h2>Itaú (ITUB4): ainda há espaço para crescer, mas com menos folga</h2>
+            <p>O banco reportou resultado acima do consenso e manteve a recomendação de compra.</p>
+            <ul>
+                <li>Preço-alvo anterior: R$ 55</li>
+                <li>Preço-alvo novo: R$ 51 (potencial de alta de 20% em relação ao último fechamento)</li>
+                <li>Curto</li>
+                <li><a href="/vale">Vale cai 4% após resultado</a></li>
+                <li><a href="/tim">TIM anuncia JCP</a> e revisa guidance para 2027</li>
+            </ul>
+            <h2><a href="/tim">TIM anuncia JCP de R$ 1 bilhão</a></h2>
+        </article>"""
+    assert _article_paragraphs(markup.encode()) == (
+        "Itaú (ITUB4): ainda há espaço para crescer, mas com menos folga. "
+        "O banco reportou resultado acima do consenso e manteve a recomendação de compra. "
+        "Preço-alvo anterior: R$ 55. "
+        "Preço-alvo novo: R$ 51 (potencial de alta de 20% em relação ao último fechamento). "
+        "TIM anuncia JCP e revisa guidance para 2027."
+    )
+
+
+def test_article_paragraphs_keep_short_paragraph_with_financial_signal():
+    from utils.news import _article_paragraphs
+
+    markup = """<article>
+        <p>Preço-alvo: R$ 48,00</p>
+        <p>Curto</p>
+        <p>Curto demais</p>
+    </article>"""
+    assert _article_paragraphs(markup.encode()) == "Preço-alvo: R$ 48,00"
+
+
+def test_article_connect_timeout_is_clamped_by_remaining_deadline(monkeypatch):
+    from utils import news
+
+    monkeypatch.setattr(news, "_public_address", lambda url: (type("URL", (), {"scheme": "https"})(), "8.8.8.8", 443))
+    captured = []
+
+    class Response:
+        status = 404
+        def getheader(self, name, default=None):
+            return default
+
+    class Conn:
+        def close(self):
+            pass
+
+    def opener(*args):
+        captured.append(args)
+        return Conn(), Response()
+
+    monkeypatch.setattr(news, "_open_article", opener)
+    assert news.extract_article_text("https://example.com", deadline=0.5) == ""
+    assert len(captured) == 1
+    assert 0 < captured[0][3] <= 0.5
+
+    # Expired deadline after DNS resolution must not open a socket.
+    captured.clear()
+    ticks = iter([10.0, 10.0, 10.6])
+    monkeypatch.setattr(news.time, "monotonic", lambda: next(ticks))
+    assert news.extract_article_text("https://example.com", deadline=0.5) == ""
+    assert captured == []
+
+
+def test_article_paragraphs_skip_json_ld_when_dom_succeeds_and_unescape_escaped_html(monkeypatch):
+    import json
+    from utils import news
+
+    called = []
+    real_loads = json.loads
+
+    def spy_loads(*args, **kwargs):
+        called.append(True)
+        return real_loads(*args, **kwargs)
+
+    monkeypatch.setattr(news.json, "loads", spy_loads)
+    paragraph = "O Itaú BBA elevou o preço-alvo da Petrobras (PETR4) para R$ 64,00."
+    ld = json.dumps({"@type": "NewsArticle", "articleBody": "Corpo alternativo."})
+    dom_html = f'<article><p>{paragraph}</p></article><script type="application/ld+json">{ld}</script>'
+    assert news._article_paragraphs(dom_html.encode()) == paragraph
+    assert called == [], "JSON-LD should not be parsed when DOM extraction already succeeded"
+
+    escaped = json.dumps({
+        "@type": "NewsArticle",
+        "articleBody": "&lt;p&gt;Preço-alvo de R$ 63,00&lt;/p&gt; &amp; compra.",
+    })
+    assert news._article_paragraphs(
+        f'<script type="application/ld+json">{escaped}</script>'.encode()
+    ) == "Preço-alvo de R$ 63,00 & compra."
+
+    # Non-article JSON-LD objects are ignored.
+    wrong_type = json.dumps({"@type": "Product", "articleBody": "Ignorar produto."})
+    assert news._article_paragraphs(
+        f'<script type="application/ld+json">{wrong_type}</script>'.encode()
+    ) == ""
+
+    # Word boundary on short <p> prevents "salvo" from bypassing length filter.
+    assert news._article_paragraphs(b"<article><p>Foi salvo hoje</p></article>") == ""
+
+
 def test_news_tls_context_reuses_verified_defaults():
     import ssl
     from utils import news

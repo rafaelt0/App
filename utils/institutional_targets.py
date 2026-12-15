@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 
 MAX_AGE_DAYS = 365
 RSS_MAX_AGE_DAYS = 180
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 MAX_ITEMS_PER_TICKER = 12
 MAX_BODY_FETCHES_PER_TICKER = 6
 BODY_FETCH_BUDGET_SECONDS = 5.0
@@ -136,6 +136,24 @@ _PAYWALLED_RESEARCH_PROVIDERS = frozenset(
     _fold_text(name) for name in (
         "Valor Econômico", "Estadão", "Folha de S.Paulo", "O Globo",
         "Brazil Journal", "Bloomberg Línea", "Bloomberg Linea",
+    )
+)
+
+# Trusted research hosts whose automated HTML fetches currently return 403 or
+# time out. They stay in _TRUSTED_RESEARCH_SOURCES so their headlines remain
+# usable, but they rank last for the bounded body-fetch budget.
+_UNEXTRACTABLE_RESEARCH_DOMAINS = frozenset({
+    "br.investing.com",
+    "investalk.bb.com.br",
+    "analisa.genialinvestimentos.com.br",
+})
+_UNEXTRACTABLE_RESEARCH_PROVIDERS = frozenset(
+    _fold_text(name) for name in (
+        "investing.com",
+        "investing.com brasil",
+        "investing.com brasil - financas, cambio e investimentos",
+        "investalk",
+        "genial analisa",
     )
 )
 
@@ -286,7 +304,9 @@ _BODY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (rf"{_KW_BODY}{_BODY_STOP}\b(?:para|a|de|em)\s+{_CUR1}\s*{_NUM1}\s*,?\s*(?:\(\s*)?"
          rf"(?:ante|antes|contra|vs\.?|frente\s+a)\s+(?:os?\s+)?{_CUR2}\s*{_NUM2}", "P2"),
         # "de R$ 75 para R$ 90" / "saiu de R$ 26,50, para R$ 16"
-        (rf"{_KW_BODY}{_BODY_STOP}\bde\s+{_CUR1}\s*{_NUM1}\s*,?\s+(?:para|a)\s+{_CUR2}\s*{_NUM2}", "P1"),
+        # / "de R$ 89, que valia para o fim de 2026, para R$ 79"
+        (rf"{_KW_BODY}{_BODY_STOP}\bde\s+{_CUR1}\s*{_NUM1}"
+         rf"[^.;!?$]{{0,55}}?\s+(?:para|a)\s+{_CUR2}\s*{_NUM2}", "P1"),
         # "alvo cai a R$ 73"
         (rf"{_KW_BODY}[^.;!?]{{0,45}}?\b{_BODY_VERBS}\s+(?:a|para)\s+{_CUR1}\s*{_NUM1}", "P3"),
         # "coloca R$ 15 no preço-alvo"
@@ -328,6 +348,32 @@ _BODY_INDEX_RE = re.compile(r"\b(?:ibovespa|ibov|msci|s&p|nasdaq|indice)\b", re.
 _DISTRIBUTION_RE = re.compile(
     r"\b(?:dividendos?|jcp|juros\s+sobre\s+capital|proventos?|payout|cupom)\b", re.IGNORECASE
 )
+_REFERENCE_PRICE_RE = re.compile(
+    r"\b(?:fechamento|cotacao|preco\s+atual|ultimo\s+pregao|ultima\s+sessao|"
+    r"negociad[oa]s?\s+a)\b",
+    re.IGNORECASE,
+)
+_P1_GAP_BLOCK_RE = re.compile(
+    r"\b(?:negociad\w*|cotad\w*|cotac\w*|fechou|fechamento|caindo|subindo|"
+    r"recuando|avancando|operando|acao|acoes|papel|papeis|mantid\w*|manteve|"
+    r"reiter\w*|pregao|sessao|dividendo\w*|jcp|provento\w*|lucro\w*|receita\w*)\b",
+    re.IGNORECASE,
+)
+_PRIOR_TARGET_KW = (
+    r"(?:\b(?:pre[cç][a-z]{0,2}[\s-]*alvos?|alvos?)\s+(?:anterior(?:mente)?|antigo|previo|antes)\b"
+    r"|\b(?:antigo|anterior|previo)\s+(?:pre[cç][a-z]{0,2}[\s-]*alvos?|alvos?)\b)"
+)
+_PRIOR_TARGET_QUALIFIER_RE = re.compile(_PRIOR_TARGET_KW, re.IGNORECASE)
+_PRIOR_ONLY_RE = re.compile(
+    rf"{_PRIOR_TARGET_KW}[^.;!?$]{{0,20}}?"
+    rf"(?:\b(?:para|de|em|a|e|era|foi)\b|[:])\s*{_CUR1}\s*{_NUM1}",
+    re.IGNORECASE,
+)
+_SAME_SENTENCE_NEW_RE = re.compile(
+    rf"\bnov[oa]\b[^.;!?$]{{0,25}}?"
+    rf"(?:\b(?:para|de|em|a|e|fica|passa|vai|foi)\b|[:])\s*{_CUR1}\s*{_NUM1}",
+    re.IGNORECASE,
+)
 _BODY_CONCEPT_RE = re.compile(r"\bpreco[\s-]*teto\b|\bpreco\s+justo\b", re.IGNORECASE)
 _CURR_NUM_RE = re.compile(
     r"(?P<cur>r\$|us\$|\$)\s*(?P<num>" + _BODY_NUM_TEXT + r")",
@@ -350,6 +396,11 @@ _BODY_HTML_TAGS = "script, style, figure, img, table, nav, footer, aside"
 _BODY_ACTION_RE = re.compile(
     r"\b(?:eleva|corta|reduz|rebaixa|inicia|estreia|mantem|reitera|revisa|projeta|estima|"
     r"atualiza|cobertura|analisa)"
+)
+_BODY_UPSIDE_RE = re.compile(
+    r"\b(?:potencial(?:\s+de\s+(?:alta|valoriza\w*|retorno))?|upside|"
+    r"valoriza\w*\s+de\s+\d|render\s+\d|subir\s+\d|"
+    r"(?:alta|retorno)\s+de\s+(?:ate\s+)?\d{1,3}%)"
 )
 
 
@@ -697,11 +748,74 @@ def _no_leading_amount(masked: str, num_start: int) -> bool:
 
 
 def _trailing_amounts_labelled(masked: str, num_end: int) -> bool:
-    """True when every amount after the level is introduced as a distribution (dividend, JCP)."""
+    """True when every amount after the level is labelled as a distribution or reference price."""
     extras = [amount for amount in _CURR_NUM_RE.finditer(masked) if amount.start("num") >= num_end]
-    return bool(extras) and all(
-        _DISTRIBUTION_RE.search(masked[num_end:amount.start("cur")]) for amount in extras
-    )
+    if not extras:
+        return False
+    prev_end = num_end
+    for amount in extras:
+        gap = masked[prev_end:amount.start("cur")]
+        if not (_DISTRIBUTION_RE.search(gap) or _REFERENCE_PRICE_RE.search(gap)):
+            return False
+        prev_end = amount.end("num")
+    return True
+
+
+def _mentions_other_issuer_name(
+    folded_span: str,
+    ticker: str,
+    company_name: str | None = None,
+) -> bool:
+    """True when a target attribution span explicitly names another known B3 issuer."""
+    canonical = str(ticker or "").strip().upper()
+    root = canonical[:4]
+    own_aliases: set[str] = set(_ISSUER_ALIASES.get(root, ()))
+    if canonical in TICKER_TO_COMPANY:
+        own_aliases.add(_fold_text(TICKER_TO_COMPANY[canonical]))
+    if company_name:
+        first = _fold_text(company_name).split()
+        if first and len(first[0]) >= 4:
+            own_aliases.add(first[0])
+    for other_root, aliases in _ISSUER_ALIASES.items():
+        if other_root == root:
+            continue
+        for alias in aliases:
+            if not alias or alias in own_aliases:
+                continue
+            if alias == "vale":
+                if re.search(r"\b(?:da|de|para)\s+vale\b(?!\s+a\s+pena)", folded_span):
+                    return True
+            elif re.search(rf"\b{re.escape(alias)}\b", folded_span):
+                return True
+    return False
+
+
+def _body_sentence_prior(
+    sentence: str,
+    ticker: str,
+    company_name: str | None = None,
+) -> dict | None:
+    """Extract a prior-only target hint ("Preço-alvo anterior: R$ 55")."""
+    folded = _fold_text(sentence)
+    if "$" not in folded or not _PRIOR_TARGET_QUALIFIER_RE.search(folded):
+        return None
+    if _mentions_other_issuer(sentence, ticker):
+        return None
+    match = _PRIOR_ONLY_RE.search(folded)
+    if not match:
+        return None
+    prior_number = _parse_pt_number(match.group("num1"))
+    if prior_number is None:
+        return None
+    start, end = match.span("num1")
+    if _body_number_rejected(folded, sentence, start, end, ticker, company_name):
+        return None
+    return {
+        "target_price": None,
+        "prior_target": prior_number,
+        "currency": _currency_code(match.group("cur1")),
+        "_prior_only": True,
+    }
 
 
 def _body_sentence_target(
@@ -718,17 +832,48 @@ def _body_sentence_target(
     if _mentions_other_issuer(sentence, ticker):
         return None
     masked = _mask_body_deltas(folded)
-    multi_currency = len(list(_CURR_NUM_RE.finditer(masked))) >= 2
+    inline_prior: tuple[float, str] | None = None
+    prior_match = _PRIOR_ONLY_RE.search(masked) if _PRIOR_TARGET_QUALIFIER_RE.search(folded) else None
+    masked_no_prior = masked
+    if prior_match is not None:
+        p_num = _parse_pt_number(prior_match.group("num1"))
+        p_start, p_end = prior_match.span("num1")
+        if p_num is not None and not _body_number_rejected(
+            folded, sentence, p_start, p_end, ticker, company_name
+        ):
+            inline_prior = (p_num, _currency_code(prior_match.group("cur1")))
+        masked_no_prior = _mask_span(masked, prior_match.start(), prior_match.end())
+    elif _PRIOR_TARGET_QUALIFIER_RE.search(folded):
+        # Mask dangling prior qualifiers ("alvo anterior ... era ...") so they do not feed P4.
+        for qual in _PRIOR_TARGET_QUALIFIER_RE.finditer(masked):
+            masked_no_prior = _mask_span(masked_no_prior, qual.start(), qual.end())
+
+    multi_currency = len(list(_CURR_NUM_RE.finditer(masked_no_prior))) >= 2
 
     for pattern, kind in _BODY_PATTERNS:
-        source = folded if kind in {"P1", "P2"} else masked
+        source = folded if kind in {"P1", "P2"} else masked_no_prior
         match = pattern.search(source)
         if not match:
             continue
+        if kind == "P1":
+            gap = source[match.end("num1"):match.start("cur2")]
+            if gap.strip(" ,") not in {"para", "a"}:
+                if not re.search(r"\bpara\s*$", gap) or _P1_GAP_BLOCK_RE.search(gap):
+                    continue
         groups = match.groupdict()
         target_number = _parse_pt_number(groups.get("num1"))
         prior_number = _parse_pt_number(groups.get("num2")) if groups.get("num2") else None
         if target_number is None or (groups.get("num2") and prior_number is None):
+            return None
+        if _mentions_other_issuer_name(
+            folded[match.start():match.start("num1")], ticker, company_name
+        ):
+            if multi_currency:
+                clause_hit = _clause_target_for_ticker(
+                    folded, masked_no_prior, sentence, ticker, company_name
+                )
+                if clause_hit is not None:
+                    return clause_hit
             return None
         if kind in {"P1", "P2"}:
             if _currency_code(groups.get("cur1")) != _currency_code(groups.get("cur2")):
@@ -738,14 +883,16 @@ def _body_sentence_target(
             num_start = match.start("num1")
             local_prefix = folded[max(0, num_start - 45): num_start]
             if not _headline_matches_ticker(local_prefix, ticker, company_name):
-                clause_hit = _clause_target_for_ticker(folded, masked, sentence, ticker, company_name)
+                clause_hit = _clause_target_for_ticker(
+                    folded, masked_no_prior, sentence, ticker, company_name
+                )
                 if clause_hit is not None:
                     return clause_hit
                 # In a single-issuer sentence whose extra amounts all follow the level and are
-                # labelled as a distribution, that level is still this ticker's target.
+                # labelled as a distribution or reference price, that level is still this ticker's target.
                 if not (single_issuer
-                        and _no_leading_amount(masked, num_start)
-                        and _trailing_amounts_labelled(masked, match.end("num1"))):
+                        and _no_leading_amount(masked_no_prior, num_start)
+                        and _trailing_amounts_labelled(masked_no_prior, match.end("num1"))):
                     return None
         spans = [match.span("num1")]
         if groups.get("num2"):
@@ -767,11 +914,42 @@ def _body_sentence_target(
                 "prior_target": prior_number,
                 "currency": _currency_code(groups.get("cur1")),
             }
+        result_currency = _currency_code(groups.get("cur1"))
+        attached_prior = (
+            inline_prior[0]
+            if inline_prior is not None and inline_prior[1] == result_currency
+            else None
+        )
         return {
             "target_price": target_number,
-            "prior_target": None,
-            "currency": _currency_code(groups.get("cur1")),
+            "prior_target": attached_prior,
+            "currency": result_currency,
         }
+    if prior_match is not None:
+        new_match = _SAME_SENTENCE_NEW_RE.search(masked_no_prior, prior_match.end())
+        if new_match:
+            new_number = _parse_pt_number(new_match.group("num1"))
+            new_start, new_end = new_match.span("num1")
+            if (
+                new_number is not None
+                and not _body_number_rejected(
+                    folded, sentence, new_start, new_end, ticker, company_name
+                )
+                and not _mentions_other_issuer_name(
+                    folded[prior_match.start():new_start], ticker, company_name
+                )
+            ):
+                new_currency = _currency_code(new_match.group("cur1"))
+                attached_prior = (
+                    inline_prior[0]
+                    if inline_prior is not None and inline_prior[1] == new_currency
+                    else None
+                )
+                return {
+                    "target_price": new_number,
+                    "prior_target": attached_prior,
+                    "currency": new_currency,
+                }
     return None
 
 
@@ -791,24 +969,49 @@ def _select_text_candidate(
         (len(doc_roots) == 1 and ticker_root in doc_roots)
         or (len(doc_roots) == 0 and title_matches)
     )
-    # Only a sentence with a target can use issuer attribution. Keep its
-    # immediate predecessor for carry-over, even when it contains no price.
-    previous = ""
+    # A sentence naming our ticker keeps the topic scope alive for the next two
+    # sentences (resetting on any other issuer). A prior-only sentence inside
+    # that scope supplies the prior_target of the immediately next target sentence.
+    carry_remaining = 0
+    pending_prior: dict | None = None
     carried = single = None
     for raw_sentence in re.split(r"(?<=[.!?])\s+", text):
         sentence = raw_sentence.strip()
         if not sentence:
             continue
-        parsed = _body_sentence_target(sentence, ticker, company_name, single_issuer=single_issuer)
+        if _mentions_other_issuer(sentence, ticker):
+            carry_remaining = 0
+            pending_prior = None
+            continue
+        names_ticker = _headline_matches_ticker(sentence, ticker, company_name)
+        parsed = _body_sentence_target(
+            sentence, ticker, company_name, single_issuer=single_issuer
+        )
         if parsed is not None:
-            if _headline_matches_ticker(sentence, ticker, company_name):
+            if pending_prior is not None:
+                if (
+                    parsed.get("prior_target") is None
+                    and pending_prior.get("currency") == parsed.get("currency")
+                ):
+                    parsed = {**parsed, "prior_target": pending_prior["prior_target"]}
+                pending_prior = None
+            if names_ticker:
                 return parsed
-            if (carried is None and previous and not _mentions_other_issuer(previous, ticker)
-                    and _headline_matches_ticker(previous, ticker, company_name)):
+            if carried is None and carry_remaining > 0:
                 carried = parsed
             if single_issuer and single is None:
                 single = parsed
-        previous = sentence
+        else:
+            prior_hint = _body_sentence_prior(sentence, ticker, company_name)
+            if prior_hint is not None and (names_ticker or carry_remaining > 0 or single_issuer):
+                pending_prior = prior_hint
+            else:
+                # Strict 1-sentence TTL: never let a prior target leak across unrelated prose.
+                pending_prior = None
+        if names_ticker:
+            carry_remaining = 2
+        elif carry_remaining > 0:
+            carry_remaining -= 1
     return carried or single
 
 
@@ -1153,17 +1356,26 @@ def _resolve_google_news_url_cached(link: str) -> str:
     namespace=f"{__name__}.article_text",
     cache_if=bool,
 )
-def _article_text_cached(url: str) -> str:
+def _article_text_cached(url: str, _deadline: float | None = None) -> str:
     """Extract publisher text for one resolved URL, caching only valid text."""
     try:
+        if _deadline is None:
+            deadline = ARTICLE_FETCH_DEADLINE
+        else:
+            deadline = min(ARTICLE_FETCH_DEADLINE, float(_deadline))
+            if deadline <= 0:
+                return ""
         return extract_article_text(
             url,
-            deadline=ARTICLE_FETCH_DEADLINE,
+            deadline=deadline,
             min_chars=BODY_MIN_CHARS,
         )
     except Exception as exc:
         logger.debug("Article text unavailable for %s: %s", url, exc)
         return ""
+
+
+_REAL_ARTICLE_TEXT_CACHED = _article_text_cached
 
 
 def _article_body_cached(link: str, deadline: float | None = None) -> str:
@@ -1184,8 +1396,14 @@ def _article_body_cached(link: str, deadline: float | None = None) -> str:
             if not resolved:
                 return ""
             url = resolved
-        if deadline is not None and time.monotonic() >= deadline:
+        if deadline is None:
+            return _article_text_cached(url)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return ""
+        fetch_deadline = min(ARTICLE_FETCH_DEADLINE, remaining)
+        if _article_text_cached is _REAL_ARTICLE_TEXT_CACHED:
+            return _article_text_cached(url, _deadline=fetch_deadline)
         return _article_text_cached(url)
     except Exception as exc:
         logger.debug("Article body unavailable for %s: %s", url, exc)
@@ -1203,22 +1421,57 @@ _article_body_cached.clear = _clear_article_body_cache
 _OPEN_RESEARCH_SUBDOMAINS = frozenset({"einvestidor.estadao.com.br"})
 
 
+def _is_open_research_url(candidate: str) -> bool:
+    raw = str(candidate or "").strip()
+    if not raw:
+        return False
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower().removeprefix("www.")
+    if not host:
+        return False
+    if _host_matches(host, _OPEN_RESEARCH_SUBDOMAINS):
+        return True
+    if _host_matches(host, ("estadao.com.br",)):
+        path = (parts.path or "").lower()
+        if path.startswith("/einvestidor"):
+            return True
+    return False
+
+
 def _is_paywalled_research_entry(entry: dict) -> bool:
+    urls = [str(entry.get(field, "") or "").strip() for field in ("source_url", "link")]
+    if any(_is_open_research_url(url) for url in urls):
+        return False
     if _fold_text(entry.get("provider", "")).strip() in _PAYWALLED_RESEARCH_PROVIDERS:
         return True
-    hosts = [_host_of(entry.get(field, "")) for field in ("source_url", "link")]
-    if any(_host_matches(host, _OPEN_RESEARCH_SUBDOMAINS) for host in hosts):
-        return False
+    hosts = [_host_of(url) for url in urls]
     return any(_host_matches(host, _PAYWALLED_RESEARCH_DOMAINS) for host in hosts)
 
 
-def _body_priority(entry: dict) -> tuple[int, int, dt.datetime]:
+def _is_unextractable_research_entry(entry: dict) -> bool:
+    provider = _fold_text(entry.get("provider", "")).strip()
+    if provider in _UNEXTRACTABLE_RESEARCH_PROVIDERS:
+        return True
+    hosts = [_host_of(entry.get(field, "")) for field in ("source_url", "link")]
+    return any(_host_matches(host, _UNEXTRACTABLE_RESEARCH_DOMAINS) for host in hosts)
+
+
+def _body_priority(entry: dict) -> tuple[int, int, int, dt.datetime]:
     folded = _fold_text(f"{entry.get('title', '')} {entry.get('description', '')}")
     has_keyword = 1 if re.search(_TARGET_KW, folded) else 0
-    # Open research outlets outrank paywalled mastheads so the bounded
-    # body-fetch budget is not spent on paywall stubs first.
-    is_open = 0 if _is_paywalled_research_entry(entry) else 1
-    return (has_keyword, is_open, entry["published"])
+    # Extractable outlets always outrank known 403/timeout hosts (tier 0) so
+    # dead domains never starve open HTML outlets regardless of headline wording.
+    if _is_paywalled_research_entry(entry):
+        fetch_tier = 1
+    elif _is_unextractable_research_entry(entry):
+        fetch_tier = 0
+    else:
+        fetch_tier = 2
+    extractable = 1 if fetch_tier > 0 else 0
+    return (extractable, has_keyword, fetch_tier, entry["published"])
 
 
 def _enrich_entries_with_bodies(
@@ -1258,10 +1511,15 @@ def _enrich_entries_with_bodies(
             continue
         combined = f"{entry['title']} {entry['description']}"
         folded = _fold_text(combined)
+        institution = (parsed or {}).get("institution") or detect_renowned_institution(
+            combined, entry["provider"]
+        )
+        if institution and institution in numeric_institutions:
+            continue
         has_keyword = bool(re.search(_TARGET_KW, folded))
         if not has_keyword and not (
-            _BODY_ACTION_RE.search(folded)
-            and detect_renowned_institution(combined, entry["provider"])
+            (_BODY_ACTION_RE.search(folded) or _BODY_UPSIDE_RE.search(folded))
+            and institution
         ):
             continue
         selected.append(entry)
@@ -1269,7 +1527,22 @@ def _enrich_entries_with_bodies(
         return
 
     selected.sort(key=_body_priority, reverse=True)
-    selected = selected[:MAX_BODY_FETCHES_PER_TICKER]
+    deduped: list[dict] = []
+    seen_institutions: set[str] = set()
+    for entry in selected:
+        parsed = entry.get("parsed")
+        combined = f"{entry['title']} {entry['description']}"
+        institution = (parsed or {}).get("institution") or detect_renowned_institution(
+            combined, entry["provider"]
+        )
+        if institution is not None:
+            if institution in seen_institutions:
+                continue
+            seen_institutions.add(institution)
+        deduped.append(entry)
+        if len(deduped) >= MAX_BODY_FETCHES_PER_TICKER:
+            break
+    selected = deduped
 
     def fetch(entry: dict) -> str:
         # Queued work that outlived the shared budget is skipped before it can

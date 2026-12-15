@@ -1144,7 +1144,7 @@ def test_trusted_research_sources_include_dedicated_outlets_without_widening_new
 
 
 def test_parser_version_and_body_budget():
-    assert it.PARSER_VERSION == 2
+    assert it.PARSER_VERSION == 3
     assert it.MAX_BODY_FETCHES_PER_TICKER == 6
 
 
@@ -1159,6 +1159,342 @@ def test_body_priority_ranks_open_outlets_above_paywalled_mastheads():
                  "link": "https://valor.globo.com/x", "published": now}
     assert it._body_priority(open_entry) > it._body_priority(paywalled)
     assert it._body_priority(einvestidor) > it._body_priority(paywalled)
+
+
+def test_parse_target_text_handles_interpolated_and_horizon_ranges():
+    interpolated = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "Ao mesmo tempo, cortou o preço-alvo de R$ 89, que valia para o fim de 2026, "
+        "para R$ 79, com horizonte no fim de 2027.",
+        "WEGE3",
+        current_price=60.0,
+    )
+    assert interpolated["target_price"] == pytest.approx(79.0)
+    assert interpolated["prior_target"] == pytest.approx(89.0)
+
+    horizon = it.parse_target_text(
+        "Ativa analisa WEG (WEGE3)",
+        "A Ativa aumentou o preço-alvo para o fim de 2027 de R$ 49 para R$ 63 por ação.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert horizon["target_price"] == pytest.approx(63.0)
+    assert horizon["prior_target"] == pytest.approx(49.0)
+
+
+def test_parse_target_text_attaches_prior_only_target_within_two_sentence_scope():
+    body = (
+        "Itaú (ITUB4): ainda há espaço para crescer, mas com menos folga. "
+        "Preço-alvo anterior: R$ 55. "
+        "Preço-alvo novo: R$ 51 (potencial de alta de 20% em relação ao último fechamento)."
+    )
+    parsed = it.parse_target_text(
+        "Safra revisa bancos", body, "ITUB4", current_price=42.5
+    )
+    assert parsed is not None
+    assert parsed["institution"] == "Safra"
+    assert parsed["target_price"] == pytest.approx(51.0)
+    assert parsed["prior_target"] == pytest.approx(55.0)
+
+    prior_only = it.parse_target_text(
+        "Safra revisa bancos",
+        "Itaú (ITUB4): ainda há espaço. Preço-alvo anterior: R$ 55.",
+        "ITUB4",
+        current_price=42.5,
+    )
+    assert (prior_only or {}).get("target_price") is None
+    assert (prior_only or {}).get("prior_target") is None
+
+
+def test_parse_target_text_scopes_bank_bullet_blocks_without_cross_contamination():
+    body = (
+        "Itaú (ITUB4): ainda há espaço, mas com menos folga. "
+        "Preço-alvo anterior: R$ 55. "
+        "Preço-alvo novo: R$ 51 (potencial de alta de 20%). "
+        "Bradesco (BBDC4): avaliação mais cautelosa. "
+        "Preço-alvo anterior: R$ 26. "
+        "Preço-alvo novo: R$ 22 (potencial de alta de 10%)."
+    )
+    itau = it.parse_target_text("Safra revisa bancos", body, "ITUB4", current_price=42.5)
+    assert itau["target_price"] == pytest.approx(51.0)
+    assert itau["prior_target"] == pytest.approx(55.0)
+
+    bradesco = it.parse_target_text("Safra revisa bancos", body, "BBDC4", current_price=18.0)
+    assert bradesco["target_price"] == pytest.approx(22.0)
+    assert bradesco["prior_target"] == pytest.approx(26.0)
+
+
+def test_parse_target_text_accepts_trailing_reference_price_after_target():
+    parsed = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "O banco manteve recomendação de compra e preço-alvo de R$ 48, "
+        "frente ao fechamento de R$ 38,40.",
+        "WEGE3",
+        current_price=38.4,
+    )
+    assert parsed is not None
+    assert parsed["target_price"] == pytest.approx(48.0)
+    assert parsed["upside"] == pytest.approx(25.0)
+
+
+def _body_entry(title, link, *, provider="InfoMoney", published=None, parsed=None):
+    return {
+        "title": title,
+        "link": link,
+        "source_url": "",
+        "provider": provider,
+        "published": published or dt.datetime.now(dt.timezone.utc),
+        "description": "",
+        "parsed": parsed,
+    }
+
+
+def test_body_selection_skips_institutions_with_numeric_targets():
+    now = dt.datetime.now(dt.timezone.utc)
+    entries = [
+        _body_entry(
+            "WEGE3: Citi eleva preço-alvo para R$ 60",
+            "https://www.infomoney.com.br/citi-target",
+            published=now,
+            parsed={"ticker": "WEGE3", "institution": "Citi", "target_price": 60.0},
+        ),
+        _body_entry(
+            "WEGE3: banco eleva preço-alvo",
+            "https://www.infomoney.com.br/citi-parsed",
+            published=now - dt.timedelta(hours=1),
+            parsed={"ticker": "WEGE3", "institution": "Citi", "target_price": None},
+        ),
+        _body_entry(
+            "WEGE3: Citi eleva preço-alvo",
+            "https://www.infomoney.com.br/citi-title",
+            published=now - dt.timedelta(hours=2),
+        ),
+        _body_entry(
+            "WEGE3: Bradesco BBI eleva preço-alvo",
+            "https://www.infomoney.com.br/bbi-body",
+            published=now - dt.timedelta(hours=3),
+        ),
+    ]
+    fetched = []
+    it._enrich_entries_with_bodies(
+        entries,
+        "WEGE3",
+        50.0,
+        "BRL",
+        "WEG",
+        body_fetcher=lambda link: fetched.append(link) or "",
+    )
+    assert fetched == ["https://www.infomoney.com.br/bbi-body"]
+
+
+def test_body_selection_deduplicates_by_institution():
+    now = dt.datetime.now(dt.timezone.utc)
+    entries = [
+        _body_entry(
+            f"WEGE3: Citi eleva preço-alvo ({index})",
+            f"https://www.infomoney.com.br/citi-{index}",
+            published=now - dt.timedelta(hours=index),
+        )
+        for index in range(4)
+    ] + [
+        _body_entry(
+            "WEGE3: Bradesco BBI eleva preço-alvo",
+            "https://www.infomoney.com.br/bbi",
+            published=now - dt.timedelta(hours=5),
+        ),
+        _body_entry(
+            "WEGE3: Itaú BBA eleva preço-alvo",
+            "https://www.infomoney.com.br/bba",
+            published=now - dt.timedelta(hours=6),
+        ),
+    ]
+    fetched = []
+    it._enrich_entries_with_bodies(
+        entries,
+        "WEGE3",
+        50.0,
+        "BRL",
+        "WEG",
+        body_fetcher=lambda link: fetched.append(link) or "",
+    )
+    assert sorted(fetched) == sorted([
+        "https://www.infomoney.com.br/citi-0",
+        "https://www.infomoney.com.br/bbi",
+        "https://www.infomoney.com.br/bba",
+    ])
+
+
+def test_body_priority_orders_open_paywalled_and_unextractable_hosts():
+    now = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)
+
+    def make(provider, link):
+        return {
+            "title": "WEGE3 preco-alvo",
+            "description": "",
+            "provider": provider,
+            "link": link,
+            "source_url": "",
+            "published": now,
+        }
+
+    einvestidor_path = make(
+        "Estadão",
+        "https://www.estadao.com.br/einvestidor/2026/11/weg-preco-alvo",
+    )
+    open_outlet = make("Money Times", "https://www.moneytimes.com.br/weg")
+    paywalled = make("Estadão", "https://www.estadao.com.br/economia/weg")
+    investing = make(
+        "Investing.com Brasil - Financas, Cambio e Investimentos",
+        "https://br.investing.com/news/weg",
+    )
+    investalk = make("InvesTalk", "https://investalk.bb.com.br/weg")
+    genial = make("Genial Analisa", "https://analisa.genialinvestimentos.com.br/weg")
+
+    assert not it._is_paywalled_research_entry(einvestidor_path)
+    assert not it._is_unextractable_research_entry(open_outlet)
+    assert it._is_unextractable_research_entry(investing)
+    assert it._is_unextractable_research_entry(investalk)
+    assert it._is_unextractable_research_entry(genial)
+    assert it._body_priority(einvestidor_path) > it._body_priority(paywalled)
+    assert it._body_priority(open_outlet) > it._body_priority(paywalled)
+    assert it._body_priority(paywalled) > it._body_priority(investing)
+    assert it._body_priority(paywalled) > it._body_priority(investalk)
+    assert it._body_priority(paywalled) > it._body_priority(genial)
+
+
+def test_body_selection_fetches_upside_headlines_without_target_keyword():
+    now = dt.datetime.now(dt.timezone.utc)
+    entries = [
+        _body_entry(
+            "Weg (WEGE3): Safra aponta empresa como favorita e vê potencial",
+            "https://www.moneytimes.com.br/weg-safra",
+            provider="Money Times",
+            published=now,
+        )
+    ]
+    fetched = []
+
+    def body_fetcher(link):
+        fetched.append(link)
+        return "O Safra elevou o preço-alvo da WEG (WEGE3) para R$ 90."
+
+    it._enrich_entries_with_bodies(
+        entries, "WEGE3", 50.0, "BRL", "WEG", body_fetcher=body_fetcher
+    )
+    assert fetched == ["https://www.moneytimes.com.br/weg-safra"]
+    assert entries[0]["parsed"] is not None
+    assert entries[0]["parsed"]["target_price"] == pytest.approx(90.0)
+
+
+def test_review_regressions_p1_market_price_same_sentence_prior_and_cross_issuer():
+    # P1 must not confuse a market/trading price in the gap with a new target.
+    traded = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "O preço-alvo de R$ 50, com a ação negociada a R$ 38, segue atraente.",
+        "WEGE3",
+        current_price=38.0,
+    )
+    assert traded is not None
+    assert traded["target_price"] == pytest.approx(50.0)
+    assert traded["prior_target"] is None
+
+    falling = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "O preço-alvo de R$ 50 foi mantido, com o papel caindo a R$ 38.",
+        "WEGE3",
+        current_price=38.0,
+    )
+    assert (falling or {}).get("target_price") != pytest.approx(38.0)
+
+    # Same-sentence prior + new target must extract both levels.
+    same_p1 = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "O preço-alvo anterior de R$ 55 foi elevado para R$ 63.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert same_p1 is not None
+    assert same_p1["target_price"] == pytest.approx(63.0)
+    assert same_p1["prior_target"] == pytest.approx(55.0)
+
+    same_new = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "Preço-alvo anterior era R$ 55 e o novo é R$ 63.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert same_new is not None
+    assert same_new["target_price"] == pytest.approx(63.0)
+    assert same_new["prior_target"] == pytest.approx(55.0)
+
+    # Prior-only phrasings ("antigo preço-alvo", "anteriormente era de") must never emit target_price.
+    for body in (
+        "O antigo preço-alvo de R$ 55 foi revisado.",
+        "O preço-alvo anteriormente era de R$ 55 e foi mantido.",
+    ):
+        prior_only = it.parse_target_text("XP analisa WEG (WEGE3)", body, "WEGE3", current_price=50.0)
+        assert (prior_only or {}).get("target_price") is None, body
+
+    # Cross-issuer named in the attribution span must not steal another stock's target.
+    cross_named = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "O preço-alvo da Vale de R$ 80, frente ao preço atual de R$ 50, foi mantido.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert (cross_named or {}).get("target_price") is None
+
+    # Stale prior must not leak across unrelated intervening sentences.
+    stale_prior = it.parse_target_text(
+        "XP analisa WEG (WEGE3)",
+        "Preço-alvo anterior: R$ 55. A empresa divulgou resultado operacional sólido no trimestre. O preço-alvo é de R$ 63.",
+        "WEGE3",
+        current_price=50.0,
+    )
+    assert stale_prior is not None
+    assert stale_prior["target_price"] == pytest.approx(63.0)
+    assert stale_prior["prior_target"] is None
+
+
+def test_unextractable_keyword_headline_ranks_below_open_upside_headline():
+    now = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)
+    open_upside = {
+        "title": "Weg (WEGE3): Safra vê potencial de valorização",
+        "description": "",
+        "provider": "Money Times",
+        "link": "https://www.moneytimes.com.br/weg-safra",
+        "source_url": "https://www.moneytimes.com.br",
+        "published": now - dt.timedelta(days=2),
+    }
+    blocked_keyword = {
+        "title": "WEGE3: Itaú BBA eleva preço-alvo",
+        "description": "",
+        "provider": "Investing.com Brasil - Financas, Cambio e Investimentos",
+        "link": "https://br.investing.com/news/weg",
+        "source_url": "https://br.investing.com",
+        "published": now,
+    }
+    assert it._body_priority(open_upside) > it._body_priority(blocked_keyword)
+
+
+def test_article_text_cache_ignores_private_deadline_in_cache_key(monkeypatch):
+    it._article_text_cached.clear(include_l2=True)
+    calls = []
+    monkeypatch.setattr(
+        it,
+        "extract_article_text",
+        lambda url, *, deadline=None, min_chars=None: calls.append(deadline) or "corpo válido do artigo",
+    )
+    try:
+        assert it._article_text_cached("https://example.com/key-test", _deadline=1.5) == "corpo válido do artigo"
+        assert it._article_text_cached("https://example.com/key-test", _deadline=2.5) == "corpo válido do artigo"
+        assert it._article_text_cached("https://example.com/key-test") == "corpo válido do artigo"
+        assert calls == [1.5]
+        # Non-positive deadline skips fetch immediately.
+        assert it._article_text_cached("https://example.com/expired", _deadline=0.0) == ""
+        assert len(calls) == 1
+    finally:
+        it._article_text_cached.clear(include_l2=True)
 
 
 def test_rss_query_includes_unambiguous_company_alias_and_clear_evicts_same_key(monkeypatch):
@@ -1241,9 +1577,12 @@ def test_ready_body_is_parsed_while_another_publisher_is_pending(monkeypatch):
 
     parsed = threading.Event()
     entries = [
-        dict(title="XP eleva preço-alvo de WEGE3", description="", provider="InfoMoney",
+        dict(title=title, description="", provider="InfoMoney",
              link=f"https://www.infomoney.com.br/{name}", published=dt.datetime.now(dt.timezone.utc))
-        for name in ("fast", "slow")
+        for name, title in (
+            ("fast", "XP eleva preço-alvo de WEGE3"),
+            ("slow", "Bradesco BBI eleva preço-alvo de WEGE3"),
+        )
     ]
 
     def fetch(link):
