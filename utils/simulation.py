@@ -4,10 +4,20 @@ import numpy as np
 import pandas as pd
 
 
-_DAYS_PER_BLOCK = 256
-# Upper bound on the (days × paths × assets) index gather kept in memory at
-# once; above it the day-block loop holds the peak allocation small.
-_MAX_GATHER_CELLS = 1_000_000
+_DAYS_PER_BLOCK = 252
+
+
+def _business_dates(start_date, periods):
+    stamp = pd.Timestamp(start_date)
+    if periods > 0 and stamp.tzinfo is None and stamp == stamp.normalize():
+        start = stamp.date().isoformat()
+        days = np.busday_offset(
+            np.datetime64(start, "D"), np.arange(periods, dtype=np.int64), roll="forward",
+        )
+        dates = pd.DatetimeIndex(days).as_unit("ns")
+        dates.freq = "B"
+        return dates
+    return pd.date_range(start=start_date, periods=periods, freq="B")
 
 
 def _normalized_weights(weights):
@@ -54,24 +64,47 @@ def simulate_portfolio(
         raise ValueError("chunk_size must be positive.")
     if days < 1 or simulations < 1 or not np.isfinite(initial_value) or initial_value <= 0:
         raise ValueError("Days, simulations and initial value must be positive.")
+    if mu.ndim != 1 or covariance.ndim != 2 or covariance.shape != (mu.size, mu.size):
+        raise ValueError("mean and cov must have same length")
+    if mu.size != weights.size:
+        raise ValueError("mean and cov must have same length")
+    # ``Generator.multivariate_normal`` recomputes the covariance SVD on every
+    # call. The decomposition is constant for a run, and its transform applied
+    # to one standard-normal draw reproduces the same samples bit-for-bit.
+    (u, s, _) = np.linalg.svd(covariance)
+    transform = (u * np.sqrt(np.maximum(s, 0.0))).T
     rng = np.random.default_rng(42)
     # Include the initial row in the allocation instead of copying the full matrix with vstack.
     portfolio_values = np.empty((days + 1, simulations), dtype=float)
     portfolio_values[0] = initial_value
+    assets = weights.size
+    block_rows = min(_DAYS_PER_BLOCK, days)
+    buffers: tuple[int, np.ndarray, np.ndarray] | None = None
     for first in range(0, simulations, chunk_size):
         count = min(chunk_size, simulations - first)
         daily_returns = np.empty((days, count), dtype=float)
+        if buffers is None or buffers[0] != count:
+            buffers = (
+                count,
+                np.empty((block_rows, count, assets), dtype=float),
+                np.empty((block_rows, count, assets), dtype=float),
+            )
+        _, draw_buffer, log_buffer = buffers
         # Consecutive day blocks keep the same draw order within each group of paths.
         for start in range(0, days, _DAYS_PER_BLOCK):
             block = daily_returns[start:start + _DAYS_PER_BLOCK]
-            log_returns = rng.multivariate_normal(mu, covariance, size=block.shape)
+            rows = block.shape[0]
+            draws, log_returns = draw_buffer[:rows], log_buffer[:rows]
+            rng.standard_normal(out=draws)
+            np.matmul(draws, transform, out=log_returns)
+            log_returns += mu
             np.expm1(log_returns, out=log_returns)
             np.matmul(log_returns, weights, out=block)
         daily_returns += 1
         np.cumprod(daily_returns, axis=0, out=daily_returns)
         np.multiply(initial_value, daily_returns, out=portfolio_values[1:, first:first + count])
 
-    dates = pd.date_range(start=start_date, periods=days + 1, freq="B")
+    dates = _business_dates(start_date, days + 1)
     result = pd.DataFrame(portfolio_values, index=dates)
     return result
 
@@ -91,20 +124,15 @@ def bootstrap_terminal_values(returns, weights, days, simulations, initial_value
 
     rng = np.random.default_rng(43)
     final_values = np.empty(simulations, dtype=float)
-    assets = returns.shape[1]
+    # Each historical day's portfolio return is fixed; resampling that scalar
+    # series keeps the exact joint-day draw order without gathering every asset
+    # row on each chunk.
+    portfolio_returns = returns @ weights
     for first in range(0, simulations, chunk_size):
         count = min(chunk_size, simulations - first)
         # ponytail: iid daily blocks omit volatility clustering; use multi-day blocks if validated.
         indices = rng.integers(len(returns), size=(days, count))
-        if days * count * assets <= _MAX_GATHER_CELLS:
-            # One gather and one matmul for the chunk: identical rows, identical
-            # per-row dot product, less per-block Python and BLAS call overhead.
-            daily_returns = returns[indices] @ weights
-        else:
-            daily_returns = np.empty((days, count), dtype=float)
-            for start in range(0, days, _DAYS_PER_BLOCK):
-                block = slice(start, start + _DAYS_PER_BLOCK)
-                daily_returns[block] = returns[indices[block]] @ weights
+        daily_returns = portfolio_returns[indices]
         final_values[first:first + count] = initial_value * np.prod(1 + daily_returns, axis=0)
 
     return final_values

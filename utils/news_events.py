@@ -38,15 +38,23 @@ __all__ = [
 # Folding and phrase matching
 # ---------------------------------------------------------------------------
 
+_WHITESPACE = re.compile(r"\s+")
+
+
 def fold_headline(value) -> str:
     """Lowercase, strip accents and collapse whitespace (idempotent)."""
-    text = unicodedata.normalize("NFKD", str(value or "")).casefold()
+    raw = str(value or "")
+    if raw.isascii():
+        # NFKD/composing-mark removal and typographic replacements are no-ops
+        # on ASCII, so avoid the Unicode walk for the common already-folded title.
+        return _WHITESPACE.sub(" ", raw.casefold()).strip()
+    text = unicodedata.normalize("NFKD", raw).casefold()
     text = "".join(char for char in text if not unicodedata.combining(char))
     text = (
         text.replace("–", "-").replace("—", "-").replace("\u2212", "-")
         .replace("’", "'")
     )
-    return re.sub(r"\s+", " ", text).strip()
+    return _WHITESPACE.sub(" ", text).strip()
 
 
 @functools.lru_cache(maxsize=None)
@@ -74,7 +82,10 @@ def _find_any(text: str, phrases) -> tuple[str, int, int] | None:
 
 
 def _contains_any(text: str, phrases) -> bool:
-    return any(phrase in text and _term_pattern(phrase).search(text) for phrase in phrases)
+    for phrase in phrases:
+        if phrase in text and _term_pattern(phrase).search(text):
+            return True
+    return False
 
 
 def _canonical_year(value) -> int | None:
@@ -154,9 +165,17 @@ class SubjectMatcher:
     alias_to_subjects: tuple[tuple[str, tuple[str, ...]], ...]
     subject_aliases: tuple[tuple[str, tuple[str, ...]], ...]
 
+    @functools.cached_property
+    def _alias_map(self) -> dict[str, tuple[str, ...]]:
+        return dict(self.alias_to_subjects)
+
+    @functools.cached_property
+    def _subject_index(self) -> dict[str, tuple[str, ...]]:
+        return dict(self.subject_aliases)
+
     def find(self, text: str) -> dict[str, int]:
         """Canonical subject id -> earliest character position of any alias."""
-        aliases = dict(self.alias_to_subjects)
+        aliases = self._alias_map
         found: dict[str, int] = {}
         for match in self.pattern.finditer(text):
             for canonical in aliases.get(match.group(0), ()):
@@ -166,7 +185,7 @@ class SubjectMatcher:
         return found
 
     def index(self) -> dict[str, tuple[str, ...]]:
-        return dict(self.subject_aliases)
+        return dict(self._subject_index)
 
 
 def compile_subject_lookup(subject_lookup) -> SubjectMatcher:
@@ -921,15 +940,22 @@ def extract_event_evidence(folded_title: str, subject_lookup) -> EventEvidence |
         return None
 
     # More than one event family in one headline is ambiguous; keep both stories.
-    if len(_event_cues(text, subjects, index)) > 1:
+    cues = _event_cues(text, subjects, index)
+    if len(cues) > 1:
+        return None
+    has_profit_verb = _contains_any(text, ("lucra", "lucrou"))
+    if not cues and not has_profit_verb:
         return None
 
-    evidences = [
-        _earnings_evidence(text, subjects),
-        _dividend_evidence(text, subjects),
-        _mna_evidence(text, subjects),
-        _policy_evidence(text, subjects, index),
-    ]
+    evidences = []
+    if FAMILY_EARNINGS in cues or has_profit_verb:
+        evidences.append(_earnings_evidence(text, subjects))
+    if FAMILY_DIVIDEND in cues:
+        evidences.append(_dividend_evidence(text, subjects))
+    if FAMILY_M_AND_A in cues:
+        evidences.append(_mna_evidence(text, subjects))
+    if FAMILY_POLICY in cues:
+        evidences.append(_policy_evidence(text, subjects, index))
     found = [item for item in evidences if item is not None]
     if len(found) != 1:
         return None

@@ -17,15 +17,41 @@ class StrictModel(BaseModel):
 def clean_json(value):
     if value is None or value is pd.NA or value is pd.NaT:
         return None
-    if type(value) in (str, int, bool):
+    kind = type(value)
+    if kind in (str, int, bool):
         return value
-    if type(value) is float:
+    if kind is float:
         return value if math.isfinite(value) else None
     if isinstance(value, BaseModel):
         return clean_json(value.model_dump())
     if isinstance(value, Mapping):
-        return {str(key): clean_json(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, np.ndarray, pd.Index, pd.Series)):
+        result = {}
+        for key, item in value.items():
+            item_kind = type(item)
+            if item is None:
+                result[str(key)] = None
+            elif item_kind in (str, int, bool):
+                result[str(key)] = item
+            elif item_kind is float:
+                result[str(key)] = item if math.isfinite(item) else None
+            else:
+                result[str(key)] = clean_json(item)
+        return result
+    if kind is list or kind is tuple:
+        result = []
+        append = result.append
+        for item in value:
+            item_kind = type(item)
+            if item is None:
+                append(None)
+            elif item_kind in (str, int, bool):
+                append(item)
+            elif item_kind is float:
+                append(item if math.isfinite(item) else None)
+            else:
+                append(clean_json(item))
+        return result
+    if isinstance(value, (np.ndarray, pd.Index, pd.Series)):
         return [clean_json(item) for item in value]
     if isinstance(value, pd.DataFrame):
         return clean_json(value.to_dict(orient="records"))

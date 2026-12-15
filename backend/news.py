@@ -14,7 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 import plotly.graph_objects as go
 import requests
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 
+from backend.hot_cache import encode_json_bytes
 from backend.serialization import StrictModel, clean_json, figure
 from backend.portfolio import analysis_selection
 from backend.state import begin, publish, session
@@ -476,11 +478,19 @@ def _command(request, body, refresh):
     return result
 
 
-@router.post("/analyze")
 def analyze(request: Request, body: NewsRequest):
     return _command(request, body, False)
 
 
-@router.post("/refresh")
 def refresh(request: Request, body: NewsRequest):
     return _command(request, body, True)
+
+
+@router.post("/analyze")
+def analyze_endpoint(request: Request, body: NewsRequest):
+    return Response(content=encode_json_bytes(analyze(request, body)), media_type="application/json")
+
+
+@router.post("/refresh")
+def refresh_endpoint(request: Request, body: NewsRequest):
+    return Response(content=encode_json_bytes(refresh(request, body)), media_type="application/json")

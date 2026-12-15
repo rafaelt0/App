@@ -16,6 +16,7 @@ from urllib.parse import quote as url_quote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
+import numpy as np
 import pandas as pd
 import requests
 from utils import http_client, yahoo_http
@@ -99,6 +100,18 @@ def get_listed_stocks() -> pd.DataFrame:
 
 def clean_numeric_column(col):
     """Parse Brazilian decimals and thousands into numeric values."""
+    dtype = getattr(col, "dtype", None)
+    if isinstance(col, pd.Series) and isinstance(dtype, np.dtype):
+        if dtype.kind == "f":
+            result = pd.to_numeric(col, errors="coerce").astype("float64", copy=True)
+            values = result.to_numpy(copy=False)
+            if not np.isfinite(values).all():
+                result = result.mask(~np.isfinite(values))
+            return result
+        if dtype.kind in "iu":
+            return pd.to_numeric(col, errors="coerce").astype("int64", copy=True)
+        if dtype.kind == "b":
+            return pd.Series(np.nan, index=col.index, dtype="float64")
     return pd.to_numeric(col.map(normalize_numeric_text), errors="coerce")
 
 

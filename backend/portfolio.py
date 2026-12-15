@@ -11,12 +11,16 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, field_validator
 from pypfopt import objective_functions
 from pypfopt.efficient_frontier import EfficientFrontier
 from pypfopt.hierarchical_portfolio import HRPOpt
+from scipy.cluster import hierarchy as sch
+from scipy.spatial import distance as ssd
 from scipy.stats import linregress, norm
 
+from backend.hot_cache import encode_json_bytes
 from backend.serialization import StrictModel, clean_json, csv_response, figure
 from backend.state import PortfolioSnapshot, artifact, begin, publish, require_portfolio, session
 from utils import db, l2_cache
@@ -32,15 +36,16 @@ from utils.portfolio_data import (
     get_cdi_daily_rates, get_portfolio_prices, get_portfolio_trade_prices, get_selic_rate,
     historical_var_cvar,
 )
-from utils.portfolio_charts import plot_efficient_frontier_and_random_portfolios
+from utils.portfolio_charts import efficient_frontier_figure
 from utils.treasury_data import TREASURY_SHARE_STEP, TREASURY_TITLES, get_treasury_history
 from utils.charts import (
     CHART_ACCENT, CHART_DANGER, CHART_DANGER_FILL, CHART_GRID, CHART_MUTED,
-    CHART_POSITIVE, CHART_PRIMARY, CHART_SECONDARY, apply_plotly_theme,
+    CHART_POSITIVE, CHART_PRIMARY, CHART_SECONDARY, apply_plotly_theme, plotly_layout,
 )
 
 router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
 logger = logging.getLogger(__name__)
+_DEFAULT_HRPOPT = HRPOpt
 Strategy = Literal["min_volatility", "markowitz", "hrp", "manual"]
 MODES = {
     "min_volatility": "Otimização de Mínima Volatilidade",
@@ -174,11 +179,57 @@ def purchase_suggestion(weights, capital, quotes, failed=False):
     return rows, totals, missing
 
 
+def _hrp_optimize(returns):
+    """Return the exact HRPOpt allocation without its per-cluster pandas slicing."""
+    if not isinstance(returns, pd.DataFrame) or len(returns.columns) == 0:
+        return dict(HRPOpt(returns).optimize())
+    corr, cov = returns.corr(), returns.cov()
+    matrix = np.sqrt(np.clip((1.0 - corr) / 2.0, a_min=0.0, a_max=1.0))
+    distance = ssd.squareform(matrix, checks=False)
+    clusters = sch.linkage(distance, "single")
+    sort_ix = HRPOpt._get_quasi_diag(clusters)
+    ordered = corr.index[sort_ix].tolist()
+    covariance = cov.to_numpy(dtype=float)
+    positions = {name: position for position, name in enumerate(cov.index)}
+    ordered_positions = [positions[name] for name in ordered]
+    count = len(ordered)
+    weights = np.ones(count, dtype=float)
+
+    def cluster_variance(start, end):
+        indices = ordered_positions[start:end]
+        block = covariance[np.ix_(indices, indices)]
+        inverse = 1 / np.diag(block)
+        inverse /= inverse.sum()
+        return np.linalg.multi_dot((inverse, block, inverse))
+
+    ranges = [(0, count)]
+    while ranges:
+        next_ranges = []
+        for start, end in ranges:
+            if end - start > 1:
+                middle = start + (end - start) // 2
+                next_ranges.append((start, middle))
+                next_ranges.append((middle, end))
+        ranges = next_ranges
+        for position in range(0, len(ranges), 2):
+            first_start, first_end = ranges[position]
+            second_start, second_end = ranges[position + 1]
+            first_variance = cluster_variance(first_start, first_end)
+            second_variance = cluster_variance(second_start, second_end)
+            alpha = 1 - first_variance / (first_variance + second_variance)
+            weights[first_start:first_end] *= alpha
+            weights[second_start:second_end] *= 1 - alpha
+
+    by_ticker = {name: float(weights[position]) for position, name in enumerate(ordered)}
+    return {name: by_ticker[name] for name in sorted(by_ticker)}
+
+
 def optimize(strategy, returns, manual_weights, rf, gamma, warnings):
     if strategy == "manual":
         return manual_weights, "Alocação Manual", None, None
     if strategy == "hrp":
-        return dict(HRPOpt(returns).optimize()), MODES[strategy], None, None
+        allocation = HRPOpt(returns).optimize() if HRPOpt is not _DEFAULT_HRPOPT else _hrp_optimize(returns)
+        return dict(allocation), MODES[strategy], None, None
     mu, covariance = estimate_markowitz_inputs(returns)
     frontier = EfficientFrontier(mu, covariance)
     label = "Mínima Volatilidade"
@@ -203,6 +254,9 @@ def optimize(strategy, returns, manual_weights, rf, gamma, warnings):
                     label = "Mínima Volatilidade"
                 else:
                     frontier.add_objective(objective_functions.L2_reg, gamma=gamma)
+                    # Avoid efficient_return's extra max-return validation solve:
+                    # the target is already bounded by the Max Sharpe return.
+                    frontier._max_return_value = max(float(np.max(mu)), float(max_return))
                     frontier.efficient_return(target_return=target)
                     label = "Retorno-alvo com regularização L2"
         except Exception as exc:
@@ -333,18 +387,37 @@ def historical_risk_free(index, start, daily_rf, warnings, prefetched_cdi=_UNSET
         return pd.Series(daily_rf, index=index), "Selic atual constante (CDI diário indisponível)"
 
 
+def _axis_values(index):
+    if isinstance(index, pd.DatetimeIndex):
+        if index.tz is None:
+            return np.datetime_as_string(index.to_numpy(dtype="datetime64[s]"), unit="s").tolist()
+        return index.strftime("%Y-%m-%dT%H:%M:%S").tolist()
+    return index.tolist()
+
+
 def line_chart(series, title, name, color=CHART_PRIMARY, percent=False, fill=False, reference=None):
-    fig = go.Figure(go.Scatter(x=series.index, y=series.values, mode="lines", name=name,
-        line=dict(color=color, width=2), fill="tozeroy" if fill else None,
-        fillcolor=CHART_DANGER_FILL if fill else None,
-        hovertemplate="%{x|%d/%m/%Y}<br>%{y:.2%}<extra></extra>" if percent else None))
-    fig.update_layout(title=title, xaxis_title="Data", yaxis_title=name)
+    trace = {
+        "type": "scatter",
+        "x": _axis_values(series.index),
+        "y": series.to_numpy().tolist(),
+        "mode": "lines",
+        "name": name,
+        "line": {"color": color, "width": 2},
+    }
+    if fill:
+        trace["fill"] = "tozeroy"
+        trace["fillcolor"] = CHART_DANGER_FILL
     if percent:
-        fig.update_yaxes(tickformat=".0%")
+        trace["hovertemplate"] = "%{x|%d/%m/%Y}<br>%{y:.2%}<extra></extra>"
+    yaxis = {"tickformat": ".0%"} if percent else None
+    layout = plotly_layout(title=title, x_title="Data", y_title=name, yaxis=yaxis)
     if reference is not None:
-        fig.add_hline(y=reference, line_dash="dash", line_color=CHART_ACCENT if reference else CHART_GRID)
-    apply_plotly_theme(fig)
-    return fig
+        layout["shapes"] = [{
+            "line": {"color": CHART_ACCENT if reference else CHART_GRID, "dash": "dash"},
+            "type": "line", "x0": 0, "x1": 1, "xref": "x domain",
+            "y0": reference, "y1": reference, "yref": "y",
+        }]
+    return {"data": [trace], "layout": layout}
 
 
 def stress_result(prices, benchmark, weights, start, warnings=None):
@@ -444,20 +517,46 @@ def calculate_analysis(payload, prices, returns, weights, quotes, quote_failed, 
     for key in ("sharpe", "sortino"):
         v = metrics[key]
         metric_status[key] = NO_DATA if v is None else "Excelente" if v > 1 else "Bom" if v > .5 else "Baixo"
-    monthly = daily.resample("ME").apply(lambda values: (1 + values).prod() - 1)
-    years = []
-    for year, values in monthly.groupby(monthly.index.year):
-        months = {int(stamp.month): float(v) * 100 for stamp, v in values.items()}
-        years.append({"year": int(year), **{f"m{i}": months.get(i) for i in range(1, 13)}, "ytd": ((1 + daily[daily.index.year == year]).prod() - 1) * 100})
+    if isinstance(daily.index, pd.DatetimeIndex) and not daily.empty:
+        values = daily.to_numpy(dtype=float)
+        year_values = daily.index.year.to_numpy()
+        month_values = daily.index.month.to_numpy()
+        month_keys = year_values * 100 + month_values
+        boundaries = np.flatnonzero(month_keys[1:] != month_keys[:-1]) + 1
+        starts = np.concatenate(([0], boundaries))
+        ends = np.concatenate((boundaries, [len(values)]))
+        monthly = {
+            (int(year_values[start]), int(month_values[start])): float(np.prod(1 + values[start:end]) - 1)
+            for start, end in zip(starts, ends)
+        }
+        years = []
+        for year in sorted(set(int(value) for value in year_values)):
+            months = {month: value * 100 for (row_year, month), value in monthly.items() if row_year == year}
+            year_mask = year_values == year
+            years.append({
+                "year": year, **{f"m{i}": months.get(i) for i in range(1, 13)},
+                "ytd": float(np.prod(1 + values[year_mask]) - 1) * 100,
+            })
+    else:
+        monthly = daily.resample("ME").apply(lambda values: (1 + values).prod() - 1)
+        years = []
+        for year, values in monthly.groupby(monthly.index.year):
+            months = {int(stamp.month): float(v) * 100 for stamp, v in values.items()}
+            years.append({"year": int(year), **{f"m{i}": months.get(i) for i in range(1, 13)}, "ytd": ((1 + daily[daily.index.year == year]).prod() - 1) * 100})
     value_fig = line_chart(value, "Evolução do Valor do Portfólio" + (" vs Benchmark" if available else ""), "Portfólio")
-    value_fig.update_yaxes(title="Valor (R$)")
+    value_fig["layout"]["yaxis"]["title"]["text"] = "Valor (R$)"
     if available:
         before_comparison = value.loc[value.index < benchmark.index[0]]
         comparison_base = before_comparison.iloc[-1] if not before_comparison.empty else payload.capital
-        value_fig.add_trace(go.Scatter(x=benchmark.index, y=(1 + benchmark).cumprod() * comparison_base, mode="lines", name="IBOVESPA", line=dict(color=CHART_SECONDARY, width=1.5, dash="dash")))
-    charts = {"value": figure(value_fig)}
+        value_fig["data"].append({
+            "type": "scatter", "x": _axis_values(benchmark.index),
+            "y": ((1 + benchmark).cumprod() * comparison_base).to_numpy().tolist(),
+            "mode": "lines", "name": "IBOVESPA",
+            "line": {"color": CHART_SECONDARY, "width": 1.5, "dash": "dash"},
+        })
+    charts = {"value": value_fig}
     if payload.strategy == "markowitz":
-        charts["frontier"] = figure(plot_efficient_frontier_and_random_portfolios(mu, covariance, weights, rf, label))
+        charts["frontier"] = efficient_frontier_figure(mu, covariance, weights, rf, label)
     purchases, totals, missing = purchase_suggestion(weights, payload.capital, quotes, quote_failed)
     if quote_failed or missing:
         warnings.append("Estimativa de cotas indisponível para " + ", ".join(missing or [normalize_ticker(ticker) for ticker, weight in weights.items() if weight > 0]) + "; cotas e totais aparecem como “—”.")
@@ -488,9 +587,15 @@ def calculate_analysis(payload, prices, returns, weights, quotes, quote_failed, 
     hhi, effective = squares * 10000, round(1 / squares, 1)
     diagnosis = "Alta Concentração: Portfólio fortemente concentrado. Adicione ativos ou redistribua os pesos." if hhi > 5000 else f"Concentração Moderada: Apenas {effective:.1f} ativos efetivos de {len(weights)}." if hhi > 2500 else f"Boa Diversificação: {effective:.1f} ativos efetivos — distribuição equilibrada."
     result["concentration"] = {"hhi": hhi, "effective_assets": effective, "selected_assets": len(weights), "largest_weight": max_weight, "level": "Baixo" if hhi < 2500 else "Moderado" if hhi < 5000 else "Alto", "diagnosis": diagnosis, "diagnostic_status": "negative" if hhi > 5000 else "warning" if hhi > 2500 else "positive", "largest_status": "OK" if max_weight <= 35 else "Concentrado", "largest_signal": "positive" if max_weight <= 35 else "negative"}
-    charts["drawdown"] = figure(line_chart(drawdown, "Evolução do Drawdown do Portfólio", "Drawdown", CHART_DANGER, percent=True, fill=True))
-    asset_dd = returns.apply(drawdown_from_returns)
-    result["asset_drawdowns"] = sorted([{"ticker": normalize_ticker(ticker), "max_drawdown": asset_dd[ticker].min() * 100, "date": asset_dd[ticker].idxmin().date().isoformat()} for ticker in returns.columns], key=lambda row: row["max_drawdown"])
+    charts["drawdown"] = line_chart(drawdown, "Evolução do Drawdown do Portfólio", "Drawdown", CHART_DANGER, percent=True, fill=True)
+    wealth = (1 + returns).cumprod()
+    asset_dd = wealth / wealth.cummax().clip(lower=1.0) - 1
+    minima, troughs = asset_dd.min(), asset_dd.idxmin()
+    result["asset_drawdowns"] = sorted(
+        [{"ticker": normalize_ticker(ticker), "max_drawdown": minima[ticker] * 100,
+          "date": troughs[ticker].date().isoformat()} for ticker in returns.columns],
+        key=lambda row: row["max_drawdown"],
+    )
     if not available:
         return result
     cov = np.cov(comparison_daily, benchmark)
@@ -521,12 +626,11 @@ def calculate_analysis(payload, prices, returns, weights, quotes, quote_failed, 
     rolling_beta = comparison_daily.rolling(60).cov(benchmark) / rolling_var.where(rolling_var.abs() > 1e-12)
     rolling_excess = excess.rolling(60)
     rolling_sharpe = (rolling_excess.mean() / rolling_excess.std()) * np.sqrt(252)
-    charts["rolling_beta"] = figure(line_chart(rolling_beta, "Beta Móvel (60 dias) vs IBOVESPA", "Beta Móvel", CHART_SECONDARY, reference=1))
-    charts["rolling_sharpe"] = figure(line_chart(rolling_sharpe, "Índice de Sharpe Móvel Anualizado (60 dias)", "Sharpe anualizado", reference=0))
+    charts["rolling_beta"] = line_chart(rolling_beta, "Beta Móvel (60 dias) vs IBOVESPA", "Beta Móvel", CHART_SECONDARY, reference=1)
+    charts["rolling_sharpe"] = line_chart(rolling_sharpe, "Índice de Sharpe Móvel Anualizado (60 dias)", "Sharpe anualizado", reference=0)
     return result
 
 
-@router.post("/analyze")
 def analyze(payload: AnalyzeRequest, request: Request):
     ctx = session(request)
     with ctx.lock:
@@ -613,6 +717,11 @@ def analyze(payload: AnalyzeRequest, request: Request):
             if not snapshot.result["saved"]:
                 snapshot.result["warnings"].append("A análise foi concluída, mas não foi possível salvar a alocação no banco de dados.")
     return snapshot.result
+
+
+@router.post("/analyze")
+def analyze_endpoint(payload: AnalyzeRequest, request: Request):
+    return Response(content=encode_json_bytes(analyze(payload, request)), media_type="application/json")
 
 
 def saved_weights(saved):
@@ -751,7 +860,6 @@ def refresh(payload: RefreshRequest, request: Request):
     return {"message": "Cotações atualizadas. Clique em Carregar portfólio para recalcular a análise. A Simulação também precisará da análise recarregada."}
 
 
-@router.get("/current")
 def current(request: Request):
     """The owned analysis for the current selection, or null; nothing is recalculated."""
     ctx = session(request)
@@ -760,6 +868,14 @@ def current(request: Request):
         if portfolio is None or portfolio.revision != ctx.revision or portfolio.tickers != ctx.selection:
             return None
         return clean_json(portfolio.result)
+
+
+@router.get("/current")
+def current_endpoint(request: Request):
+    value = current(request)
+    if value is None:
+        return Response(content=b"null", media_type="application/json")
+    return Response(content=encode_json_bytes(value), media_type="application/json")
 
 
 @router.post("/{identifier}/stress")

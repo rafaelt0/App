@@ -9,8 +9,10 @@ from typing import Literal
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import Field, model_validator
 
+from backend.hot_cache import encode_json_bytes
 from backend.serialization import StrictModel, clean_json, csv_response
 from backend.state import artifact, begin, publish, session
 from utils.assets import ASSET_CLASSES, ASSET_INDICATORS, EXTRA_ASSETS_BY_TICKER, catalog_screener_rows
@@ -345,7 +347,6 @@ def config():
             "bounds": {"pl": [-50, 200, .5], "roe": [0, 80, 1], "growth": [0, 100, 1], "dy": [0, 30, .5], "liquidity": [0, 100_000_000, 100_000]}}
 
 
-@router.post("/query")
 def query(body: Query, request: Request):
     ctx = session(request)
     with ctx.lock:
@@ -448,6 +449,11 @@ def query(body: Query, request: Request):
     publish(ctx, "screener", revision, generation,
             {"id": result["id"], "result": result, "export": exported, "asset_class": body.asset_class})
     return result
+
+
+@router.post("/query")
+def query_endpoint(body: Query, request: Request):
+    return Response(content=encode_json_bytes(query(body, request)), media_type="application/json")
 
 
 @router.get("/{id}/results.csv")

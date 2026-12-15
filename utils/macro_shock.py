@@ -30,7 +30,7 @@ import yfinance as yf
 from utils import l2_cache
 from utils.assets import asset_currency, normalize_ticker, provider_symbol
 from utils.cache import cache_data
-from utils.charts import CHART_DANGER, CHART_POSITIVE, apply_plotly_theme
+from utils.charts import CHART_DANGER, CHART_POSITIVE, plotly_layout
 from utils.market_data import YFINANCE_REQUEST_LOCK
 from utils.treasury_data import TREASURY_TITLES
 
@@ -451,35 +451,36 @@ def _market_impact(ticker: str, returns: pd.DataFrame, shock: MacroShockInput, m
     }
 
 
-def _impact_chart(rows: list[dict]) -> go.Figure | None:
-    if not rows:
-        return None
+def _impact_chart_data(rows: list[dict]) -> dict:
     ordered = sorted(rows, key=lambda row: row["impact_brl"])
     values = [row["impact_brl"] for row in ordered]
     colors = [CHART_POSITIVE if value >= 0 else CHART_DANGER for value in values]
-    figure = go.Figure(
-        go.Bar(
-            x=values,
-            y=[row["ticker"] for row in ordered],
-            orientation="h",
-            marker_color=colors,
-            text=[f"{value:+,.0f}" for value in values],
-            textposition="outside",
-            cliponaxis=False,
-            hovertemplate="%{y}<br>Impacto: R$ %{x:,.2f}<extra></extra>",
-        )
-    )
-    figure.update_layout(
+    data = [{
+        "type": "bar",
+        "x": values,
+        "y": [row["ticker"] for row in ordered],
+        "orientation": "h",
+        "marker": {"color": colors},
+        "text": [f"{value:+,.0f}" for value in values],
+        "textposition": "outside",
+        "cliponaxis": False,
+        "hovertemplate": "%{y}<br>Impacto: R$ %{x:,.2f}<extra></extra>",
+    }]
+    layout = plotly_layout(
         title="Impacto do choque por ativo (R$)",
-        xaxis_title="Impacto (R$)",
-        yaxis_title="",
+        x_title="Impacto (R$)", y_title="",
         height=max(260, 44 * len(ordered) + 100),
-        margin=dict(l=8, r=24, t=56, b=48),
+        margin={"l": 8, "r": 24, "t": 56},
         showlegend=False,
     )
-    apply_plotly_theme(figure)
-    figure.update_layout(showlegend=False)
-    return figure
+    return {"data": data, "layout": layout}
+
+
+def _impact_chart(rows: list[dict], *, as_json: bool = False):
+    if not rows:
+        return None
+    data = _impact_chart_data(rows)
+    return data if as_json else go.Figure(data)
 
 
 def simulate_macro_shock(
@@ -490,6 +491,7 @@ def simulate_macro_shock(
     *,
     as_of: dt.date | None = None,
     factor_series: pd.DataFrame | None = None,
+    chart_as_json: bool = False,
 ) -> dict:
     """Apply one macro shock and return the portfolio-level and per-asset impact.
 
@@ -638,6 +640,6 @@ def simulate_macro_shock(
             "Ativos de mercado: betas ridge (lambda=1,0) nos fatores históricos disponíveis. "
             "Ativos em USD: tradução cambial direta somada ao efeito dos betas locais."
         ),
-        "chart": _impact_chart(rows),
+        "chart": _impact_chart(rows, as_json=chart_as_json),
         "as_of": as_of.isoformat(),
     }

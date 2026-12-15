@@ -159,7 +159,12 @@ _OTHER_SCRIPTS = re.compile(r"[^\x00-\u036f]")
 
 
 def _fold_text(value):
-    text = unicodedata.normalize("NFKD", str(value or "")).casefold()
+    return _fold_text_cached(str(value or ""))
+
+
+@functools.lru_cache(maxsize=16384)
+def _fold_text_cached(value: str):
+    text = unicodedata.normalize("NFKD", value).casefold()
     if text.isascii():
         return text
     if _OTHER_SCRIPTS.search(text):
@@ -946,8 +951,13 @@ _TRACKING_QUERY_PARAMS = {"fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_e
 
 
 def _article_url_key(url):
+    return _article_url_key_cached(str(url))
+
+
+@functools.lru_cache(maxsize=8192)
+def _article_url_key_cached(url: str):
     try:
-        parsed = urllib.parse.urlsplit(str(url).strip())
+        parsed = urllib.parse.urlsplit(url.strip())
         if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
             return ""
         if parsed.username is not None or parsed.password is not None:
@@ -961,15 +971,16 @@ def _article_url_key(url):
     netloc = f"[{hostname}]" if ":" in hostname else hostname
     if port and port != (443 if scheme == "https" else 80):
         netloc += f":{port}"
+    path = parsed.path.rstrip("/") or "/"
+    if not parsed.query:
+        return f"{scheme}://{netloc}{path}"
     query = [
         (key, value)
         for key, value in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
         if not key.lower().startswith("utm_") and key.lower() not in _TRACKING_QUERY_PARAMS
     ]
-    return urllib.parse.urlunsplit((
-        scheme, netloc, parsed.path.rstrip("/") or "/",
-        urllib.parse.urlencode(sorted(query)), "",
-    ))
+    suffix = f"?{urllib.parse.urlencode(sorted(query))}" if query else ""
+    return f"{scheme}://{netloc}{path}{suffix}"
 
 
 _TITLE_PUBLISHER_DELIMITER_RE = re.compile(r"\s*(?:[-–—|]\s+|::\s*|:\s+)")
@@ -1016,22 +1027,35 @@ def _strip_title_publisher(title, provider=""):
 def _title_key_text(text):
     """Fold comparison text while preserving numeric signs and currency identity."""
     text = _fold_text(text).replace("\u2212", "-")
-    text = _TITLE_NUMERIC_DASH_RE.sub("-", text)
-    text = _TITLE_SIGN_BEFORE_CURRENCY_RE.sub(r"\2 \1", text)
-    text = _TITLE_SPACED_SIGN_RE.sub(r"\1", text)
-    for symbol, token in _TITLE_CURRENCY_TOKENS:
-        text = text.replace(symbol, f" {token} ")
+    if "\u2013" in text or "\u2014" in text:
+        text = _TITLE_NUMERIC_DASH_RE.sub("-", text)
+    has_currency = any(symbol in text for symbol in ("$", "€", "£", "¥"))
+    if ("+" in text or "-" in text) and (
+        has_currency or any(digit in text for digit in "0123456789")
+    ):
+        if has_currency:
+            text = _TITLE_SIGN_BEFORE_CURRENCY_RE.sub(r"\2 \1", text)
+        text = _TITLE_SPACED_SIGN_RE.sub(r"\1", text)
+    if has_currency:
+        for symbol, token in _TITLE_CURRENCY_TOKENS:
+            if symbol in text:
+                text = text.replace(symbol, f" {token} ")
     return text
 
 
 def _article_title_key(title, provider=""):
+    return _article_title_key_cached(str(title or ""), str(provider or ""))
+
+
+@functools.lru_cache(maxsize=16384)
+def _article_title_key_cached(title: str, provider: str) -> str:
     """Comparison-only headline identity: folded, publisher-free, punctuation-collapsed.
 
     Words, digits, signs, units and numeric boundaries are preserved, so ``1.5%``
     never equals ``15%``, ``-2%`` never equals ``+2%`` and ``€100`` never equals
     ``$100`` or ``R$ 100``. Display titles are untouched.
     """
-    text = html.unescape(str(title or ""))
+    text = html.unescape(title)
     text = _strip_title_publisher(text, provider)
     return " ".join(_TITLE_TOKEN_RE.findall(_title_key_text(text)))
 
@@ -1076,7 +1100,7 @@ def _article_identity_keys(item):
     return tuple(keys)
 
 
-def _exact_article_groups(items):
+def _exact_article_groups(items, *, url_keys=None, title_keys=None):
     """Connected components by shared URL or shared title, as lists of row indices.
 
     Union-find makes the result independent of ingestion order: A/B sharing a URL
@@ -1101,7 +1125,15 @@ def _exact_article_groups(items):
 
     first_seen = {}
     for index, item in enumerate(items):
-        for key in _article_identity_keys(item):
+        if url_keys is not None and title_keys is not None:
+            keys = []
+            if url_keys[index]:
+                keys.append(("url", url_keys[index]))
+            if title_keys[index]:
+                keys.append(("title", title_keys[index]))
+        else:
+            keys = _article_identity_keys(item)
+        for key in keys:
             owner = first_seen.setdefault(key, index)
             if owner != index:
                 union(owner, index)
@@ -1291,22 +1323,28 @@ def _group_providers(rows, indices):
     return {provider for provider in providers if provider}
 
 
-def _cycle_article_groups(items):
-    """Exact components, conservatively joined by compatible event evidence.
-
-    Exact identity always applies across the full window.  Event evidence joins
-    two components only when every member has a valid timestamp, the evidence is
-    pairwise compatible, the combined span is at most 36 hours inclusive, and
-    distinct known outlets are involved.  Anything ambiguous stays separate.
-    """
+def _cycle_article_groups_prepared(items):
+    """Run event-cycle grouping and return the row caches it derived."""
     items = list(items)
-    exact_groups = _exact_article_groups(items)
+    url_keys = [_article_url_key(item.get("link", "")) for item in items]
+    title_keys = [_article_title_key(item.get("title", ""), item.get("provider", "")) for item in items]
+    content_keys = [_row_content_key(item) for item in items]
+    published_times = [_row_published(item) for item in items]
+    exact_groups = _exact_article_groups(items, url_keys=url_keys, title_keys=title_keys)
     evidences = [_article_event_evidence(item) for item in items]
+
+    def group_identity(indices):
+        return tuple(sorted(content_keys[index] for index in indices))
+
+    def group_order(indices):
+        times = [published_times[index] for index in indices if published_times[index] is not None]
+        earliest = min(times) if times else datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+        return (earliest, group_identity(indices))
 
     infos = []
     for indices in exact_groups:
         members = [evidences[index] for index in indices]
-        times = [_row_published(items[index]) for index in indices]
+        times = [published_times[index] for index in indices]
         has_times = all(time is not None for time in times)
         span_ok = bool(times) and has_times and (max(times) - min(times)) <= _EVENT_CYCLE_LIMIT
         has_evidence = all(member is not None for member in members)
@@ -1316,7 +1354,7 @@ def _cycle_article_groups(items):
             "indices": list(indices),
             "signature": _event_signature(members[0]) if mergeable else None,
             "mergeable": mergeable,
-            "order": _group_order_key(items, indices),
+            "order": group_order(indices),
         })
 
     parent = list(range(len(infos)))
@@ -1338,7 +1376,7 @@ def _cycle_article_groups(items):
     def can_join(first_root, second_root):
         left, right = members_by_root[first_root], members_by_root[second_root]
         combined = left + right
-        times = [_row_published(items[index]) for index in combined]
+        times = [published_times[index] for index in combined]
         if any(time is None for time in times):
             return False
         if max(times) - min(times) > _EVENT_CYCLE_LIMIT:
@@ -1414,8 +1452,19 @@ def _cycle_article_groups(items):
         signature_index.setdefault(info["signature"], []).append(component)
 
     result = [sorted(indices) for indices in members_by_root.values()]
-    result.sort(key=lambda indices: _group_order_key(items, indices))
-    return result
+    result.sort(key=group_order)
+    return result, content_keys, published_times
+
+
+def _cycle_article_groups(items):
+    """Exact components, conservatively joined by compatible event evidence.
+
+    Exact identity always applies across the full window.  Event evidence joins
+    two components only when every member has a valid timestamp, the evidence is
+    pairwise compatible, the combined span is at most 36 hours inclusive, and
+    distinct known outlets are involved.  Anything ambiguous stays separate.
+    """
+    return _cycle_article_groups_prepared(items)[0]
 
 
 def _datetime_rank(value):
@@ -1459,16 +1508,16 @@ def sample_portfolio_news(items_by_ticker, now, *, window_days=7, max_per_ticker
             rows.append(item)
             memberships.append({ticker})
 
-    groups = _cycle_article_groups(rows)
+    groups, content_keys, published_times = _cycle_article_groups_prepared(rows)
     per_ticker = {ticker: [] for ticker in tickers}
     for group_index, group in enumerate(groups):
         latest_by_ticker = {}
         for index in group:
-            published = _row_published(rows[index])
+            published = published_times[index]
             for ticker in memberships[index]:
                 if ticker not in latest_by_ticker or published > latest_by_ticker[ticker]:
                     latest_by_ticker[ticker] = published
-        identity = _group_identity(rows, group)
+        identity = tuple(sorted(content_keys[index] for index in group))
         for ticker, latest in latest_by_ticker.items():
             per_ticker[ticker].append((-_datetime_rank(latest), identity, group_index))
 
@@ -1488,7 +1537,9 @@ def sample_portfolio_news(items_by_ticker, now, *, window_days=7, max_per_ticker
         group = groups[group_index]
         representative = dict(_select_representative([rows[index] for index in group]))
         representative["tickers"] = sorted(selecting_tickers)
-        articles.append((representative, _group_order_key(rows, group)))
+        times = [published_times[index] for index in group if published_times[index] is not None]
+        earliest = min(times) if times else datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+        articles.append((representative, (earliest, tuple(sorted(content_keys[index] for index in group)))))
     articles.sort(key=lambda entry: (_newest_first_key(entry[0]), entry[1]))
     return PortfolioNewsSample([article for article, _ in articles], counts)
 
