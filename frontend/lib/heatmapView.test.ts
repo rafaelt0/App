@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { heatmapView, labelFits } from "./heatmapView.ts";
+import { heatmapClickAction, heatmapView, labelFits, sectorDetailItems } from "./heatmapView.ts";
 import { nestedSquarify } from "./treemap.ts";
 
 const stocks = [
@@ -42,4 +42,48 @@ test("a liquidity tile without room for its entire ticker needs a list entry", (
   assert.equal(labelFits({ ticker: "PETR4", w: 80, h: 25 }), false);
   assert.equal(labelFits({ ticker: "USDBRL=X", w: 44, h: 40 }), false);
   assert.equal(labelFits({ ticker: "USDBRL=X", w: 100, h: 80 }), true);
+});
+
+const click = (overrides: Partial<Parameters<typeof heatmapClickAction>[0]>) => heatmapClickAction({
+  ticker: "PETR4", selection: [], ready: false, busy: false, selecting: false, maxSelection: 12, ...overrides,
+});
+
+test("clicking a stock with an empty selection adds it and analyzes", () => {
+  assert.equal(click({ selection: [] }), "add_and_analyze");
+});
+
+test("clicking a new stock with an existing selection adds it and analyzes", () => {
+  assert.equal(click({ selection: ["VALE3"] }), "add_and_analyze");
+});
+
+test("clicking an already-selected stock triggers a stale analysis or scrolls to a ready result", () => {
+  assert.equal(click({ ticker: "PETR4", selection: ["PETR4"], ready: false }), "analyze");
+  assert.equal(click({ ticker: "PETR4", selection: ["PETR4"], ready: true }), "scroll");
+  assert.equal(click({ ticker: "PETR4", selection: ["PETR4"], ready: false, busy: true }), "scroll");
+  assert.equal(click({ ticker: "PETR4", selection: ["PETR4"], ready: false, selecting: true }), "scroll");
+});
+
+test("a full selection or busy state blocks adding a new ticker but still allows a selected one", () => {
+  const selection = ["A", "B", "C"];
+  assert.equal(click({ selection, maxSelection: 3 }), "blocked");
+  assert.equal(click({ selection: ["A"], busy: true }), "blocked");
+  assert.equal(click({ selection: ["A"], selecting: true }), "blocked");
+  assert.equal(click({ ticker: "A", selection, ready: true, maxSelection: 3 }), "scroll");
+  assert.equal(click({ ticker: "A", selection, ready: false, maxSelection: 3 }), "analyze");
+});
+
+test("zoomed sector detail lists only tiles without a fitting label, sorted by value", () => {
+  const laid = [{
+    items: [
+      { ticker: "PETR4", w: 100, h: 80 },
+      { ticker: "VALE3", w: 30, h: 20 },
+    ],
+  }];
+  const items = [
+    { ticker: "VALE3", value: 50 },
+    { ticker: "PETR4", value: 100 },
+    { ticker: "ITUB4", value: 20 },
+  ];
+  assert.deepEqual(sectorDetailItems(laid, items, "Bancos").map(item => item.ticker), ["VALE3", "ITUB4"]);
+  assert.deepEqual(sectorDetailItems(laid, items, ""), []);
 });

@@ -101,7 +101,7 @@
 .hmc-more[open] > summary::after { margin-top: 3px; transform: rotate(-135deg); }
 .hmc-more > summary:hover { border-color: var(--border-hover); color: var(--text); }
 .hmc-more > summary:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 1px; }
-.hmc-panel { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; display: grid; gap: 8px; width: 220px; padding: 10px; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-panel); }
+.hmc-panel { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; display: grid; gap: 8px; width: 220px; max-width: calc(100vw - 24px); padding: 10px; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-panel); }
 .hm-controls .hmc-panel label { display: grid; gap: 4px; }
 .hm-controls .hmc-panel select { width: 100%; max-width: none; }
 .hmap { position: relative; flex: 1; min-height: 420px; margin: 1px; overflow: hidden; background: var(--bg); }
@@ -139,25 +139,6 @@ button.hm-head:disabled { border: 0; color: var(--text-3); opacity: 1; }
 .hm-ticks span { position: absolute; top: 12px; font-size: 11px; font-variant-numeric: var(--numeric); transform: translateX(-50%); white-space: nowrap; }
 .hm-nodata { display: inline-flex; align-items: center; gap: 5px; }
 .hm-nodata i { width: 16px; height: 10px; border: 1px dashed var(--border-hover); background: var(--surface-raised); }
-/* Phones swap the 2D treemap for a ranked, tappable sector list: one hairline row per sector, share bar, 44px actions. */
-.sector-list { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--border-subtle); }
-.sector-row { display: grid; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); }
-.sector-row-main { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; width: 100%; min-height: 44px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: inherit; font: inherit; letter-spacing: 0; text-align: left; cursor: pointer; }
-div.sector-row-main { cursor: default; }
-button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visible { border-color: transparent; background: transparent; color: var(--brand-primary); }
-.sector-row-head { display: flex; flex: 1 1 auto; align-items: baseline; gap: 8px; min-width: 0; }
-.sector-row-name { overflow: hidden; color: var(--text-primary); font: 600 13.5px/1.3 var(--sans); text-overflow: ellipsis; white-space: nowrap; }
-.sector-row-count { flex: none; color: var(--text-3); font: 500 11px var(--mono); font-variant-numeric: var(--numeric); white-space: nowrap; }
-.sector-row-chg { display: inline-flex; flex: none; align-items: center; gap: 3px; color: var(--text-2); font: 600 12.5px/1 var(--sans); font-variant-numeric: var(--numeric); white-space: nowrap; }
-.sector-row-chg.is-positive { color: var(--pos); }
-.sector-row-chg.is-negative { color: var(--neg); }
-.sector-row-chg.is-neutral { color: var(--text-3); }
-.sector-row-bar { display: block; flex: 1 1 100%; height: 4px; background: var(--line-2); }
-.sector-row-bar span { display: block; height: 100%; min-width: 2px; background: var(--brand-primary); }
-.sector-row-tickers { overflow: hidden; color: var(--text-3); font: 11px var(--mono); letter-spacing: .02em; text-overflow: ellipsis; white-space: nowrap; }
-.sector-row-action { display: flex; justify-content: flex-end; }
-.sector-row-action button { min-height: 44px; padding: 0 12px; border-color: var(--border-default); background: transparent; box-shadow: none; color: var(--brand-primary); font: 500 12.5px var(--sans); }
-.sector-row-action button:hover:not(:disabled) { border-color: var(--brand-line); background: var(--brand-tint); color: var(--brand-primary-hover); }
 .sector-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 10px 12px; }
 .sector-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .sector-detail-head .pane-sub { padding: 0; overflow-wrap: anywhere; }
@@ -171,14 +152,6 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
 .sector-stock-main .ell { min-width: 0; overflow: hidden; color: var(--text-2); font: 12px var(--sans); text-overflow: ellipsis; white-space: nowrap; }
 .sector-stock-side { display: inline-flex; flex: none; align-items: center; gap: 6px; font-variant-numeric: var(--numeric); }
 .sector-stock-check { color: var(--brand-primary); }
-/* The list is the phone presentation; the treemap returns above 640px. */
-@media (min-width: 641px) {
-  .pane-sectors .sector-list { display: none; }
-}
-@media (max-width: 640px) {
-  .pane-sectors:has(.sector-list) .hmap { display: none; }
-}
-
 .macro tbody th { white-space: normal; line-height: 1.25; padding-block: 6px; }
 .macro th small { display: block; margin-left: 0; margin-top: 1px; color: var(--text-3); font: 400 11px/1.25 var(--sans); }
 .macro th, .macro td { padding: 5px 8px; }
@@ -332,7 +305,25 @@ button.sector-row-main:hover:not(:disabled), button.sector-row-main:focus-visibl
   .quick-bar { padding: 0 6px 7px; }
   .pane-monitor .pane-body.is-flush > .pane-foot { margin-top: auto; border-top: 1px solid var(--line); }
 }
-@media (max-width: 900px) { .hm-controls select, .hm-controls .list-select > button, .hmc-more > summary { height: 44px; } .hm-controls .list-select > button { font-size: 16px; } .list-select > ul > li { min-height: 44px; } }
+@media (max-width: 900px) {
+  .hm-controls select, .hm-controls .list-select > button, .hmc-more > summary { height: 44px; font-size: 14px; }
+  .list-select > ul > li { min-height: 44px; }
+}
+@media (max-width: 640px) {
+  .hm-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 10px; }
+  .hm-controls label:first-child { grid-column: 1; grid-row: 1; min-width: 0; }
+  .hm-controls .hmc-more { grid-column: 2; grid-row: 1; justify-self: end; margin-left: 0; }
+  .hm-controls .list-select { grid-column: 1 / -1; grid-row: 2; width: 100%; min-width: 0; }
+  .hm-controls .list-select > ul { left: 0 !important; right: 0; width: 100%; min-width: 0; max-width: 100% !important; }
+  .hm-controls label:first-child select,
+  .hm-controls .list-select > button { flex: 1 1 auto; width: 100%; max-width: none; min-width: 0; }
+  .hm-controls select, .hm-controls .list-select > button, .hmc-more > summary { height: 44px; font-size: 16px; }
+  .hmap { min-height: clamp(360px, 95vw, 520px); }
+  .hm-legend { gap: 6px 10px; }
+  .hm-readout { flex: 1 1 100%; }
+  .hm-scale { flex: 0 1 auto; max-width: 100%; }
+  .hm-nodata { flex: 0 1 auto; max-width: 100%; }
+}
 
 .pane-sectors .hm-head { background: var(--surface-muted); }
 .hm-body b { font-family: var(--mono); letter-spacing: -.035em; }

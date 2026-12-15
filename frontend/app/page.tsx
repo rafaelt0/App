@@ -10,6 +10,7 @@ import StockPicker from "../components/StockPicker";
 import { Headlines, Macro, Monitor, SectorMap, useHomeAssetClass } from "./HomeBoard";
 import { Idle, Loading, Notice, Pane, StaleBar } from "../components/ui";
 import { analyzeHome, currentAnalysis, enrichHome, refreshFundamentus, suggestions } from "../lib/home";
+import { heatmapClickAction } from "../lib/heatmapView";
 import type { HomeResult } from "../lib/home";
 import { getRevisionCache, invalidateCache, setRevisionCache } from "../lib/clientCache";
 
@@ -308,7 +309,12 @@ export default function HomePage() {
       </Pane>}
     </div>}
     <SectorMap assetClass={homeClass} onAssetClass={setHomeClass} stocks={stocks} selection={selection} busy={disabled} onSector={(sector, assetClass) => void selectSector(sector, assetClass)}
-      onAdd={ticker => addStock(ticker, selection.length === 0 ? "scroll" : undefined)} onRefresh={() => void run("source")}
+      onAdd={ticker => {
+        const action = heatmapClickAction({ ticker, selection, ready: Boolean(ready), busy, selecting, maxSelection: MAX_SELECTION });
+        if (action === "add_and_analyze") addStock(ticker, "scroll");
+        else if (action === "analyze") void run("analyze", true);
+        else if (action === "scroll") results.current?.scrollIntoView({ block: "nearest" });
+      }} onRefresh={() => void run("source")}
       note={mapNote && <Notice tone={mapNote.failed ? "negative" : "info"}>{mapNote.text} {undo && <button type="button" disabled={disabled} onClick={() => void editSelection(undo.tickers)}>Desfazer</button>}</Notice>} />
     </div>
     <div className="home-rail">
