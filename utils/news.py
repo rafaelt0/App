@@ -1840,7 +1840,7 @@ def _public_address(url):
     return parsed, ips[0], port
 
 
-def _open_article(parsed, ip, port):
+def _open_article(parsed, ip, port, timeout=3):
     """Use the verified IP for TCP; preserve the hostname for Host and TLS/SNI."""
     class PinnedHTTPS(http.client.HTTPSConnection):
         def connect(self):
@@ -1852,9 +1852,9 @@ def _open_article(parsed, ip, port):
             self.sock = socket.create_connection((ip, port), timeout=self.timeout)
 
     if parsed.scheme == "https":
-        conn = PinnedHTTPS(parsed.hostname, port, timeout=3, context=_news_tls_context())
+        conn = PinnedHTTPS(parsed.hostname, port, timeout=timeout, context=_news_tls_context())
     else:
-        conn = PinnedHTTP(parsed.hostname, port, timeout=3)
+        conn = PinnedHTTP(parsed.hostname, port, timeout=timeout)
     path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
     conn.request("GET", path, headers={
         "User-Agent": "Mozilla/5.0", "Accept": "text/html", "Accept-Encoding": "gzip",
@@ -1872,7 +1872,11 @@ def extract_article_text(url, *, deadline=None, min_chars=200):
         parsed, ip, port = _public_address(url)
         conn = None
         try:
-            conn, response = _open_article(parsed, ip, port)
+            remaining = deadline_at - time.monotonic()
+            if remaining <= 0:
+                return ""
+            connect_timeout = min(3.0, remaining)
+            conn, response = _open_article(parsed, ip, port, connect_timeout)
             if response.status in {301, 302, 303, 307, 308}:
                 location = response.getheader("Location")
                 if not location:
@@ -1908,6 +1912,60 @@ def extract_article_text(url, *, deadline=None, min_chars=200):
     return ""
 
 
+_ARTICLE_BLOCK_TAGS = ("p", "li", "h2", "h3")
+_ARTICLE_SIGNAL = re.compile(r"r\$|us\$|\bpreco[\s-]*alvos?\b|\balvos?\b")
+_JSON_LD_ARTICLE_TYPES = frozenset({
+    "newsarticle", "article", "report", "blogposting", "analysisnewsarticle", "webpage",
+})
+
+
+def _article_block_text(node):
+    return " ".join(filter(None, map(str.strip, node.itertext())))
+
+
+def _article_is_link_card(node, text):
+    anchors = (
+        " ".join(filter(None, map(str.strip, link.itertext())))
+        for link in node.iter("a")
+    )
+    link_text = " ".join(part for part in anchors if part).strip()
+    return bool(link_text) and len(link_text) >= 0.8 * len(text)
+
+
+def _json_ld_type_allowed(raw_type) -> bool:
+    if raw_type is None:
+        return True
+    values = raw_type if isinstance(raw_type, list) else [raw_type]
+    return any(
+        isinstance(value, str) and value.strip().lower() in _JSON_LD_ARTICLE_TYPES
+        for value in values
+    )
+
+
+def _json_ld_article_body(raw_scripts: list[str]) -> str:
+    for raw in raw_scripts:
+        if not raw.strip():
+            continue
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        stack = [payload]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, dict):
+                body = item.get("articleBody")
+                if isinstance(body, str) and _json_ld_type_allowed(item.get("@type")):
+                    text = re.sub(r"<[^>]+>", " ", html.unescape(body))
+                    text = re.sub(r"\s+", " ", text).strip()
+                    if text:
+                        return text
+                stack.extend(item.values())
+            elif isinstance(item, list):
+                stack.extend(item)
+    return ""
+
+
 def _article_paragraphs(body: bytes) -> str:
     """Extract publisher paragraphs without building a Python object for every HTML tag."""
     # libxml defaults to Latin-1 for undeclared HTML. Prefer UTF-8 when valid.
@@ -1926,13 +1984,57 @@ def _article_paragraphs(body: bytes) -> str:
     if root is None:
         root = document.find(".//main")
     if root is None:
-        return ""
+        for expression in (
+            '//*[@itemprop="articleBody"]',
+            '//*[@role="main"]',
+            '//*[@id="content"]',
+        ):
+            matches = document.xpath(expression)
+            if matches:
+                root = matches[0]
+                break
+    raw_json_ld = [
+        "".join(script.itertext())
+        for script in document.iter("script")
+        if (script.get("type") or "").strip().lower() == "application/ld+json"
+    ]
+    if root is None:
+        return _json_ld_article_body(raw_json_ld)[:6000]
     # Keep the boundary around removed elements so adjacent words don't merge.
     excluded = root.iterdescendants("script", "style", "nav", "footer", "aside", "header")
     for node in list(excluded):
         node.clear(keep_tail=True)
-    paragraphs = (
-        " ".join(filter(None, map(str.strip, p.itertext())))
-        for p in root.iter("p")
-    )
-    return " ".join(p for p in paragraphs if len(p) >= 40)[:6000]
+    blocks = []
+    for node in root.iter(*_ARTICLE_BLOCK_TAGS):
+        tag = node.tag
+        if not isinstance(tag, str):
+            continue
+        ancestor = node.getparent()
+        duplicate = False
+        while ancestor is not None and ancestor is not root:
+            if ancestor.tag in _ARTICLE_BLOCK_TAGS:
+                duplicate = True
+                break
+            ancestor = ancestor.getparent()
+        if duplicate:
+            continue
+        text = _article_block_text(node)
+        if not text:
+            continue
+        if tag in ("li", "h2", "h3") and _article_is_link_card(node, text):
+            continue
+        has_signal = bool(_ARTICLE_SIGNAL.search(_fold_text(text)))
+        if tag == "p":
+            keep = len(text) >= 40 or (len(text) >= 10 and has_signal)
+        elif tag == "li":
+            keep = len(text) >= 15 or (len(text) >= 10 and has_signal)
+        else:
+            keep = len(text) >= 10
+        if not keep:
+            continue
+        if tag != "p" and text[-1] not in ".!?":
+            text += "."
+        blocks.append(text)
+    if not blocks:
+        return _json_ld_article_body(raw_json_ld)[:6000]
+    return " ".join(blocks)[:6000]
