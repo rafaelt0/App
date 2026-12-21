@@ -176,7 +176,8 @@ async def owned_requests(request: Request, call_next):
                 _live_requests_active = max(0, _live_requests_active - 1)
         # Only a successful shared read (or 304 validation) may leave the browser's private cache.
         if request.method == "GET" and response.status_code in {200, 304}:
-            response.headers["Cache-Control"] = public_cache_control(request.url.path)
+            if response.headers.get("Cache-Control") != "no-store":
+                response.headers["Cache-Control"] = public_cache_control(request.url.path)
         else:
             response.headers["Cache-Control"] = "no-store"
         return response

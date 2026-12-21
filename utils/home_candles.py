@@ -116,20 +116,21 @@ def _session_year(symbol: str) -> dict:
         "includePrePost": "false",
     }
     last_error: Exception | None = None
-    for template in yahoo_http.YAHOO_CHART_URLS:
-        url = template.format(symbol=url_quote(symbol, safe=""))
-        try:
-            return _parse_chart(http_client.http_get(url, params=params, timeout=_TIMEOUT).json())
-        except requests.HTTPError as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status == 404:  # Yahoo answers 404 for a symbol it has no chart for: no coverage, not an outage
-                return {"currency": None, "bars": []}
-            last_error = exc
-            if status == 429:
-                yahoo_http._record_rate_limit()  # other Yahoo callers stop hedging while throttled
-                break  # the alternate host shares the limit
-        except (requests.RequestException, ValueError, CandlesUnavailable) as exc:
-            last_error = exc
+    if not yahoo_http._is_rate_limited():
+        for template in yahoo_http.YAHOO_CHART_URLS:
+            url = template.format(symbol=url_quote(symbol, safe=""))
+            try:
+                return _parse_chart(http_client.http_get(url, params=params, timeout=_TIMEOUT).json())
+            except requests.HTTPError as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if status == 404:  # Yahoo answers 404 for a symbol it has no chart for: no coverage, not an outage
+                    return {"currency": None, "bars": []}
+                last_error = exc
+                if status == 429:
+                    yahoo_http._record_rate_limit()  # other Yahoo callers stop hedging while throttled
+                    break  # the alternate host shares the limit
+            except (requests.RequestException, ValueError, CandlesUnavailable) as exc:
+                last_error = exc
     try:
         return _from_yfinance(symbol, start)
     except Exception as exc:

@@ -123,6 +123,25 @@ def read_tape(request: Request):
     return clean_json(market_tape.build_tape(items))
 
 
+def _is_degraded_quotes(result: dict, requested_count: int) -> bool:
+    """True when missing tickers indicate a Yahoo/provider failure rather than an isolated delisted symbol."""
+    missing = result.get("missing") or []
+    if not missing:
+        return False
+    quotes = result.get("quotes") or {}
+    if not quotes:
+        return True
+    has_yahoo_quote = any(
+        isinstance(quote, dict)
+        and quote.get("unit", "money") == "money"
+        and quote.get("source") in (None, "Yahoo Finance")
+        for quote in quotes.values()
+    )
+    if not has_yahoo_quote:
+        return True
+    return len(missing) * 2 >= requested_count
+
+
 @router.get("/quotes")
 def read_market_quotes(tickers: str = ""):
     """Delayed last price and daily change for the home monitor's quick list."""
@@ -135,7 +154,10 @@ def read_market_quotes(tickers: str = ""):
         raise HTTPException(422, "Informe os ativos da cotação.")
     if len(requested) > _MAX_MONITOR_QUOTES:
         raise HTTPException(422, "A consulta aceita no máximo 100 ativos.")
-    return clean_json(monitor_quotes(tuple(requested)))
+    result = clean_json(monitor_quotes(tuple(requested)))
+    if _is_degraded_quotes(result, len(requested)):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    return result
 
 
 class PrefetchPricesRequest(StrictModel):

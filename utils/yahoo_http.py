@@ -579,12 +579,20 @@ def _fetch_many(
     if not symbols:
         return fetched, failed
 
+    if _is_rate_limited():
+        err = YahooChartError("Yahoo direct chart endpoint is in rate-limit cooldown")
+        for symbol in symbols:
+            failed[symbol] = err
+        return fetched, failed
+
     pool = _worker_pool()
     limit = _bounded_workers(len(symbols), max_workers)
     queue = iter(symbols)
     pending: dict[Future, str] = {}
 
     def submit_next() -> None:
+        if _is_rate_limited():
+            return
         symbol = next(queue, None)
         if symbol is None:
             return
@@ -610,8 +618,13 @@ def _fetch_many(
                 fetched[symbol] = future.result()
             except Exception as exc:  # noqa: BLE001 - every failure must reach fallback
                 failed[symbol] = exc
-        for _ in range(len(done)):
-            submit_next()
+        if not _is_rate_limited():
+            for _ in range(len(done)):
+                submit_next()
+    if _is_rate_limited():
+        err = YahooChartError("Yahoo direct chart endpoint is in rate-limit cooldown")
+        for symbol in queue:
+            failed[symbol] = err
     return fetched, failed
 
 
@@ -1228,6 +1241,8 @@ def fetch_spark_quotes(
     ]
 
     def _fetch_chunk(chunk: Sequence[str]) -> dict[str, pd.Series]:
+        if _is_rate_limited():
+            return {}
         params = {
             "symbols": ",".join(chunk),
             "range": str(period),
@@ -1262,13 +1277,14 @@ def fetch_spark_quotes(
             return _parse_spark_payload(payload, chunk, interval)
         return {}
 
-    if len(chunks) == 1:
-        series_map.update(_fetch_chunk(chunks[0]))
-    else:
-        pool = _worker_pool()
-        futures = [pool.submit(_fetch_chunk, chunk) for chunk in chunks]
-        for fut in futures:
-            series_map.update(fut.result())
+    if not _is_rate_limited():
+        if len(chunks) == 1:
+            series_map.update(_fetch_chunk(chunks[0]))
+        else:
+            pool = _worker_pool()
+            futures = [pool.submit(_fetch_chunk, chunk) for chunk in chunks]
+            for fut in futures:
+                series_map.update(fut.result())
 
     missing = [symbol for symbol in symbol_list if symbol not in series_map]
     if missing:
