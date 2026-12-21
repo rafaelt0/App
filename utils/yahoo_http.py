@@ -579,12 +579,20 @@ def _fetch_many(
     if not symbols:
         return fetched, failed
 
+    if _is_rate_limited():
+        err = YahooChartError("Yahoo direct chart endpoint is in rate-limit cooldown")
+        for symbol in symbols:
+            failed[symbol] = err
+        return fetched, failed
+
     pool = _worker_pool()
     limit = _bounded_workers(len(symbols), max_workers)
     queue = iter(symbols)
     pending: dict[Future, str] = {}
 
     def submit_next() -> None:
+        if _is_rate_limited():
+            return
         symbol = next(queue, None)
         if symbol is None:
             return
@@ -610,8 +618,13 @@ def _fetch_many(
                 fetched[symbol] = future.result()
             except Exception as exc:  # noqa: BLE001 - every failure must reach fallback
                 failed[symbol] = exc
-        for _ in range(len(done)):
-            submit_next()
+        if not _is_rate_limited():
+            for _ in range(len(done)):
+                submit_next()
+    if _is_rate_limited():
+        err = YahooChartError("Yahoo direct chart endpoint is in rate-limit cooldown")
+        for symbol in queue:
+            failed[symbol] = err
     return fetched, failed
 
 

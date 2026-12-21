@@ -135,7 +135,10 @@ def read_market_quotes(tickers: str = ""):
         raise HTTPException(422, "Informe os ativos da cotação.")
     if len(requested) > _MAX_MONITOR_QUOTES:
         raise HTTPException(422, "A consulta aceita no máximo 100 ativos.")
-    return clean_json(monitor_quotes(tuple(requested)))
+    result = clean_json(monitor_quotes(tuple(requested)))
+    if result.get("missing") and not result.get("quotes"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    return result
 
 
 class PrefetchPricesRequest(StrictModel):

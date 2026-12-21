@@ -814,3 +814,35 @@ def test_default_ohlcv_fallback_extracts_adj_close_and_events(monkeypatch):
     assert events == {
         "PETR4.SA": [datetime.date(2024, 1, 3), datetime.date(2024, 1, 4)]
     }
+
+
+def test_download_daily_bars_stops_direct_http_after_rate_limit_and_falls_back(monkeypatch):
+    calls = install_http(monkeypatch, lambda url, params: FakeResponse({}, status_code=429))
+    symbols = [f"FII{i:02d}.SA" for i in range(10)]
+    fallback_batches = []
+    index = pd.DatetimeIndex(["2024-01-02", "2024-01-03"])
+
+    def fallback(missing, *, period, timeout):
+        fallback_batches.append(list(missing))
+        data = {}
+        for field in ("Close", "Adj Close", "Volume"):
+            for sym in missing:
+                data[(field, sym)] = [100.0, 101.0] if field != "Volume" else [1000.0, 1200.0]
+        frame = pd.DataFrame(data, index=index)
+        frame.columns = pd.MultiIndex.from_tuples(frame.columns)
+        return frame
+
+    adj, close, vol = yahoo_http.download_daily_bars(
+        symbols, period="3mo", max_workers=2, fallback_fn=fallback
+    )
+
+    assert len(calls) <= 2, f"expected direct HTTP to stop after 429, got {len(calls)} calls"
+    assert fallback_batches == [symbols]
+    assert list(close.columns) == symbols
+    assert close["FII00.SA"].tolist() == [100.0, 101.0]
+
+    # A second batch during the cooldown skips direct HTTP completely and uses fallback directly.
+    calls_before = len(calls)
+    yahoo_http.download_daily_bars(symbols[:3], period="3mo", max_workers=2, fallback_fn=fallback)
+    assert len(calls) == calls_before
+    assert fallback_batches[-1] == symbols[:3]
