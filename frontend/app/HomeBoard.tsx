@@ -80,7 +80,7 @@ function normalizeQuotes(data: { quotes?: Record<string, MonitorQuote>; unquoted
 const bookFrom = (payload: QuotePayload, pending: boolean): QuoteBook => ({ kind: "ready", quotes: payload.quotes, unquoted: new Set(payload.unquoted), pending });
 
 /** Delayed quotes, Tesouro PUs and modeled rates for the empty-selection quick list. */
-function useQuickQuotes(enabled: boolean, tickers: string): QuoteBook {
+function useQuickQuotes(enabled: boolean, tickers: string, attempt: number): QuoteBook {
   const [book, setBook] = useState<QuoteBook>(() => {
     if (!enabled || !tickers) return emptyBook();
     const hit = getTtlCache<QuotePayload>(QUOTES_CACHE_KEY(tickers), QUOTES_TTL_MS);
@@ -91,7 +91,7 @@ function useQuickQuotes(enabled: boolean, tickers: string): QuoteBook {
     const key = QUOTES_CACHE_KEY(tickers);
     const hit = getTtlCache<QuotePayload>(key, QUOTES_TTL_MS);
     if (hit) setBook(bookFrom(hit.value, !hit.fresh));
-    if (hit?.fresh) return;
+    if (hit?.fresh && attempt === 0) return;
     let live = true;
     setBook(current => ({ ...current, pending: true, kind: current.kind === "ready" ? "ready" : "loading" }));
     fetch(`/api/market/quotes?tickers=${encodeURIComponent(tickers)}`, { credentials: "same-origin", cache: "no-store" })
@@ -99,12 +99,17 @@ function useQuickQuotes(enabled: boolean, tickers: string): QuoteBook {
       .then(data => {
         if (!live) return;
         const payload = normalizeQuotes(data);
+        const hasData = Object.keys(payload.quotes).length > 0 || payload.unquoted.length > 0;
+        if (!hasData) {
+          setBook(current => ({ ...current, kind: Object.keys(current.quotes).length ? "ready" : "error", pending: false }));
+          return;
+        }
         setTtlCache(key, payload);
         setBook(bookFrom(payload, false));
       })
       .catch(() => { if (live) setBook(current => ({ ...current, kind: Object.keys(current.quotes).length ? "ready" : "error", pending: false })); });
     return () => { live = false; };
-  }, [enabled, tickers]);
+  }, [enabled, tickers, attempt]);
   return book;
 }
 
@@ -138,13 +143,18 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
     for (const ticker of liquidKey.split(",").filter(Boolean)) if (!ordered.includes(ticker)) ordered.push(ticker);
     return ordered.slice(0, 100).sort().join(",");
   }, [liquidKey]);
-  const quotes = useQuickQuotes(selection.length === 0, quoteKey);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
+  const quotes = useQuickQuotes(selection.length === 0, quoteKey, quoteAttempt);
   const updatingQuotes = selection.length === 0 && quotes.kind === "ready" && quotes.pending;
   const classList = quickTickersByClass[assetClass]?.map(ticker => byTicker.get(ticker)).filter((stock): stock is Stock => !!stock) ?? [];
   const starters = assetClass === "acao_br" && liquid.length ? liquid.slice(0, 14) : classList.length ? classList : quickTickers.map(ticker => byTicker.get(ticker)).filter((stock): stock is Stock => !!stock);
   const [showAll, setShowAll] = useState(false);
   const [seenClass, setSeenClass] = useState(assetClass);
-  if (seenClass !== assetClass) { setSeenClass(assetClass); setShowAll(false); }
+  if (seenClass !== assetClass) {
+    setSeenClass(assetClass);
+    setShowAll(false);
+    if (quotes.kind === "error") setQuoteAttempt(value => value + 1);
+  }
   const domestic = DOMESTIC_CLASSES.has(assetClass);
   const wide = useMedia("(min-width: 901px)");
   const initialRows = wide ? 14 : 6;
@@ -157,7 +167,7 @@ export function Monitor({ selection, stocks, watchlist, ready, busy, picker, not
     const provenance = company?.market.price_source ? [company.market.price_source, quoteDate].filter(Boolean).join(" · ") : null;
     return { value: company?.market.price ?? null, change: null, source: provenance ?? (quoteDate ? `Cotação de referência, ${quoteDate}` : "Sem cotação no painel") };
   };
-  return <Pane icon="monitor" id="selecao-de-acoes" title={selection.length ? "Seleção de ativos" : "Monitor de ativos"} area="mon" className="pane-monitor" meta={selection.length ? `${selection.length} de ${MAX_SELECTION} ativos` : updatingQuotes ? <Revalidating /> : undefined} flush>
+  return <Pane icon="monitor" id="selecao-de-acoes" title={selection.length ? "Seleção de ativos" : "Monitor de ativos"} area="mon" className="pane-monitor" meta={selection.length ? `${selection.length} de ${MAX_SELECTION} ativos` : updatingQuotes ? <Revalidating /> : undefined} actions={!selection.length && quotes.kind === "error" ? <button type="button" onClick={() => setQuoteAttempt(value => value + 1)}><Icon name="refresh" size={14} />Atualizar</button> : undefined} flush>
     <div className="monitor-start">
       {picker}
       <div className="monitor-start-hints" aria-hidden="true">
@@ -297,12 +307,13 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
     const hit = getTtlCache<UniverseChanges>(CHANGES_CACHE_KEY, CHANGES_TTL_MS);
     return { cls: "acao_br", value: hit ? { kind: "ready", data: hit.value, pending: !hit.fresh } : LOADING_CHANGES };
   });
+  const [changesAttempt, setChangesAttempt] = useState(0);
   // Changes of another class are never painted on this class's blocks while its own request runs.
   const changes = store.cls === assetClass ? store.value : LOADING_CHANGES;
   useEffect(() => {
     const cls = assetClass, key = changesCacheKey(cls);
     const hit = getTtlCache<UniverseChanges>(key, CHANGES_TTL_MS);
-    if (hit?.fresh) { setStore({ cls, value: { kind: "ready", data: hit.value, pending: false } }); return; }
+    if (hit?.fresh && changesAttempt === 0) { setStore({ cls, value: { kind: "ready", data: hit.value, pending: false } }); return; }
     let live = true;
     setStore(current => current.cls === cls && current.value.kind === "ready" ? { cls, value: { ...current.value, pending: true } }
       : { cls, value: hit ? { kind: "ready", data: hit.value, pending: true } : LOADING_CHANGES });
@@ -316,13 +327,14 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
       },
     );
     return () => { live = false; };
-  }, [assetClass]);
+  }, [assetClass, changesAttempt]);
   const classInfo = heatClasses.find(item => item.key === assetClass) ?? heatClasses[0];
   const isB3 = assetClass === "acao_br";
   const topWord = classInfo.art === "uma" ? `as ${classInfo.many} mais negociadas` : `os ${classInfo.many} mais negociados`;
   const [seenClass, setSeenClass] = useState(assetClass);
   if (seenClass !== assetClass) {
     setSeenClass(assetClass);
+    setChangesAttempt(0);
     openSector("");
     setActiveCell(null);
     setFocusKey(null);
@@ -484,7 +496,7 @@ export function SectorMap({ stocks, selection, busy, assetClass, onAssetClass, o
     </div>
     {note}
     {!only && !isB3 && changes.kind === "loading" ? <Loading>Carregando {classInfo.label}…</Loading>
-      : !only && !isB3 && changes.kind === "error" ? <Notice tone="negative">Variações indisponíveis. Escolha um setor para consultar os ativos.</Notice>
+      : !only && !isB3 && changes.kind === "error" ? <Notice tone="negative">Variações indisponíveis. Escolha um setor para consultar os ativos. <button type="button" onClick={() => setChangesAttempt(value => value + 1)}>Tentar novamente</button></Notice>
       : changes.kind === "ready" && !items.length ? <Notice tone="info">Nenhum ativo disponível.</Notice>
       : laid.length > 0 && <>
     <div className="hmap" ref={setMap} role="group" onKeyDown={onHeatKeyDown} aria-label={`Mapa de calor: área por ${sizeOptions[sizeBy].toLocaleLowerCase("pt-BR")}, cor por ${color.label.toLocaleLowerCase("pt-BR")}. Use as setas do teclado para navegar entre ${classInfo.many.replace(" B3", "")} e Enter para analisar.`}>

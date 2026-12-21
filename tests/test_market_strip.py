@@ -317,6 +317,32 @@ def test_market_quotes_route_returns_delayed_moves_without_placeholders(monkeypa
     assert body["unquoted"] == ["CDI"]
 
 
+def test_market_quotes_route_marks_empty_provider_failure_no_store(monkeypatch):
+    from backend import app as backend_app, market
+
+    monkeypatch.setattr(market, "monitor_quotes", lambda tickers: {
+        "source": "Yahoo Finance",
+        "quotes": {},
+        "unquoted": [],
+        "missing": list(tickers),
+    })
+    with TestClient(backend_app.app) as client:
+        failed = client.get("/api/market/quotes", params={"tickers": "HGLG11,KNRI11"})
+    assert failed.status_code == 200
+    assert failed.headers["cache-control"] == "no-store"
+
+    monkeypatch.setattr(market, "monitor_quotes", lambda tickers: {
+        "source": "Yahoo Finance",
+        "quotes": {"HGLG11": {"price": 143.75, "change": 0.01, "currency": "BRL", "digits": 2, "as_of": "2026-12-18", "symbol": "HGLG11.SA"}},
+        "unquoted": [],
+        "missing": [],
+    })
+    with TestClient(backend_app.app) as client:
+        ok = client.get("/api/market/quotes", params={"tickers": "HGLG11"})
+    assert ok.status_code == 200
+    assert "max-age=30" in ok.headers["cache-control"]
+
+
 def _cached_providers(monkeypatch, calls, failing=()):
     """Cached fakes for every strip source; names in ``failing`` raise once refetched."""
     def provider(name, value):
