@@ -116,9 +116,7 @@ def payload_handler(payloads: dict[str, dict]):
 
 @pytest.fixture(autouse=True)
 def close_pooled_sessions():
-    yahoo_http._rate_limit_until = 0.0
     yield
-    yahoo_http._rate_limit_until = 0.0
     http_client.close_sessions()
 
 
