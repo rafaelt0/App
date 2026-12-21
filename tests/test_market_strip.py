@@ -317,6 +317,67 @@ def test_market_quotes_route_returns_delayed_moves_without_placeholders(monkeypa
     assert body["unquoted"] == ["CDI"]
 
 
+def test_market_quotes_route_marks_provider_failures_no_store(monkeypatch):
+    from backend import app as backend_app, market
+
+    # Total failure: empty quotes with missing tickers.
+    monkeypatch.setattr(market, "monitor_quotes", lambda tickers: {
+        "source": "Yahoo Finance",
+        "quotes": {},
+        "unquoted": [],
+        "missing": list(tickers),
+    })
+    with TestClient(backend_app.app) as client:
+        failed = client.get("/api/market/quotes", params={"tickers": "AAPL,MSFT"})
+    assert failed.status_code == 200
+    assert failed.headers["cache-control"] == "no-store"
+
+    # Mixed failure: local contract rates and Tesouro succeed while all Yahoo quotes fail.
+    monkeypatch.setattr(market, "monitor_quotes", lambda tickers: {
+        "source": "Yahoo Finance",
+        "quotes": {
+            "CDB-110CDI": {"price": 110.0, "change": None, "currency": None, "digits": 0, "as_of": None, "unit": "percent", "source": "Taxa contratada do título"},
+            "TESOURO-SELIC": {"price": 16000.0, "change": 0.0005, "currency": "BRL", "digits": 2, "as_of": "2026-12-18", "unit": "money", "source": "Tesouro Transparente"},
+        },
+        "unquoted": [],
+        "missing": ["AAPL", "HGLG11", "O", "BOVA11", "BTC-USD"],
+    })
+    with TestClient(backend_app.app) as client:
+        mixed = client.get("/api/market/quotes", params={"tickers": "CDB-110CDI,TESOURO-SELIC,AAPL,HGLG11,O,BOVA11,BTC-USD"})
+    assert mixed.status_code == 200
+    assert mixed.headers["cache-control"] == "no-store"
+
+    # Partial Yahoo failure: >= 50% of requested tickers are missing.
+    monkeypatch.setattr(market, "monitor_quotes", lambda tickers: {
+        "source": "Yahoo Finance",
+        "quotes": {
+            "AAPL": {"price": 230.0, "change": 0.01, "currency": "USD", "digits": 2, "as_of": "2026-12-18", "symbol": "AAPL", "unit": "money", "source": "Yahoo Finance"},
+        },
+        "unquoted": [],
+        "missing": ["MSFT", "NVDA"],
+    })
+    with TestClient(backend_app.app) as client:
+        partial = client.get("/api/market/quotes", params={"tickers": "AAPL,MSFT,NVDA"})
+    assert partial.status_code == 200
+    assert partial.headers["cache-control"] == "no-store"
+
+    # Healthy response (even with one delisted symbol missing out of several) stays cacheable.
+    monkeypatch.setattr(market, "monitor_quotes", lambda tickers: {
+        "source": "Yahoo Finance",
+        "quotes": {
+            "HGLG11": {"price": 143.75, "change": 0.01, "currency": "BRL", "digits": 2, "as_of": "2026-12-18", "symbol": "HGLG11.SA", "unit": "money", "source": "Yahoo Finance"},
+            "AAPL": {"price": 230.0, "change": 0.02, "currency": "USD", "digits": 2, "as_of": "2026-12-18", "symbol": "AAPL", "unit": "money", "source": "Yahoo Finance"},
+            "O": {"price": 60.0, "change": -0.01, "currency": "USD", "digits": 2, "as_of": "2026-12-18", "symbol": "O", "unit": "money", "source": "Yahoo Finance"},
+        },
+        "unquoted": [],
+        "missing": ["BCFF11"],
+    })
+    with TestClient(backend_app.app) as client:
+        ok = client.get("/api/market/quotes", params={"tickers": "HGLG11,AAPL,O,BCFF11"})
+    assert ok.status_code == 200
+    assert "max-age=30" in ok.headers["cache-control"]
+
+
 def _cached_providers(monkeypatch, calls, failing=()):
     """Cached fakes for every strip source; names in ``failing`` raise once refetched."""
     def provider(name, value):

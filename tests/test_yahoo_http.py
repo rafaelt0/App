@@ -814,3 +814,89 @@ def test_default_ohlcv_fallback_extracts_adj_close_and_events(monkeypatch):
     assert events == {
         "PETR4.SA": [datetime.date(2024, 1, 3), datetime.date(2024, 1, 4)]
     }
+
+
+def test_download_daily_bars_stops_direct_http_after_rate_limit_and_falls_back(monkeypatch):
+    calls = install_http(monkeypatch, lambda url, params: FakeResponse({}, status_code=429))
+    symbols = [f"ASSET{i:02d}.SA" for i in range(10)]
+    fallback_batches = []
+    index = pd.DatetimeIndex(["2024-01-02", "2024-01-03"])
+
+    def fallback(missing, *, period, timeout):
+        fallback_batches.append(list(missing))
+        data = {}
+        for field in ("Close", "Adj Close", "Volume"):
+            for sym in missing:
+                data[(field, sym)] = [100.0, 101.0] if field != "Volume" else [1000.0, 1200.0]
+        frame = pd.DataFrame(data, index=index)
+        frame.columns = pd.MultiIndex.from_tuples(frame.columns)
+        return frame
+
+    adj, close, vol = yahoo_http.download_daily_bars(
+        symbols, period="3mo", max_workers=2, fallback_fn=fallback
+    )
+
+    assert len(calls) <= 2, f"expected direct HTTP to stop after 429, got {len(calls)} calls"
+    assert fallback_batches == [symbols]
+    assert list(close.columns) == symbols
+    assert close["ASSET00.SA"].tolist() == [100.0, 101.0]
+
+    # A second batch during the cooldown skips direct HTTP completely and uses fallback directly.
+    calls_before = len(calls)
+    yahoo_http.download_daily_bars(symbols[:3], period="3mo", max_workers=2, fallback_fn=fallback)
+    assert len(calls) == calls_before
+    assert fallback_batches[-1] == symbols[:3]
+
+
+def test_fetch_spark_quotes_skips_direct_http_during_rate_limit_cooldown(monkeypatch):
+    calls = install_http(monkeypatch, lambda url, params: FakeResponse({}, status_code=429))
+    yahoo_http._record_rate_limit()
+    fallback_batches = []
+    index = pd.DatetimeIndex(["2024-01-02", "2024-01-03"])
+
+    def fallback(missing, *, start_date, end_date, period, auto_adjust, timeout):
+        fallback_batches.append(list(missing))
+        return pd.DataFrame({sym: [50.0, 51.0] for sym in missing}, index=index)
+
+    frame = yahoo_http.fetch_spark_quotes(["AAPL", "MSFT", "O"], period="5d", fallback_fn=fallback)
+
+    assert calls == []
+    assert fallback_batches == [["AAPL", "MSFT", "O"]]
+    assert frame["AAPL"].tolist() == [50.0, 51.0]
+
+
+def test_market_data_spark_429_triggers_shared_rate_limit_cooldown(monkeypatch):
+    import requests
+    from utils import market_data
+
+    def rate_limited(*args, **kwargs):
+        resp = FakeResponse({}, status_code=429)
+        raise requests.HTTPError("429 Too Many Requests", response=resp)
+
+    monkeypatch.setattr(market_data, "_fetch_public_market_data", rate_limited)
+
+    assert not yahoo_http._is_rate_limited()
+    assert market_data._spark_batch_rows(("AAPL", "MSFT"), "moves") is None
+    assert yahoo_http._is_rate_limited()
+
+
+def test_home_candles_skips_direct_chart_during_rate_limit_cooldown(monkeypatch):
+    from utils import home_candles
+
+    calls = install_http(monkeypatch, lambda url, params: FakeResponse({}, status_code=429))
+    yahoo_http._record_rate_limit()
+    fallback_symbols = []
+
+    def fake_yfinance(symbol, start):
+        fallback_symbols.append(symbol)
+        return {"currency": "USD", "bars": [{"date": "2024-01-03", "open": 10.0, "high": 11.0, "low": 9.5, "close": 10.5}]}
+
+    monkeypatch.setattr(home_candles, "_from_yfinance", fake_yfinance)
+    home_candles.clear_candle_cache()
+
+    result = home_candles.get_home_candles("AAPL", "AAPL", 1)
+
+    assert calls == []
+    assert fallback_symbols == ["AAPL"]
+    assert result["status"] == "ok"
+    assert len(result["bars"]) == 1

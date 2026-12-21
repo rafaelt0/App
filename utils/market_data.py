@@ -340,6 +340,11 @@ def _spark_batch_rows(batch, label):
         if not isinstance(rows, list):
             raise ValueError("Yahoo Finance não retornou uma lista de cotações.")
         return rows
+    except requests.HTTPError as exc:
+        if getattr(getattr(exc, "response", None), "status_code", None) == 429:
+            yahoo_http._record_rate_limit()
+        logger.warning("Yahoo Finance %s unavailable for %s", label, ", ".join(sorted(batch)), exc_info=True)
+        return None
     except (requests.RequestException, AttributeError, KeyError, TypeError, ValueError):
         logger.warning("Yahoo Finance %s unavailable for %s", label, ", ".join(sorted(batch)), exc_info=True)
         return None

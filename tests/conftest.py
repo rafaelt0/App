@@ -5,7 +5,7 @@ import os
 import pytest
 
 from backend import home
-from utils import assets, equity_history
+from utils import assets, equity_history, yahoo_http
 
 # Every test starts with the shared L2 cache disabled. Tests that need it opt in
 # with monkeypatch.setenv("B3LAB_CACHE_DB", str(tmp_path / "cache.db")).
@@ -34,6 +34,7 @@ def _empty_institutional_targets(ticker, current_price=None, currency=None, comp
 @pytest.fixture(autouse=True)
 def isolate_l2_cache(monkeypatch):
     monkeypatch.setenv("B3LAB_CACHE_DB", "off")
+    monkeypatch.setattr(yahoo_http, "_rate_limit_until", 0.0)
 
 
 @pytest.fixture(autouse=True)
